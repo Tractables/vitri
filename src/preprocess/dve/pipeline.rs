@@ -61,6 +61,15 @@ pub(crate) fn preprocess_dve_with_meter(
         frozen,
         frozen_equiv,
     } = config;
+    // Resolution here reads a clause with both polarities of its pivot as a
+    // real constraint, so a tautology or a repeated literal changes the count.
+    debug_assert!(
+        formula.clauses().iter().all(|clause| {
+            crate::cnf::normalize_literals(clause.literals.clone())
+                .is_some_and(|literals| literals.len() == clause.literals.len())
+        }),
+        "DVE needs every clause to name each variable at most once"
+    );
     let num_vars = formula.num_vars() as usize;
     let time_limit_ms = meter
         .clamp(std::time::Duration::from_millis(time_limit_ms), None)

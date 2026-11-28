@@ -16,9 +16,8 @@ use super::types::DveFate;
 /// clauses that do not; and the ones that do, unmodified, which the pure-literal
 /// path puts back.
 ///
-/// A clause carrying both polarities of the variable is counted positive — it
-/// is a tautology in that variable, so which side it lands on cannot change a
-/// resolvent.
+/// No clause carries both polarities of the variable: the pass's entry asserts
+/// that each clause names each variable at most once, as [`Clause`] requires.
 struct PolaritySplit {
     pos: Vec<Clause>,
     neg: Vec<Clause>,
@@ -183,6 +182,11 @@ fn resolve_polarity_pairs(
         for c2 in neg_clauses {
             // `split_on` stripped `pivot` from both sides already.
             if let Some(merged) = crate::cnf::resolve_sorted(c1, c2, pivot) {
+                // A unit resolvent on an unfrozen variable is also handed back
+                // for propagation, which marks the variable as determined
+                // (×1). It stays a clause until then, so a later elimination
+                // in the same batch resolves against it.
+                //
                 // SOUNDNESS (projected counting): a unit resolvent forcing a
                 // FROZEN (show/projected) variable must NOT be propagated
                 // away — propagation deletes every clause mentioning the
@@ -190,13 +194,12 @@ fn resolve_polarity_pairs(
                 // driver mis-counts it as free (×2) instead of forced (×1).
                 // Kept as a clause it stays constrained, which preserves
                 // ∃H.F exactly. See `dve_frozen_unit_resolvent_preserves_pmc`.
-                match merged.as_slice() {
-                    [lit] if !frozen.contains(&lit.var) => forced_lits.push(*lit),
-                    // Everything else stays a clause: a longer resolvent, a
-                    // unit on a frozen var, and the empty clause, which a
-                    // defined variable should not produce.
-                    _ => resolvents.push(Clause::new(merged)),
+                if let [lit] = merged.as_slice()
+                    && !frozen.contains(&lit.var)
+                {
+                    forced_lits.push(*lit);
                 }
+                resolvents.push(Clause::new(merged));
             }
 
             if remaining_len + resolvents.len() > max_clauses {
@@ -313,18 +316,22 @@ pub(super) fn dedup_clauses(clauses: &mut Vec<Clause>) {
 /// from the formula, returns a fresh clause vec, and signals UNSAT via a
 /// canonical single empty clause with explicit assignment-array conflict
 /// detection. The count contract differs, so the two are not merged.
+///
+/// Returns the variables it assigned. Each leaves every clause, so the caller
+/// must record it as determined (×1); left unrecorded, it would read as free
+/// (×2). Two forced literals of opposite sign leave the empty clause.
 pub(super) fn propagate_forced(
     clauses: &mut Vec<Clause>,
     forced: &[Literal],
     frozen: &rustc_hash::FxHashSet<VarId>,
     num_vars: usize,
-) {
+) -> Vec<VarId> {
     if forced.is_empty() {
-        return;
+        return Vec::new();
     }
 
-    use rustc_hash::FxHashSet;
-    let mut assigned: FxHashSet<(u32, bool)> = FxHashSet::default();
+    let mut value: Vec<Option<bool>> = vec![None; num_vars];
+    let mut assigned: Vec<VarId> = Vec::new();
     let mut queue: Vec<Literal> = forced
         .iter()
         .copied()
@@ -341,10 +348,20 @@ pub(super) fn propagate_forced(
         .collect();
 
     'propagate: while let Some(lit) = queue.pop() {
-        if !assigned.insert((lit.var.get(), lit.positive)) {
-            continue;
-        }
         let var = lit.var.idx();
+        match value[var] {
+            Some(v) if v == lit.positive => continue,
+            Some(_) => {
+                // The empty clause stays in the set: that is how this pass
+                // reports UNSAT to its caller.
+                working.push(Some(Vec::new()));
+                break 'propagate;
+            }
+            None => {
+                value[var] = Some(lit.positive);
+                assigned.push(lit.var);
+            }
+        }
         let (satisfied, shortened) = if lit.positive {
             (
                 std::mem::take(&mut pos_occ[var]),
@@ -381,6 +398,7 @@ pub(super) fn propagate_forced(
     }
 
     *clauses = working.into_iter().flatten().map(Clause::new).collect();
+    assigned
 }
 
 /// How many variables went. The count may be less than `defined.len()` if some
@@ -394,14 +412,18 @@ pub(super) fn apply_elimination(
 ) -> usize {
     sort_clause_literals(clauses);
     let (elim_ids, forced) = elim_vars(clauses, defined, max_clauses, frozen);
-    let elim_count = elim_ids.len();
+    let mut elim_count = elim_ids.len();
 
     for v in elim_ids {
         fates[v as usize] = DveFate::Defined;
     }
 
-    if !forced.is_empty() {
-        propagate_forced(clauses, &forced, frozen, fates.len());
+    // A forced variable is fixed, so it counts ×1 like a defined one.
+    for v in propagate_forced(clauses, &forced, frozen, fates.len()) {
+        if !fates[v.idx()].eliminated() {
+            fates[v.idx()] = DveFate::Defined;
+            elim_count += 1;
+        }
     }
     dedup_clauses(clauses);
 

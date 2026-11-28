@@ -158,14 +158,10 @@ pub(super) fn strengthen_projected_hidden(
     show_set: &ShowSet<Reduced>,
     budget_ms: u64,
 ) -> (CnfFormula, Vec<EquivFold>) {
-    // Step 1: count-preserving BCP FIRST. This is essential for soundness, not
-    // just speed: DVE has a latent bug when fed unit clauses that force CONFLICTING
-    // hidden vars — it eliminates them as "defined" and silently drops the UNSAT
-    // (plain MC never hits this because its pipeline propagates units before DVE).
-    // `bcp_simplify` propagates all units to fixpoint, detects that UNSAT, re-pins
-    // forced SHOW vars as units (so they stay ×1, never mis-counted free), and
-    // ∃-absorbs forced hidden vars — leaving DVE a unit-light formula like the one
-    // plain MC's pipeline produces.
+    // Step 1: count-preserving BCP first. `bcp_simplify` propagates all units to
+    // fixpoint, detects UNSAT, re-pins forced SHOW vars as units (so they stay ×1,
+    // never mis-counted free), and ∃-absorbs forced hidden vars, leaving DVE a
+    // unit-light formula like the one plain MC's pipeline produces.
     let bcp = super::count_preserve::bcp_simplify(formula, &show_set.mask(formula.num_vars()));
     if bcp.formula.is_refuted() {
         // Single empty clause → the projected chain's degenerate-residual check reports
