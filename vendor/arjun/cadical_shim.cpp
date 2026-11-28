@@ -2,6 +2,8 @@
 
 #include <cadical.hpp>
 
+#include <algorithm>
+#include <cstdlib>
 #include <new>
 #include <vector>
 
@@ -39,6 +41,108 @@ struct Wrapper {
 inline Wrapper *unwrap (cadical_shim_solver *s) {
   return reinterpret_cast<Wrapper *> (s);
 }
+
+// The model enumerator behind `cadical_shim_enumerate`. It observes every
+// variable it is given, keeps a copy of the trail with the start of each
+// decision level, and rejects each complete model by adding the negation of
+// its decision literals, the first literal of each level. Unit propagation
+// from those decisions gives back the whole model, so each blocking clause
+// removes that model and no other, and the count is exact once the solve
+// ends unsatisfiable. A model with no decision is the only one left: it is
+// accepted, and the solve ends satisfiable.
+struct Enumerator final : public CaDiCaL::ExternalPropagator,
+                          public CaDiCaL::Terminator {
+  std::vector<int> trail, value;
+  std::vector<size_t> starts;
+  std::vector<int> pending;
+  size_t pos = 0;
+  bool has_pending = false;
+  unsigned long long models = 0, literals = 0;
+  unsigned long long max_models, max_literals;
+  int stopped = CADICAL_SHIM_ENUM_EXACT;
+  cadical_shim_enum_stop_cb stop;
+  void *state;
+
+  Enumerator (int max_var, unsigned long long mm, unsigned long long ml,
+              cadical_shim_enum_stop_cb cb, void *s)
+      : value (max_var + 1, 0), max_models (mm), max_literals (ml), stop (cb),
+        state (s) {}
+
+  void notify_assignment (const std::vector<int> &lits) override {
+    for (int lit : lits) {
+      int &v = value[std::abs (lit)];
+      // Root literals are notified again after local search.
+      if (v == lit)
+        continue;
+      trail.push_back (lit);
+      v = lit;
+    }
+  }
+  void notify_new_decision_level () override {
+    starts.push_back (trail.size ());
+  }
+  void notify_backtrack (size_t level) override {
+    if (level >= starts.size ())
+      return;
+    const size_t keep = starts[level];
+    for (size_t i = keep; i < trail.size (); i++)
+      value[std::abs (trail[i])] = 0;
+    trail.resize (keep);
+    starts.resize (level);
+  }
+  bool cb_check_found_model (const std::vector<int> &model) override {
+    // Accepting a model ends the solve: past a stop, at a cap, or on a copy
+    // gone wrong.
+    if (stopped != CADICAL_SHIM_ENUM_EXACT)
+      return true;
+    // The decisions read off the copy are the solver's only if the copy
+    // agrees with the model.
+    for (int lit : model)
+      if (value[std::abs (lit)] != lit) {
+        stopped = CADICAL_SHIM_ENUM_UNTRACKED;
+        return true;
+      }
+    models++;
+    pending.clear ();
+    // A level whose decision is a variable outside the observed set starts
+    // where the next one does; it adds nothing.
+    size_t last = trail.size ();
+    for (size_t s : starts)
+      if (s < trail.size () && s != last)
+        pending.push_back (-trail[last = s]);
+    if (pending.empty ())
+      return true;
+    literals += pending.size ();
+    if (models >= max_models) {
+      stopped = CADICAL_SHIM_ENUM_MODEL_CAP;
+      return true;
+    }
+    if (literals >= max_literals) {
+      stopped = CADICAL_SHIM_ENUM_LITERAL_CAP;
+      return true;
+    }
+    has_pending = true;
+    pos = 0;
+    return false;
+  }
+  bool cb_has_external_clause (bool &forgettable) override {
+    forgettable = false;
+    return has_pending;
+  }
+  int cb_add_external_clause_lit () override {
+    if (pos < pending.size ())
+      return pending[pos++];
+    has_pending = false;
+    return 0;
+  }
+  bool terminate () override {
+    if (stopped != CADICAL_SHIM_ENUM_EXACT)
+      return true;
+    if (stop (state, models, literals))
+      stopped = CADICAL_SHIM_ENUM_STOPPED;
+    return stopped != CADICAL_SHIM_ENUM_EXACT;
+  }
+};
 
 } // namespace
 
@@ -139,6 +243,40 @@ void cadical_shim_disconnect_terminator (cadical_shim_solver *s) {
   w->solver.disconnect_terminator ();
   delete w->terminator;
   w->terminator = nullptr;
+}
+
+int cadical_shim_enumerate (cadical_shim_solver *s, const int *vars, int nvars,
+                            unsigned long long max_models,
+                            unsigned long long max_literals,
+                            cadical_shim_enum_stop_cb stop, void *state,
+                            unsigned long long *models,
+                            unsigned long long *literals) {
+  Wrapper *w = unwrap (s);
+  CaDiCaL::Solver &solver = w->solver;
+  int max_var = solver.vars ();
+  for (int i = 0; i < nvars; i++)
+    max_var = std::max (max_var, vars[i]);
+  Enumerator e (max_var, max_models, max_literals, stop, state);
+  solver.connect_external_propagator (&e);
+  for (int i = 0; i < nvars; i++)
+    solver.add_observed_var (vars[i]);
+  // The enumerator is the terminator for this solve; one the caller had
+  // connected is put back afterwards.
+  solver.disconnect_terminator ();
+  solver.connect_terminator (&e);
+  const int res = solver.solve ();
+  solver.disconnect_terminator ();
+  if (w->terminator)
+    solver.connect_terminator (w->terminator);
+  solver.disconnect_external_propagator ();
+  *models = e.models;
+  *literals = e.literals;
+  if (e.stopped != CADICAL_SHIM_ENUM_EXACT)
+    return e.stopped;
+  // Unsatisfiable: every model was blocked. Satisfiable, with no stop: the
+  // last model had no decision and was accepted. Unknown with no stop of the
+  // enumerator's own comes from a limit the caller set.
+  return res == 0 ? CADICAL_SHIM_ENUM_STOPPED : CADICAL_SHIM_ENUM_EXACT;
 }
 
 long long cadical_shim_redundant (cadical_shim_solver *s) {

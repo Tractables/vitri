@@ -78,6 +78,35 @@ void cadical_shim_connect_terminator (cadical_shim_solver *,
                                       cadical_shim_terminate_cb, void *state);
 void cadical_shim_disconnect_terminator (cadical_shim_solver *);
 
+// How `cadical_shim_enumerate` ended.
+#define CADICAL_SHIM_ENUM_EXACT 0
+#define CADICAL_SHIM_ENUM_STOPPED 1
+#define CADICAL_SHIM_ENUM_MODEL_CAP 2
+#define CADICAL_SHIM_ENUM_LITERAL_CAP 3
+#define CADICAL_SHIM_ENUM_UNTRACKED 4
+
+// Asked whenever CaDiCaL polls its terminator during `cadical_shim_enumerate`,
+// with the models found and the blocking literals added so far. Returns true
+// to stop. Never null.
+typedef bool (*cadical_shim_enum_stop_cb) (void *state,
+                                           unsigned long long models,
+                                           unsigned long long literals);
+
+// Counts the models of the clauses added so far, over the `nvars` variables
+// in `vars`, by one solve that blocks each model with the negation of its
+// decision literals. Every variable of every clause must be in `vars`.
+// Returns CADICAL_SHIM_ENUM_EXACT when every model was found; otherwise the
+// cap or the callback that stopped it, or CADICAL_SHIM_ENUM_UNTRACKED when
+// the solver's trail and the propagator's copy of it disagreed. `*models` and
+// `*literals` receive the models found and the blocking literals added. The
+// solver is left holding the blocking clauses and is meant to be dropped.
+int cadical_shim_enumerate (cadical_shim_solver *, const int *vars, int nvars,
+                            unsigned long long max_models,
+                            unsigned long long max_literals,
+                            cadical_shim_enum_stop_cb stop, void *state,
+                            unsigned long long *models,
+                            unsigned long long *literals);
+
 // Clause-database sizes, straight off CaDiCaL's public class.
 long long cadical_shim_redundant (cadical_shim_solver *);
 long long cadical_shim_irredundant (cadical_shim_solver *);

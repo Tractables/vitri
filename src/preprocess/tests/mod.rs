@@ -97,6 +97,7 @@ mod bve_project;
 mod cadical;
 mod cadical_ffi;
 mod count_preserve;
+mod enumerate;
 mod equivalence;
 mod fork_budget;
 mod gates;
