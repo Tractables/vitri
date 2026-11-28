@@ -7,7 +7,7 @@ use crate::cnf::occ;
 
 use super::definability::{
     MAX_DUAL_CNF_CLAUSES, PRIMAL_GRAPH_MAX_VARS, PrimalGraph, is_ve_candidate,
-    pick_def_vars_with_meter,
+    pick_def_vars_over_with_meter,
 };
 use super::types::DveFate;
 
@@ -238,12 +238,19 @@ pub(super) struct RoundStats {
     pub(super) progress: bool,
 }
 
+/// Whether `eliminated` of `vars_before` is too few for a first round to be
+/// worth a second: the pass then ends after round 1.
+pub(super) fn round1_too_few(eliminated: usize, vars_before: usize) -> bool {
+    (eliminated as f64) < 0.02 * vars_before.max(1) as f64
+}
+
 pub(super) fn should_terminate_dve(s: &RoundStats) -> bool {
-    if s.round == 0 && s.dve_elim > 0 && s.equiv_elim == 0 {
-        let elim_rate = s.dve_elim as f64 / s.vars_before.max(1) as f64;
-        if elim_rate < 0.02 {
-            return true;
-        }
+    if s.round == 0
+        && s.dve_elim > 0
+        && s.equiv_elim == 0
+        && round1_too_few(s.dve_elim, s.vars_before)
+    {
+        return true;
     }
     if !s.progress {
         return true;
@@ -438,58 +445,87 @@ pub(super) fn apply_elimination(
 /// current clause count, so no elimination that grows the formula is
 /// accepted. High-fanout defined vars are left in place for the downstream
 /// compiler to absorb instead.
+///
+/// Preknown vars that the guard refuses stay in the formula. With
+/// `probe_beside_gates` false the probe then skips the round, and the
+/// outcome says so; with it true the probe runs beside them.
+///
+/// `fates` has one entry per variable of the formula.
 pub(super) fn dve_round(
     clauses: &mut Vec<Clause>,
-    num_vars: usize,
     fates: &mut [DveFate],
     time_limit_ms: u64,
     known_defined: &rustc_hash::FxHashSet<VarId>,
     frozen: &rustc_hash::FxHashSet<VarId>,
+    probe_beside_gates: bool,
     meter: &mut crate::preprocess::meter::PreprocessMeter,
-) -> usize {
+) -> DveRoundOutcome {
+    let num_vars = fates.len();
+    let mut outcome = DveRoundOutcome::default();
     let (preknown, mut sat_candidates) =
         collect_round_candidates(clauses, num_vars, fates, known_defined, frozen);
     if preknown.is_empty() && sat_candidates.is_empty() {
-        return 0;
+        return outcome;
     }
 
-    // CRITICAL: never run the SAT probe while any preknown gate var remains
-    // un-eliminated in the formula. The probe shares non-candidate vars between
-    // dual-CNF copies, so un-eliminated preknown gate clauses "pin" shared
-    // state and can make SAT candidates look defined only because the gates
-    // hold them in place. After such a spuriously-defined var is eliminated,
-    // CNF resolvents can't encode the projected multiplicities and model count
-    // is corrupted. See regression test `dve_preknown_first_preserves_mc`.
-    //
-    // Sequencing: eliminate preknown first. If any preknown vars from
-    // `known_defined` remain un-eliminated (because profitability guard
-    // deferred them), skip the SAT probe entirely — the next outer round will
-    // retry with a reduced formula that may unlock the deferred preknown.
-    let mut eliminated = 0;
-
+    // Preknown vars are eliminated first, by resolution, without a probe.
+    // Those the profitability guard refuses stay in the formula, and the probe
+    // must not share them between the two copies of its dual formula: a
+    // candidate defined only through such a gate would be eliminated, the gate
+    // later eliminated as preknown although it no longer has a definition, and
+    // the model count would be wrong (regression test
+    // `dve_preknown_first_preserves_mc`). So the probe either skips the round,
+    // or, with `probe_beside_gates`, gives each of them its own copy and leaves
+    // it free in both, so a candidate is proven defined by the variables
+    // outside the gates and a later elimination of a gate stays sound.
     if !preknown.is_empty() {
         let max_clauses = clauses.len();
-        eliminated += apply_elimination(clauses, &preknown, fates, max_clauses, frozen);
+        outcome.eliminated += apply_elimination(clauses, &preknown, fates, max_clauses, frozen);
     }
 
-    let preknown_remaining = known_defined.iter().any(|v| !fates[v.idx()].eliminated());
+    if !probe_beside_gates && known_defined.iter().any(|v| !fates[v.idx()].eliminated()) {
+        outcome.probe_blocked = true;
+        return outcome;
+    }
+
+    let mut remaining_preknown: Vec<u32> = known_defined
+        .iter()
+        .filter(|v| !fates[v.idx()].eliminated() && !frozen.contains(v))
+        .map(|v| v.idx() as u32)
+        .collect();
+    remaining_preknown.sort_unstable();
 
     // Skip the SAT definability probe when the clause set is very large —
     // the dual-CNF encoding duplicates all candidate-touching clauses, which
     // causes OOM or stack overflow on multi-million-clause formulas.
-    if !preknown_remaining && !sat_candidates.is_empty() && clauses.len() <= MAX_DUAL_CNF_CLAUSES {
+    if !sat_candidates.is_empty() && clauses.len() <= MAX_DUAL_CNF_CLAUSES {
         sat_candidates.retain(|&v| !fates[v as usize].eliminated());
         if !sat_candidates.is_empty() {
-            let sat_defined =
-                pick_def_vars_with_meter(clauses, num_vars, &sat_candidates, time_limit_ms, meter);
+            let sat_defined = pick_def_vars_over_with_meter(
+                clauses,
+                num_vars,
+                &sat_candidates,
+                &remaining_preknown,
+                time_limit_ms,
+                meter,
+            );
             if !sat_defined.is_empty() {
                 let max_clauses = clauses.len();
-                eliminated += apply_elimination(clauses, &sat_defined, fates, max_clauses, frozen);
+                outcome.eliminated +=
+                    apply_elimination(clauses, &sat_defined, fates, max_clauses, frozen);
             }
         }
     }
 
-    eliminated
+    outcome
+}
+
+/// What one [`dve_round`] did.
+#[derive(Default)]
+pub(super) struct DveRoundOutcome {
+    pub(super) eliminated: usize,
+    /// Refused preknown vars stayed and the probe did not run.
+    pub(super) probe_blocked: bool,
 }
 
 fn collect_round_candidates(

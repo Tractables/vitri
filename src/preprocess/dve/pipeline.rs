@@ -9,7 +9,8 @@ use super::definability::pick_def_vars_with_meter;
 use crate::cnf::occ;
 
 use super::elim::{
-    RoundStats, apply_elimination, count_active_vars, dve_round, should_terminate_dve,
+    RoundStats, apply_elimination, count_active_vars, dve_round, round1_too_few,
+    should_terminate_dve,
 };
 use super::strengthen::{FrozenEquiv, merge_equivalences, strengthen_clauses_with_meter};
 use super::types::{DveFate, DveResult};
@@ -106,6 +107,8 @@ struct DveRun<'a> {
     mark: crate::preprocess::meter::PhaseMark,
     meter: &'a mut crate::preprocess::meter::PreprocessMeter,
     decisions: crate::preprocess::meter::DvePassDecisions,
+    /// Whether the probe runs beside refused gates (see `run_one_round`).
+    probe_beside_gates: bool,
 }
 
 impl<'a> DveRun<'a> {
@@ -129,6 +132,7 @@ impl<'a> DveRun<'a> {
             mark,
             meter,
             decisions: crate::preprocess::meter::DvePassDecisions::default(),
+            probe_beside_gates: false,
         }
     }
 
@@ -235,15 +239,52 @@ impl<'a> DveRun<'a> {
 
         // --- Step 2: DVE round (GPMC: VariableEliminate with dve=true) ---
         let round_limit = remaining_ms.min(ROUND_MAX_MS);
-        let dve_elim = dve_round(
+        let outcome = dve_round(
             &mut self.clauses,
-            self.num_vars,
             &mut self.fates,
             round_limit,
             current_known_defined,
             self.frozen,
+            self.probe_beside_gates,
             self.meter,
         );
+        let mut dve_elim = outcome.eliminated;
+        // Refused gates keep the probe out of every round, and on some formulas
+        // that ends the pass after round 1 with few eliminations. Only then
+        // does the probe run beside the gates, from here to the end of the
+        // pass, and only if that lifts round 1 over the bar; otherwise the
+        // round is undone and the pass ends as before.
+        if round == 0
+            && outcome.probe_blocked
+            && equiv_elim == 0
+            && round1_too_few(dve_elim, vars_before)
+        {
+            let before = (self.clauses.clone(), self.fates.clone());
+            let beside_limit = self.remaining_ms().min(ROUND_MAX_MS);
+            let beside = dve_round(
+                &mut self.clauses,
+                &mut self.fates,
+                beside_limit,
+                current_known_defined,
+                self.frozen,
+                true,
+                self.meter,
+            );
+            let kept = !round1_too_few(dve_elim + beside.eliminated, vars_before);
+            diag!(
+                "[dve-beside-gates] round 1: {} + {} of {} vars, {}",
+                dve_elim,
+                beside.eliminated,
+                vars_before,
+                if kept { "kept" } else { "undone" }
+            );
+            if !kept {
+                (self.clauses, self.fates) = before;
+            } else {
+                dve_elim += beside.eliminated;
+                self.probe_beside_gates = true;
+            }
+        }
         self.total_dve_eliminated += dve_elim;
 
         // --- Step 3: Clause strengthening (GPMC: Strengthen / vivification) ---
