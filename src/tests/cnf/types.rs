@@ -326,6 +326,41 @@ fn a_clause_reaching_past_the_declared_space_is_refused_by_name() {
     assert!(error.to_string().contains("variable 4"));
 }
 
+/// A formula built in memory gets the parser's clause normalization: a
+/// tautology goes, a repeated literal goes, and a clause naming each variable
+/// once is kept exactly as given, unsorted.
+#[test]
+fn a_programmatic_clause_naming_a_variable_twice_is_normalized() {
+    let clause = |lits: &[i32]| Clause {
+        literals: lits.iter().map(|&l| Literal::from(l)).collect(),
+    };
+    let formula = CnfFormula::new(
+        4,
+        vec![
+            clause(&[3, -1]),
+            clause(&[2, -2]),
+            clause(&[4, 1, 4]),
+            clause(&[-3]),
+            clause(&[1, -4, -1, 2]),
+            clause(&[]),
+        ],
+    )
+    .expect("every variable is within the declared space");
+    assert_eq!(
+        formula.clauses(),
+        vec![
+            clause(&[3, -1]),
+            clause(&[1, 4]),
+            clause(&[-3]),
+            clause(&[])
+        ]
+    );
+
+    let valid = vec![clause(&[4, -2, 1]), clause(&[-1]), clause(&[2, 3])];
+    let kept = CnfFormula::new(4, valid.clone()).expect("valid input");
+    assert_eq!(kept.clauses(), valid);
+}
+
 /// Resolution by merging two sorted clauses gives exactly what concatenating
 /// them without the pivot and normalizing gives, tautologies included, on
 /// every input the merge accepts: clauses strictly increasing by variable,

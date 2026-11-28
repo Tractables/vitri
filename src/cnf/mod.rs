@@ -44,9 +44,9 @@ pub use components::detect_components_in;
 /// A clause: a disjunction of literals.
 ///
 /// Each variable must appear at most once. A variable carrying both polarities
-/// makes the clause a tautology, which [`CnfFormula::from_dimacs`] drops on the
-/// way in; a clause built directly is taken at its word, so a programmatic
-/// caller owes the uniqueness itself.
+/// makes the clause a tautology. [`CnfFormula::from_dimacs`] and
+/// [`CnfFormula::new`] drop tautologies and repeated literals on the way in, so
+/// every formula's clauses keep this rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Clause {
     /// The disjuncts. Order matches the source DIMACS line after
@@ -419,6 +419,11 @@ pub struct CnfFormula {
 impl CnfFormula {
     /// The formula over `num_vars` variables with these clauses.
     ///
+    /// A clause that names a variable twice is normalized as
+    /// [`CnfFormula::from_dimacs`] normalizes a parsed one: a repeated literal
+    /// is dropped, and so is the whole clause when it holds both polarities of
+    /// a variable. Every other clause is kept as given, in the given order.
+    ///
     /// # Errors
     ///
     /// [`VitriError::Input`](crate::error::VitriError::Input) naming the first
@@ -426,17 +431,37 @@ impl CnfFormula {
     /// count above [`VarId::MAX`].
     pub fn new(num_vars: u32, clauses: Vec<Clause>) -> Result<Self, crate::error::VitriError> {
         validate_num_vars(num_vars)?;
-        if let Some(var) = clauses
-            .iter()
-            .flat_map(|clause| clause.literals.iter())
-            .map(|literal| literal.var)
-            .find(|var| var.get() > num_vars)
-        {
-            return Err(crate::error::VitriError::input(format!(
-                "variable {} is outside the declared space of {num_vars} variable(s)",
-                var.to_dimacs()
-            )));
+        // The 1-based index of the last clause each variable was seen in.
+        let mut last_seen = vec![0usize; num_vars as usize];
+        let mut repeating = Vec::new();
+        for (index, clause) in clauses.iter().enumerate() {
+            let mut repeats = false;
+            for var in clause.literals.iter().map(|literal| literal.var) {
+                if var.get() > num_vars {
+                    return Err(crate::error::VitriError::input(format!(
+                        "variable {} is outside the declared space of {num_vars} variable(s)",
+                        var.to_dimacs()
+                    )));
+                }
+                repeats |= last_seen[var.idx()] == index + 1;
+                last_seen[var.idx()] = index + 1;
+            }
+            if repeats {
+                repeating.push(index);
+            }
         }
+        if repeating.is_empty() {
+            return Ok(CnfFormula::from_parts(num_vars, clauses));
+        }
+        let mut repeating = repeating.into_iter().peekable();
+        let clauses = clauses
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, clause)| match repeating.next_if_eq(&index) {
+                Some(_) => Clause::normalized(clause.literals),
+                None => Some(clause),
+            })
+            .collect();
         Ok(CnfFormula::from_parts(num_vars, clauses))
     }
 
