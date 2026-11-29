@@ -30,9 +30,9 @@ pub(crate) mod bve_project;
 pub(crate) mod cadical;
 /// Safe bindings to the one CaDiCaL in the process.
 pub(crate) mod cadical_ffi;
-pub(crate) mod enumerate;
 mod count_preserve;
 mod dve;
+pub(crate) mod enumerate;
 mod equivalence;
 /// Hard wall-clock enforcement for uninterruptible native work: runs a closure
 /// in a forked child and SIGKILLs it at its deadline.
