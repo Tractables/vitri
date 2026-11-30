@@ -903,7 +903,13 @@ struct Ranked {
 /// Cut `items` to the `keep` of highest score, ties to the earlier in
 /// candidate order, in no particular order. Scores are computed only when
 /// there are more than `keep`.
-fn keep_best(items: &mut Vec<Ranked>, keep: usize, r: usize, rank: &mut Rank, spend: &mut StepSpend) {
+fn keep_best(
+    items: &mut Vec<Ranked>,
+    keep: usize,
+    r: usize,
+    rank: &mut Rank,
+    spend: &mut StepSpend,
+) {
     if items.len() <= keep {
         return;
     }
@@ -1041,7 +1047,12 @@ impl Gather {
 /// The pair step's candidates: per node, the four sign patterns of open-left
 /// times open-right, left-major, as [`Gather`] keeps them. Each pair of
 /// variables read is charged one unit.
-fn pair_cells(tree: &Tree<'_>, batch: &ModelBatch, rank: &mut Rank, spend: &mut StepSpend) -> Cells {
+fn pair_cells(
+    tree: &Tree<'_>,
+    batch: &ModelBatch,
+    rank: &mut Rank,
+    spend: &mut StepSpend,
+) -> Cells {
     const SIGNS: [(i32, i32); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
     let mut gather = Gather::new(tree.formula, 2, true, tree.keep, batch);
     let until = spend.gather_until();
@@ -1352,14 +1363,18 @@ impl StepSpend {
 
     /// Run one solver call, charging what its search did.
     fn call(&mut self, solver: &mut CaDiCal, call: SolverCall) -> Status {
-        self.base.meter.call(PreprocessPhase::Implicates, solver, call)
+        self.base
+            .meter
+            .call(PreprocessPhase::Implicates, solver, call)
     }
 
     /// Charge `literals` scanned, a unit per [`LITERALS_PER_UNIT`].
     fn scan(&mut self, literals: u64) {
         let before = self.scanned / LITERALS_PER_UNIT;
         self.scanned += literals;
-        self.base.meter.charge(self.scanned / LITERALS_PER_UNIT - before);
+        self.base
+            .meter
+            .charge(self.scanned / LITERALS_PER_UNIT - before);
     }
 }
 
@@ -1601,7 +1616,13 @@ fn propagation_tries(
     }
 }
 
-fn mark_proven(solver: &mut CaDiCal, cells: &mut Cells, i: usize, how: Cell, spend: &mut StepSpend) {
+fn mark_proven(
+    solver: &mut CaDiCal,
+    cells: &mut Cells,
+    i: usize,
+    how: Cell,
+    spend: &mut StepSpend,
+) {
     cells.status[i] = how;
     if cells.emits {
         spend.proved();
@@ -1610,7 +1631,12 @@ fn mark_proven(solver: &mut CaDiCal, cells: &mut Cells, i: usize, how: Cell, spe
 }
 
 /// What propagation under the negation of cell `i` gives.
-fn propagate_negation(solver: &mut CaDiCal, cells: &Cells, i: usize, spend: &mut StepSpend) -> Status {
+fn propagate_negation(
+    solver: &mut CaDiCal,
+    cells: &Cells,
+    i: usize,
+    spend: &mut StepSpend,
+) -> Status {
     for &l in cells.lits(i) {
         solver.assume(-l);
     }

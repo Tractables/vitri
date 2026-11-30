@@ -24,10 +24,10 @@
 
 use crate::candidates::CandidateSet;
 use crate::cnf::CnfFormula;
+use crate::decompose::best::select_first_min;
 use crate::decompose::{
     BuildLimits, GraphKind, MAX_GOATD_CANDIDATES, SelectionCtx, SelectionObjective, TraceLevel,
 };
-use crate::decompose::best::select_first_min;
 use crate::diagnostics::diag;
 use crate::error::VitriError;
 use crate::score::VtreeScores;

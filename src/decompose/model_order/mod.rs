@@ -691,13 +691,7 @@ fn learn(
     {
         let mut all = orders.clone();
         all.extend(more);
-        if let Some(both) = choose(
-            &clauses,
-            &mut train_widths,
-            &mut held_widths,
-            &all,
-            spend,
-        ) {
+        if let Some(both) = choose(&clauses, &mut train_widths, &mut held_widths, &all, spend) {
             (orders, choice) = (all, both);
         }
     }
