@@ -67,14 +67,18 @@ fn matches_brute_force_on_random_formulas() {
     for _ in 0..300 {
         let n = rng.random_range(1..=12u32);
         let m = rng.random_range(0..=3 * n as usize);
+        // A clause names a variable at most once, so a repeated draw is dropped.
         let clauses: Vec<Vec<i32>> = (0..m)
             .map(|_| {
-                (0..rng.random_range(1..=3))
-                    .map(|_| {
-                        let v = rng.random_range(1..=n as i32);
-                        if rng.random_bool(0.5) { v } else { -v }
-                    })
-                    .collect()
+                let mut clause: Vec<i32> = Vec::new();
+                for _ in 0..rng.random_range(1..=3) {
+                    let v = rng.random_range(1..=n as i32);
+                    let lit = if rng.random_bool(0.5) { v } else { -v };
+                    if !clause.iter().any(|l| l.abs() == v) {
+                        clause.push(lit);
+                    }
+                }
+                clause
             })
             .collect();
         let refs: Vec<&[i32]> = clauses.iter().map(Vec::as_slice).collect();
