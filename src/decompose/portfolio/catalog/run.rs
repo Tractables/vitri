@@ -291,12 +291,12 @@ impl RunState {
 
     /// Wall budget for a goatd build, or `None` when there is no deadline: its
     /// fair share, or the time the FlowCutter entries have taken so far when
-    /// that is less, but never under [`GOATD_BUDGET_FLOOR_MS`]. Unlike the
-    /// FlowCutter cap this is armed unconditionally — the goatd schedule and
-    /// its post-process refinement are anytime by construction (the lex-min
-    /// picker keeps the best TD found so far, and both deadline checks sit
-    /// between phases), so a budget that trips still returns the best
-    /// decomposition found by then.
+    /// that is less, but never under [`GOATD_BUDGET_FLOOR_MS`] unless the fair
+    /// share itself is. Unlike the FlowCutter cap this is armed
+    /// unconditionally — the goatd schedule and its post-process refinement
+    /// are anytime by construction (the lex-min picker keeps the best TD found
+    /// so far, and both deadline checks sit between phases), so a budget that
+    /// trips still returns the best decomposition found by then.
     ///
     /// The FlowCutter time measures how hard the formula is to decompose: a
     /// formula FlowCutter finished quickly gives goatd's search little to gain
