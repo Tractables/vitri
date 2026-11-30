@@ -24,7 +24,7 @@
 //!
 //! The build and the figures are bounded by an allowance on the preprocessing
 //! clock, solver work and width measurement alike, and under charged work also stop at
-//! a wall time ([`models::wall_stop`]). When it runs out before a tree is
+//! a wall time ([`Allowance::wall_stop`]). When it runs out before a tree is
 //! built and scored there is no learned tree, and the building draw ends as
 //! soon as its calls so far project the two draws past the allowance
 //! ([`models::draw`]). The draws are smaller where the portfolio tree leaves
@@ -45,7 +45,7 @@ use rand::{RngExt, SeedableRng};
 use super::sampled_width::{ClauseList, ModelSample, Widths, interval_matrix};
 use crate::cnf::CnfFormula;
 use crate::config::PreprocessClock;
-use crate::preprocess::implicates::Allowance;
+use crate::preprocess::allowance::Allowance;
 use crate::preprocess::models::{self, ModelMatrix, Repair};
 use crate::vtree::Vtree;
 use bracket::{Tree, join_split};
@@ -133,12 +133,15 @@ const EARLY_STOP: f64 = 1.5;
 /// tree's `s` is at least [`S_MARGIN`] below.
 const REPAIR_SHARE: Duration = Duration::from_secs(60);
 
-/// What the build may spend, and has spent.
+/// What the build may spend, and has spent. Under charged work the spend is
+/// the solver phases' own charges plus the cuts measured
+/// ([`CUT_UNITS_PER_MS`]) rather than one meter's, so it does not use
+/// `preprocess::allowance::Spend`.
 struct Spend {
     allowance: Allowance,
     started: Instant,
     limit: Duration,
-    /// Where the build stops in wall time ([`models::wall_stop`]).
+    /// Where the build stops in wall time ([`Allowance::wall_stop`]).
     wall: Option<Instant>,
     /// Solver work charged by the draws and repairs.
     solver: Duration,
@@ -266,8 +269,8 @@ impl Spend {
         Spend {
             allowance: *allowance,
             started,
-            limit: models::limit(allowance),
-            wall: models::wall_stop(allowance, started),
+            limit: allowance.limit(),
+            wall: allowance.wall_stop(started),
             solver: Duration::ZERO,
             units: 0,
             stages: Stages::default(),

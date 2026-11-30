@@ -9,7 +9,7 @@ use crate::cnf::CnfFormula;
 use crate::config::{PreprocessClock, RunConfig};
 use crate::decompose::{PortfolioBuildHistory, meter, model_order};
 use crate::diagnostics::diag;
-use crate::preprocess::implicates::Allowance;
+use crate::preprocess::allowance::Allowance;
 use crate::spec::SelectionRecord;
 use crate::vtree::Vtree;
 

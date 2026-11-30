@@ -2,9 +2,8 @@ use std::time::{Duration, Instant};
 
 use crate::cnf::{Clause, CnfFormula, Literal};
 use crate::config::PreprocessClock;
-use crate::preprocess::implicates::{
-    Allowance, Found, Keep, StoppedBy, candidate_cells, find, find_shared,
-};
+use crate::preprocess::allowance::Allowance;
+use crate::preprocess::implicates::{Found, Keep, StoppedBy, candidate_cells, find, find_shared};
 use crate::preprocess::unit_propagation::ScopedUnits;
 use crate::tests::pmc_oracle::{
     brute_force_mc, brute_force_pmc, brute_force_pwmc, brute_force_wmc, satisfies,

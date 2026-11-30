@@ -7,23 +7,22 @@
 //! with no proper subset of D doing the same.
 //!
 //! Both are anytime: they stop when their [`Allowance`] is spent, in the
-//! currency of the run's preprocessing clock, or at its [`wall_stop`], and
-//! return what they have.
+//! currency of the run's preprocessing clock, or at its
+//! [`wall_stop`](Allowance::wall_stop), and return what they have.
 
 use std::ffi::CStr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 
-use super::cadical_ffi::{Bounded, CaDiCal, Status, Terminator};
-use super::implicates::Allowance;
-use super::meter::{PhaseMark, PreprocessMeter};
+use super::allowance::{Allowance, Spend};
+use super::cadical_ffi::{Bounded, CaDiCal, Status};
 use crate::bundle::PreprocessPhase;
 use crate::cnf::CnfFormula;
 
 /// The conflict cap of each solver call of [`draw`]. The allowance's
-/// [`wall_stop`] also stops a call.
+/// [`wall_stop`](Allowance::wall_stop) also stops a call.
 const DRAW_CONFLICTS: i32 = 100_000;
 /// From this many calls on, a draw ends, out of models, once the mean charge
 /// of its calls after the first, times the models still asked, is more than
@@ -107,83 +106,8 @@ impl ModelMatrix {
     }
 }
 
-/// What `allowance` comes to in its clock's currency: the nominal allowance,
-/// clamped to the run's deadline (under the wall clock, to what is left of
-/// it now).
-pub(crate) fn limit(allowance: &Allowance) -> Duration {
-    PreprocessMeter::new(allowance.clock).clamp(allowance.nominal, allowance.deadline)
-}
-
-/// The wall instant work begun at `started` within `allowance` stops at.
-/// Under the wall clock that is the end of the allowance. Charged work is
-/// only an estimate of wall time: on a formula whose solver calls each run to
-/// their conflict cap, a call costs far more wall than its propagations are
-/// charged. So under charged work it stops at the phases' runaway wall
-/// ([`PreprocessMeter::phase_stop`]) or at the allowance's deadline, whichever
-/// comes first. Work the stop never reached is the same on every machine.
-pub(crate) fn wall_stop(allowance: &Allowance, started: Instant) -> Option<Instant> {
-    PreprocessMeter::new(allowance.clock)
-        .with_backstop(allowance.deadline)
-        .phase_stop(started, limit(allowance))
-}
-
 /// The phase whose rate the draws and repairs are charged at.
 const CHARGED_AS: PreprocessPhase = PreprocessPhase::Implicates;
-
-/// What the allowance has been charged, and when it is spent.
-struct Budget {
-    meter: PreprocessMeter,
-    mark: PhaseMark,
-    limit: Duration,
-    wall: Option<Instant>,
-    /// Solver calls made.
-    calls: u64,
-}
-
-impl Budget {
-    fn new(allowance: &Allowance) -> Self {
-        let meter = PreprocessMeter::new(allowance.clock);
-        let limit = limit(allowance);
-        let mark = meter.begin(CHARGED_AS, limit);
-        Budget {
-            meter,
-            mark,
-            limit,
-            wall: wall_stop(allowance, Instant::now()),
-            calls: 0,
-        }
-    }
-
-    fn used(&self) -> Duration {
-        self.meter.elapsed(self.mark)
-    }
-
-    fn out(&self) -> bool {
-        self.used() >= self.limit || self.wall.is_some_and(|w| Instant::now() >= w)
-    }
-
-    /// Stops a solver call at the allowance's [`wall_stop`].
-    fn stop(&self) -> Deadline {
-        Deadline(self.wall)
-    }
-
-    /// Solve under the solver's assumptions, charging the search's work
-    /// ([`PreprocessMeter::solve`]) and the `assumed` literals.
-    fn solve(&mut self, solver: &mut CaDiCal, assumed: usize) -> Status {
-        self.calls += 1;
-        let status = self.meter.solve(CHARGED_AS, solver);
-        self.meter.charge(assumed as u64);
-        status
-    }
-}
-
-struct Deadline(Option<Instant>);
-
-impl Terminator for Deadline {
-    fn terminated(&mut self) -> bool {
-        self.0.is_some_and(|d| Instant::now() >= d)
-    }
-}
 
 fn solver_for(formula: &CnfFormula, options: &[(&CStr, i32)]) -> Option<CaDiCal> {
     let mut solver = CaDiCal::new()?;
@@ -245,20 +169,20 @@ pub(crate) fn draw(
     let Some(mut solver) = solver_for(formula, &[NO_LUCKY, (c"seed", solver_seed)]) else {
         return out;
     };
-    let mut budget = Budget::new(allowance);
+    let mut spend = Spend::new(allowance, CHARGED_AS);
     let mut rng = SmallRng::seed_from_u64(seed);
     let mut first = Duration::ZERO;
     for call in 1..=count {
-        if budget.out() {
+        if spend.out() {
             break;
         }
         for v in 1..=n as i32 {
             solver.phase(if rng.random::<bool>() { v } else { -v });
         }
-        budget.meter.charge(n as u64);
-        let mut bounded = Bounded::new(&mut solver, budget.stop());
+        spend.meter.charge(n as u64);
+        let mut bounded = Bounded::new(&mut solver, spend.stop());
         bounded.limit(c"conflicts", DRAW_CONFLICTS);
-        match budget.solve(&mut bounded, 0) {
+        match spend.solve(&mut bounded, 0) {
             Status::Satisfiable => out.models.push_solver_model(&mut bounded),
             Status::Unsatisfiable => {
                 out.unsatisfiable = true;
@@ -266,20 +190,20 @@ pub(crate) fn draw(
             }
             Status::Unknown => out.capped += 1,
         }
-        let used = budget.used();
+        let used = spend.used();
         if call == 1 {
             first = used;
         } else if call >= PROJECT_FROM && call < count {
             let per = used.saturating_sub(first) / (call as u32 - 1);
             let asked = (count - call + then) as u32;
-            if per.saturating_mul(asked) > budget.limit.saturating_sub(used) {
+            if per.saturating_mul(asked) > spend.limit.saturating_sub(used) {
                 out.projected = true;
                 break;
             }
         }
     }
-    out.ran_out = out.models.len() < count && !out.unsatisfiable && (budget.out() || out.projected);
-    out.spent = budget.used();
+    out.ran_out = out.models.len() < count && !out.unsatisfiable && (spend.out() || out.projected);
+    out.spent = spend.used();
     out
 }
 
@@ -366,9 +290,9 @@ impl<'a> RepairSession<'a> {
             spent: Duration::ZERO,
             calls: 0,
         };
-        let mut budget = Budget::new(allowance);
+        let mut spend = Spend::new(allowance, CHARGED_AS);
         for &(row, u) in pairs {
-            if budget.out() {
+            if spend.out() {
                 out.ran_out = true;
                 break;
             }
@@ -386,13 +310,13 @@ impl<'a> RepairSession<'a> {
                 for &l in &self.lits {
                     self.solver.phase(l);
                 }
-                budget.meter.charge(n as u64);
+                spend.meter.charge(n as u64);
                 self.phased = Some(row);
             }
-            let mut bounded = Bounded::new(&mut self.solver, budget.stop());
+            let mut bounded = Bounded::new(&mut self.solver, spend.stop());
             let (repair, stopped) = repair_one(
                 &mut bounded,
-                &mut budget,
+                &mut spend,
                 &self.lits,
                 u as usize,
                 self.conflicts,
@@ -405,8 +329,8 @@ impl<'a> RepairSession<'a> {
                 break;
             }
         }
-        out.spent = budget.used();
-        out.calls = budget.calls;
+        out.spent = spend.used();
+        out.calls = spend.calls;
         out
     }
 }
@@ -414,7 +338,7 @@ impl<'a> RepairSession<'a> {
 /// One pair of [`repairs`]; also whether the allowance ran out during it.
 fn repair_one(
     solver: &mut CaDiCal,
-    budget: &mut Budget,
+    spend: &mut Spend,
     lits: &[i32],
     u: usize,
     conflicts: i32,
@@ -425,15 +349,15 @@ fn repair_one(
     let differs = |solver: &mut CaDiCal, v: usize| (solver.val(v as i32 + 1) > 0) != (lits[v] > 0);
     solver.limit(c"conflicts", conflicts);
     solver.assume(flip);
-    let mut d: Vec<u32> = match budget.solve(solver, 1) {
+    let mut d: Vec<u32> = match spend.solve(solver, 1) {
         Status::Unsatisfiable => return (Repair::Backbone, false),
-        Status::Unknown => return (Repair::Unknown, budget.out()),
+        Status::Unknown => return (Repair::Unknown, spend.out()),
         Status::Satisfiable => (0..lits.len())
             .filter(|&v| v != u && differs(solver, v))
             .map(|v| v as u32)
             .collect(),
     };
-    budget.meter.charge(lits.len() as u64);
+    spend.meter.charge(lits.len() as u64);
     let mut tested: Vec<u32> = Vec::new();
     let mut certified = true;
     loop {
@@ -441,7 +365,7 @@ fn repair_one(
         if left.is_empty() {
             break;
         }
-        if budget.out() {
+        if spend.out() {
             return (Repair::Uncertified(d), true);
         }
         let v = left[rng.random_range(0..left.len())];
@@ -461,10 +385,10 @@ fn repair_one(
             in_d[w as usize] = false;
         }
         solver.limit(c"conflicts", conflicts);
-        match budget.solve(solver, assumed) {
+        match spend.solve(solver, assumed) {
             Status::Satisfiable => {
                 d.retain(|&w| differs(solver, w as usize));
-                budget.meter.charge(d.len() as u64);
+                spend.meter.charge(d.len() as u64);
             }
             Status::Unsatisfiable => {}
             Status::Unknown => certified = false,
