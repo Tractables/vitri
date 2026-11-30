@@ -260,6 +260,22 @@ pub(super) fn pick_def_vars_with_meter(
     time_limit_ms: u64,
     meter: &mut crate::preprocess::meter::PreprocessMeter,
 ) -> Vec<u32> {
+    pick_def_vars_over_with_meter(clauses, num_vars, candidates, &[], time_limit_ms, meter)
+}
+
+/// [`pick_def_vars_with_meter`] with `unprobed` variables that get their own
+/// copy in the dual formula but are never probed and never held equal across
+/// the copies: a candidate is then proven defined by the variables outside
+/// `candidates` and `unprobed`, so eliminating it stays sound whatever later
+/// happens to the `unprobed` ones.
+pub(super) fn pick_def_vars_over_with_meter(
+    clauses: &[Clause],
+    num_vars: usize,
+    candidates: &[u32],
+    unprobed: &[u32],
+    time_limit_ms: u64,
+    meter: &mut crate::preprocess::meter::PreprocessMeter,
+) -> Vec<u32> {
     if candidates.is_empty() {
         return Vec::new();
     }
@@ -268,7 +284,8 @@ pub(super) fn pick_def_vars_with_meter(
         crate::bundle::PreprocessPhase::Dve,
         std::time::Duration::from_millis(time_limit_ms),
     );
-    let Some(mut dc) = build_dual_cnf_with_indicators(clauses, num_vars, candidates) else {
+    let all: Vec<u32> = candidates.iter().chain(unprobed).copied().collect();
+    let Some(mut dc) = build_dual_cnf_with_indicators(clauses, num_vars, &all) else {
         note_solver_unavailable("definability", "no variable is proven defined");
         return Vec::new();
     };
@@ -278,8 +295,12 @@ pub(super) fn pick_def_vars_with_meter(
 
     let mut defined = Vec::new();
     let mut is_defined = vec![false; num_vars];
+    for &u in unprobed {
+        is_defined[u as usize] = true;
+    }
+    let candidates = &all;
 
-    for (i, &v) in candidates.iter().enumerate() {
+    for (i, &v) in all[..all.len() - unprobed.len()].iter().enumerate() {
         if meter.elapsed_ms(mark) > time_limit_ms {
             break;
         }

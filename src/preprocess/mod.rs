@@ -32,6 +32,7 @@ pub(crate) mod cadical;
 pub(crate) mod cadical_ffi;
 mod count_preserve;
 mod dve;
+pub(crate) mod enumerate;
 mod equivalence;
 /// Hard wall-clock enforcement for uninterruptible native work: runs a closure
 /// in a forked child and SIGKILLs it at its deadline.

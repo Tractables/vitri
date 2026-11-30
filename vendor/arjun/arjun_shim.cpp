@@ -65,6 +65,11 @@ struct ArjunShim {
     // Arjun's get_all_binary_xors() polarity convention).
     std::vector<int32_t> backbone_dimacs;
     std::vector<int32_t> eq_dimacs;
+    // Sampling variables the minimize stage left free (see
+    // arjun_shim_stage_minimize_indep), not yet fixed in `cur`: the heavy stage
+    // drops them itself, so they are fixed only when the minimize checkpoint is
+    // read without a heavy stage that succeeded (`fix_free_vars`).
+    std::vector<uint32_t> free_vars;
 
     // `weighted` selects the field generator: FGenMpz (integer, unweighted) or FGenMpq
     // (rational, --weighted / arjun_bin --mode 1). For the weighted field we also
@@ -91,6 +96,14 @@ struct ArjunShim {
 static inline int32_t lit_to_dimacs(const Lit &l) {
     int32_t d = (int32_t)(l.var() + 1u);
     return l.sign() ? -d : d;
+}
+
+// The checkpoint as a reader sees it: the free variables still pending are
+// fixed to false first.
+static SimplifiedCNF &fix_free_vars(ArjunShim *s) {
+    for (const uint32_t v : s->free_vars) s->cur->add_clause({CMSat::Lit(v, true)});
+    s->free_vars.clear();
+    return *s->cur;
 }
 
 extern "C" {
@@ -198,11 +211,13 @@ int arjun_shim_stage_minimize_indep(ArjunShim *s, int all_indep) {
         // Minimize folds each sampling variable with no occurrence left (one
         // per equivalence class) into the multiplier and drops it from the
         // sampling sets, but leaves it in the clauses unconstrained: read as a
-        // formula over all its variables, the checkpoint counts it twice. Fix
-        // it to false, which halves the count it was doubling and makes the
-        // independent support determine it. The heavy stage would drop it, but
-        // the caller keeps this checkpoint when that stage is skipped or fails.
-        for (const uint32_t v : info.free_vars) s->cur->add_clause({CMSat::Lit(v, true)});
+        // formula over all its variables, the checkpoint counts it twice. Fixed
+        // to false, it halves the count it was doubling and the independent
+        // support determines it. The heavy stage drops it itself, and a unit
+        // clause in its input changes the reduction it returns, so the fix
+        // waits for a read of this checkpoint (`fix_free_vars`), which the
+        // caller keeps when that stage is skipped or fails.
+        s->free_vars = info.free_vars;
         s->backbone_dimacs.clear();
         s->backbone_dimacs.reserve(info.backbone.size());
         for (const auto &l : info.backbone) s->backbone_dimacs.push_back(lit_to_dimacs(l));
@@ -295,6 +310,7 @@ int arjun_shim_stage_simplify(ArjunShim *s, int all_indep, int oracle_enabled, i
             sc.oracle_sparsify = false;
         }
         s->arjun->standalone_elim_to_file(*s->cur, etof, sc);
+        s->free_vars.clear();
         return 0;
     } catch (const std::exception& e) {
         if (s->verb > 0) fprintf(stderr, "[arjun-shim] stage_simplify: %s\n", e.what());
@@ -305,12 +321,12 @@ int arjun_shim_stage_simplify(ArjunShim *s, int all_indep, int oracle_enabled, i
     }
 }
 
-uint32_t arjun_shim_cur_nvars(ArjunShim *s) { return s->cur->nVars(); }
+uint32_t arjun_shim_cur_nvars(ArjunShim *s) { return fix_free_vars(s).nVars(); }
 
-size_t arjun_shim_cur_nclauses(ArjunShim *s) { return s->cur->get_clauses().size(); }
+size_t arjun_shim_cur_nclauses(ArjunShim *s) { return fix_free_vars(s).get_clauses().size(); }
 
 size_t arjun_shim_cur_clauses(ArjunShim *s, int32_t *buf, size_t cap) {
-    const auto &cls = s->cur->get_clauses();
+    const auto &cls = fix_free_vars(s).get_clauses();
     size_t need = 0;
     for (const auto &cl : cls) need += cl.size() + 1;  // +1 for the 0 terminator
     if (cap < need || buf == nullptr) return need;
@@ -326,7 +342,7 @@ size_t arjun_shim_cur_clauses(ArjunShim *s, int32_t *buf, size_t cap) {
 }
 
 size_t arjun_shim_cur_sampl(ArjunShim *s, uint32_t *buf, size_t cap) {
-    const auto &sv = s->cur->get_sampl_vars();
+    const auto &sv = fix_free_vars(s).get_sampl_vars();
     if (cap < sv.size() || buf == nullptr) return sv.size();
     std::memcpy(buf, sv.data(), sv.size() * sizeof(uint32_t));
     return sv.size();
@@ -355,7 +371,7 @@ static const size_t RED_CLAUSE_MAX_LEN = 8;       // literals per clause
 static const size_t RED_CLAUSE_MAX_TOTAL = 50000; // clauses harvested
 
 size_t arjun_shim_red_clauses(ArjunShim *s, int32_t *buf, size_t cap) {
-    const auto &cls = s->cur->get_red_clauses();
+    const auto &cls = fix_free_vars(s).get_red_clauses();
     // First pass: size the (capped) selection. Encoding mirrors
     // arjun_shim_cur_clauses exactly — each kept clause contributes its lits
     // plus a 0 terminator.
@@ -386,7 +402,7 @@ size_t arjun_shim_orig_to_new(ArjunShim *s, int32_t *buf, size_t cap) {
     // CMSat::Lit /*current lit*/>, maintained by Arjun across every stage (see
     // the header for the coverage contract). Emit it as DIMACS flat pairs so the
     // Rust side needs no knowledge of CMSat::Lit's bit layout.
-    const auto &m = s->cur->get_orig_to_new_var();
+    const auto &m = fix_free_vars(s).get_orig_to_new_var();
     size_t need = 0;
     for (const auto &kv : m) {
         if (kv.second == CMSat::lit_Undef) continue;  // no reduced counterpart
@@ -404,7 +420,7 @@ size_t arjun_shim_orig_to_new(ArjunShim *s, int32_t *buf, size_t cap) {
 
 size_t arjun_shim_cur_multiplier(ArjunShim *s, char *buf, size_t cap) {
     std::ostringstream os;
-    s->cur->get_multiplier_weight()->display(os);
+    fix_free_vars(s).get_multiplier_weight()->display(os);
     std::string str = os.str();
     if (cap == 0 || buf == nullptr) return str.size();
     size_t n = str.size() < cap - 1 ? str.size() : cap - 1;
@@ -435,7 +451,7 @@ void arjun_shim_clean_sampl(ArjunShim *s) {
 size_t arjun_shim_lit_weight(ArjunShim *s, int32_t lit, char *buf, size_t cap) {
     uint32_t var = (uint32_t)(lit < 0 ? -lit : lit) - 1u;
     Lit l(var, lit < 0);
-    std::unique_ptr<Field> w = s->cur->get_lit_weight(l);
+    std::unique_ptr<Field> w = fix_free_vars(s).get_lit_weight(l);
     std::ostringstream os;
     w->display(os);
     std::string str = os.str();

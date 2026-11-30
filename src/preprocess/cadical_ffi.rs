@@ -21,20 +21,21 @@
 //!   solver. It is released exactly once, in `Drop`; the struct is neither
 //!   `Copy` nor `Clone`, so no second owner can release it or call through it
 //!   afterwards, and the raw pointer field keeps the type off `Send`/`Sync`.
-//! * **Callback state.** The two trampolines receive a pointer that was a
+//! * **Callback state.** The three trampolines receive a pointer that was a
 //!   `&mut T` on the Rust side, cast back to the type the trampoline was
-//!   instantiated for. For the clause iterator the borrow spans exactly the
-//!   traversal call, so the compiler enforces the lifetime; for the terminator
+//!   instantiated for. For the clause iterator and the enumeration's stop the
+//!   borrow spans exactly the call, so the compiler enforces the lifetime; for the terminator
 //!   it does not, which is why `connect_terminator` is an `unsafe fn` that
-//!   states the obligation instead. Neither trampoline can unwind into C++: a
+//!   states the obligation instead. No trampoline can unwind into C++: a
 //!   panic in a Rust `extern "C"` function aborts at the boundary.
 
 use std::ffi::{CStr, c_int, c_void};
 
+use super::enumerate::{EnumerationLimits, EnumerationProgress};
 use crate::diagnostics::diag;
 
 mod ffi {
-    use std::ffi::{c_char, c_double, c_int, c_longlong, c_ulong, c_void};
+    use std::ffi::{c_char, c_double, c_int, c_longlong, c_ulong, c_ulonglong, c_void};
 
     /// The solver the shim hands back, opaque exactly as its header declares
     /// it: an incomplete type nothing outside the shim can build, read or
@@ -52,6 +53,8 @@ mod ffi {
     pub(super) type TerminateCb = extern "C" fn(state: *mut c_void) -> bool;
     pub(super) type ClauseCb =
         extern "C" fn(state: *mut c_void, lits: *const c_int, len: c_int) -> bool;
+    pub(super) type EnumStopCb =
+        extern "C" fn(state: *mut c_void, models: c_ulonglong, literals: c_ulonglong) -> bool;
 
     // SAFETY: hand-written mirror of the C declarations in
     // `vendor/arjun/cadical_shim.h`, which is vendored here and compiled by the
@@ -91,6 +94,17 @@ mod ffi {
             state: *mut c_void,
         );
         pub(super) fn cadical_shim_disconnect_terminator(s: *mut Solver);
+        pub(super) fn cadical_shim_enumerate(
+            s: *mut Solver,
+            vars: *const c_int,
+            nvars: c_int,
+            max_models: c_ulonglong,
+            max_literals: c_ulonglong,
+            stop: EnumStopCb,
+            state: *mut c_void,
+            models: *mut c_ulonglong,
+            literals: *mut c_ulonglong,
+        ) -> c_int;
         pub(super) fn cadical_shim_redundant(s: *mut Solver) -> c_longlong;
         pub(super) fn cadical_shim_irredundant(s: *mut Solver) -> c_longlong;
         pub(super) fn cadical_shim_score_of(s: *mut Solver, lit: c_int) -> c_double;
@@ -140,6 +154,22 @@ extern "C" fn terminate_trampoline<T: Terminator>(state: *mut c_void) -> bool {
     // what keeps `state` valid, and this runs only from inside a solver call,
     // so the caller cannot be touching `T` at the same time.
     unsafe { (*(state as *mut T)).terminated() }
+}
+
+extern "C" fn enum_stop_trampoline<F: FnMut(EnumerationProgress) -> bool>(
+    state: *mut c_void,
+    models: std::ffi::c_ulonglong,
+    literals: std::ffi::c_ulonglong,
+) -> bool {
+    // SAFETY: callback state (§ Safety) — the `&mut F` that `enumerate`
+    // borrows for the whole solve, so nothing else can reach `F` while this
+    // runs.
+    unsafe {
+        (*(state as *mut F))(EnumerationProgress {
+            models,
+            blocking_literals: literals,
+        })
+    }
 }
 
 extern "C" fn clause_trampoline<I: ClauseIterator>(
@@ -400,6 +430,45 @@ impl CaDiCal {
             )
         };
         SearchStats::from_slots(slots)
+    }
+
+    /// Count the models of the clauses added so far over `vars` by one
+    /// enumerating solve (`cadical_shim_enumerate`); see
+    /// [`count_models`](super::enumerate::count_models), the one caller. Every
+    /// variable of a clause must be in `vars`, or the count is wrong. The
+    /// solver keeps the blocking clauses and is meant to be dropped after.
+    pub(super) fn enumerate<F: FnMut(EnumerationProgress) -> bool>(
+        &mut self,
+        vars: &[i32],
+        limits: EnumerationLimits,
+        stop: &mut F,
+    ) -> (c_int, EnumerationProgress) {
+        let (mut models, mut literals) = (0, 0);
+        let nvars = c_int::try_from(vars.len()).expect("a variable count CaDiCaL can hold");
+        // SAFETY: live handle (§ Safety). `vars` is read during the call only.
+        // The stop state is the `&mut F` borrowed for exactly this call, which
+        // is the only time the shim calls back with it (§ Safety, callback
+        // state); the two out-pointers are locals that outlive the call.
+        let code = unsafe {
+            ffi::cadical_shim_enumerate(
+                self.handle,
+                vars.as_ptr(),
+                nvars,
+                limits.max_models,
+                limits.max_blocking_literals,
+                enum_stop_trampoline::<F>,
+                stop as *mut F as *mut c_void,
+                &mut models,
+                &mut literals,
+            )
+        };
+        (
+            code,
+            EnumerationProgress {
+                models,
+                blocking_literals: literals,
+            },
+        )
     }
 
     /// Hand CaDiCaL a callback that asks `t` whether to stop.

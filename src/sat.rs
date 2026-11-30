@@ -16,6 +16,7 @@
 //! [`CaDiCal::add`], [`CaDiCal::assume`], [`CaDiCal::solve`], [`CaDiCal::val`]
 //! — plus the inprocessing and introspection hooks vitri's own preprocessing
 //! needed. It is not a general solver abstraction and does not try to be.
+//! [`count_models`] counts a formula's models by enumeration in one solve.
 //!
 //! ```no_run
 //! use vitri::sat::{CaDiCal, Status};
@@ -30,4 +31,7 @@
 pub use crate::preprocess::cadical::{DeadlineHandle, WallClockTerminator};
 pub use crate::preprocess::cadical_ffi::{
     Bounded, CaDiCal, ClauseIterator, SearchStats, Status, Terminator,
+};
+pub use crate::preprocess::enumerate::{
+    Enumeration, EnumerationLimits, EnumerationProgress, EnumerationStop, count_models,
 };

@@ -283,3 +283,131 @@ fn dve_equiv_followed_by_gate_elim_preserves_mc() {
         result.formula.num_vars(),
     );
 }
+
+/// The full pass over `f` with `known` as the preknown gate outputs, counted
+/// back up: the residual's models times two per free variable.
+fn count_after_dve(f: &crate::cnf::CnfFormula, known: &[i32]) -> BigUint {
+    let known: rustc_hash::FxHashSet<VarId> =
+        known.iter().map(|&g| VarId::from_dimacs(g)).collect();
+    let result = preprocess_dve(
+        f,
+        DveConfig {
+            max_rounds: 10,
+            time_limit_ms: 10_000,
+            keep_original_vars: false,
+            known_defined: &known,
+            frozen: &rustc_hash::FxHashSet::default(),
+            frozen_equiv: FrozenEquiv::Ignore,
+        },
+    );
+    brute_force_mc(&result.formula) * BigUint::from(1u128 << result.num_free())
+}
+
+/// Eliminating x2 from (x1 ∨ x2)(¬x2) leaves the unit resolvent (x1), which is
+/// propagated away. x1 is forced, so it counts once, not twice as a variable no
+/// clause mentions would.
+#[test]
+fn dve_unit_resolvent_var_counts_once() {
+    let f = make_formula(4, vec![vec![1, 2], vec![-2]]);
+    assert_eq!(brute_force_mc(&f), BigUint::from(4u32));
+    assert_eq!(count_after_dve(&f, &[]), BigUint::from(4u32));
+}
+
+/// Unit clauses in DVE's input, without a propagation pass before it: a
+/// forced variable counts once, and units that conflict leave no models.
+#[test]
+fn dve_input_units_keep_the_count() {
+    for (clauses, models) in [
+        (vec![vec![1], vec![1, 2]], 4u32),
+        (vec![vec![1], vec![-1, 2], vec![2, 3]], 2),
+        (vec![vec![1], vec![-1]], 0),
+        (vec![vec![1], vec![2], vec![-1, -2]], 0),
+        (vec![vec![1], vec![-1, 2], vec![-2]], 0),
+    ] {
+        let f = make_formula(3, clauses);
+        assert_eq!(brute_force_mc(&f), BigUint::from(models));
+        assert_eq!(count_after_dve(&f, &[]), BigUint::from(models), "{f:?}");
+    }
+}
+
+/// x3 is forced true by eliminating x1 and false by eliminating x2. Both unit
+/// resolvents are propagated in one batch, and the conflict between them has
+/// to leave the residual unsatisfiable.
+#[test]
+fn dve_conflicting_unit_resolvents_stay_unsat() {
+    let f = make_formula(3, vec![vec![1, 3], vec![-1, 3], vec![2, -3], vec![-2, -3]]);
+    assert_eq!(brute_force_mc(&f), BigUint::ZERO);
+    let mut clauses = f.clauses().to_vec();
+    let mut fates = vec![DveFate::Kept; 3];
+    let max_clauses = clauses.len();
+    apply_elimination(
+        &mut clauses,
+        &[0, 1],
+        &mut fates,
+        max_clauses,
+        &Default::default(),
+    );
+    let (_, _, total) = count_after_dve_clauses(clauses, fates, 3);
+    assert_eq!(total, BigUint::ZERO);
+}
+
+/// Random gate formulas whose gate outputs are all preknown, plus random
+/// clauses over distinct variables, by brute force. Clauses of width 3 leave
+/// gates the profitability guard refuses next to the SAT probe; clauses of
+/// width 1 to 3 force variables, so elimination derives unit resolvents.
+#[test]
+fn dve_random_gate_formulas_preserve_mc() {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    for mixed_widths in [false, true] {
+        for _ in 0..300 {
+            let inputs = 5 + next(3) as i32;
+            let gates = 3 + next(4) as i32;
+            let num_vars = inputs + gates;
+            let mut clauses = Vec::new();
+            let mut known = Vec::new();
+            for g in inputs + 1..=num_vars {
+                let a = 1 + next((g - 1) as u64) as i32;
+                let b = 1 + next((g - 1) as u64) as i32;
+                let (a, b) = (
+                    if next(2) == 0 { a } else { -a },
+                    if next(2) == 0 { b } else { -b },
+                );
+                if a.abs() == b.abs() {
+                    continue;
+                }
+                clauses.push(vec![-g, a]);
+                clauses.push(vec![-g, b]);
+                clauses.push(vec![g, -a, -b]);
+                known.push(g);
+            }
+            for _ in 0..2 + next(4) {
+                let width = if mixed_widths {
+                    1 + next(3) as usize
+                } else {
+                    3
+                };
+                let mut c: Vec<i32> = Vec::new();
+                while c.len() < width {
+                    let v = 1 + next(num_vars as u64) as i32;
+                    if !c.iter().any(|l: &i32| l.abs() == v) {
+                        c.push(if next(2) == 0 { v } else { -v });
+                    }
+                }
+                clauses.push(c);
+            }
+            let f = make_formula(num_vars as u32, clauses);
+            assert_eq!(
+                count_after_dve(&f, &known),
+                brute_force_mc(&f),
+                "count changed on {:?} with preknown {known:?}",
+                f.clauses(),
+            );
+        }
+    }
+}
