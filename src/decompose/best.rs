@@ -21,23 +21,10 @@ impl<T, K: PartialOrd> BestBy<T, K> {
         BestBy { best: None }
     }
 
-    /// Offer a candidate under `key`. It is kept only if `key` is strictly below
-    /// the incumbent's, so the earliest of equally-keyed candidates wins.
-    ///
-    /// When a NaN leaves the two keys unordered, the offered candidate is kept
-    /// only if its own key orders against itself: a key holding a NaN never
-    /// displaces another, and a first candidate under one gives way to the
-    /// next whose key holds none. The portfolio's own selection treats its
-    /// scores the same way.
+    /// Offer a candidate under `key`, kept when it [`displaces`] the
+    /// incumbent.
     pub(crate) fn offer(&mut self, item: T, key: K) {
-        let kept = match &self.best {
-            None => true,
-            Some((_, bk)) => match key.partial_cmp(bk) {
-                Some(order) => order.is_lt(),
-                None => key.partial_cmp(&key).is_some(),
-            },
-        };
-        if kept {
+        if displaces(&key, self.best.as_ref().map(|(_, k)| k)) {
             self.best = Some((item, key));
         }
     }
@@ -51,6 +38,22 @@ impl<T, K: PartialOrd> BestBy<T, K> {
     /// The winning candidate and its key, or `None` if nothing was offered.
     pub(crate) fn into_best(self) -> Option<(T, K)> {
         self.best
+    }
+}
+
+/// Whether a candidate under `key` displaces the incumbent's key, or the lack
+/// of one. It does when `key` is strictly below, so the earliest of
+/// equally-keyed candidates wins.
+///
+/// When a NaN leaves the two keys unordered, the candidate displaces the
+/// incumbent only if its own key orders against itself: a key holding a NaN
+/// never displaces another, and a first candidate under one gives way to the
+/// next whose key holds none.
+pub(crate) fn displaces<K: PartialOrd>(key: &K, incumbent: Option<&K>) -> bool {
+    match incumbent.map(|bk| key.partial_cmp(bk)) {
+        None => true,
+        Some(Some(order)) => order.is_lt(),
+        Some(None) => key.partial_cmp(key).is_some(),
     }
 }
 

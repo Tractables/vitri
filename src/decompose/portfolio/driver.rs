@@ -27,6 +27,7 @@ use crate::cnf::CnfFormula;
 use crate::decompose::{
     BuildLimits, GraphKind, MAX_GOATD_CANDIDATES, SelectionCtx, SelectionObjective, TraceLevel,
 };
+use crate::decompose::best::select_first_min;
 use crate::diagnostics::diag;
 use crate::error::VitriError;
 use crate::score::VtreeScores;
@@ -128,8 +129,7 @@ pub(super) fn select_peak_band(cands: &[ScoredCandidate], rel_tol: f64) -> &Scor
 /// scores strictly below, which is the tree the streaming greedy in
 /// [`RunState::fold`] would have adopted comparing the same number.
 ///
-/// A candidate whose number is NaN is never picked, for the same reason the
-/// greedy's `<` never adopts one.
+/// A candidate whose number is NaN is picked only when no number compares.
 fn greedy_pick(
     cands: &[ScoredCandidate],
     of: impl Fn(&ScoredCandidate) -> f64,
@@ -139,30 +139,11 @@ fn greedy_pick(
     &cands[at]
 }
 
-/// The position of the first value no later value is strictly below, or `None`
-/// over an empty sequence.
-///
-/// The tie rule the portfolio's streaming greedy applies — it adopts on `<`, so
-/// the earliest of equal scores wins and the catalog order decides. Written
-/// once so a replay of a recorded catalog picks the candidate the run would
-/// have, and so a NaN score is never picked by either.
+/// The position of the value the streaming greedy keeps, under the rule of
+/// [`displaces`](crate::decompose::best::displaces), or `None` over an empty
+/// sequence.
 pub(super) fn greedy_index(values: impl IntoIterator<Item = f64>) -> Option<usize> {
-    let mut best = None;
-    let mut best_value = f64::MAX;
-    for (i, value) in values.into_iter().enumerate() {
-        // `<`, from a starting maximum, is what the greedy compares: an equal
-        // score does not displace the earlier candidate and a NaN displaces
-        // nothing. The first candidate stands in for a catalog none of whose
-        // scores clears that bar, which is the tree that greedy hands back too.
-        if best.is_none() {
-            best = Some(0);
-        }
-        if value < best_value {
-            best = Some(i);
-            best_value = value;
-        }
-    }
-    best
+    select_first_min(values.into_iter().enumerate(), |&(_, v)| v).map(|(i, _)| i)
 }
 
 /// The ranker's pick, and the diagnostics line that reports it against the

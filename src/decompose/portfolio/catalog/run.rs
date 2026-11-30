@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use crate::decompose::best::displaces;
 use crate::decompose::goatd::candidate_param;
 use crate::decompose::{BagMetadata, FcBudget, TdConversion, WallCapMode};
 use crate::diagnostics::diag;
@@ -67,7 +68,7 @@ impl Incumbent {
     }
 
     /// The adopted tree's combined cost, or the maximum before anything is
-    /// adopted, so the first candidate scored beats it.
+    /// adopted.
     pub(crate) fn cost(&self) -> f64 {
         self.candidate.as_ref().map_or(f64::MAX, |c| c.stats.cost)
     }
@@ -330,7 +331,8 @@ impl RunState {
                     true,
                 ));
             }
-            if candidate.stats.cost < self.best.cost() {
+            let incumbent = self.best.candidate.as_ref().map(|c| &c.stats.cost);
+            if displaces(&candidate.stats.cost, incumbent) {
                 self.best.adopt(candidate.clone());
             }
         }
