@@ -296,8 +296,8 @@ fn the_root_alone_has_no_cut_row_whatever_space_the_formula_declares() {
     let clauses = "1 2 0\n-2 3 0\n3 -4 0\n1 4 0\n";
     for (declared, leaves) in [(4, 4), (6, 4), (4, 8)] {
         let text = format!("p cnf {declared} 4\n{clauses}");
-        let (formula, _) = CnfFormula::from_dimacs(std::io::Cursor::new(text.as_bytes()))
-            .expect("the CNF parses");
+        let (formula, _) =
+            CnfFormula::from_dimacs(std::io::Cursor::new(text.as_bytes())).expect("the CNF parses");
         let vtree = Vtree::balanced(leaves);
         let tables = Tables::build(&vtree, &formula, false, true);
         for (node, _, _) in vtree.internal_bottomup() {
