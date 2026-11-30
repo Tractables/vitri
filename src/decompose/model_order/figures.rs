@@ -4,7 +4,7 @@
 //! `s = S + W / 8`, on the held-out draw: with `w0(v)` the static width of node
 //! v (the least of its variables that occur in a crossing clause, the outside
 //! variables that do, and its crossing clauses) and `rho(v)` the unclipped
-//! reading of v capped at `w0(v)`, `S` is log2 of the sum of `2^rho(v)` and `W`
+//! sampled width of v capped at `w0(v)`, `S` is log2 of the sum of `2^rho(v)` and `W`
 //! the largest `w0(v)`, both over the internal nodes but the root.
 //!
 //! Omega, from the formula alone: the most orphans of an internal node, an
@@ -13,17 +13,17 @@
 
 use super::Spend;
 use super::bracket::Tree;
-use crate::decompose::reading::{ClauseList, Readings};
+use crate::decompose::sampled_width::{ClauseList, Widths};
 
-/// Units of static width worth one bit of reading in `s`.
+/// Units of static width worth one bit of sampled width in `s`.
 const WIDTH_PER_BIT: f64 = 8.0;
 
-/// `s` of `tree` from the held-out `readings`, or none when the allowance runs
+/// `s` of `tree` from the held-out `widths`, or none when the allowance runs
 /// out first.
 pub(super) fn static_score(
     tree: &Tree,
     clauses: &ClauseList,
-    readings: &mut Readings<'_>,
+    widths: &mut Widths<'_>,
     spend: &mut Spend,
 ) -> Option<f64> {
     let n = tree.order.len();
@@ -44,11 +44,11 @@ pub(super) fn static_score(
         let rho = if w0 == 0 {
             0.0
         } else {
-            let before = readings.reads();
-            let r = readings.read(&inside);
-            let new = readings.reads() - before;
-            spend.charge_reads(new, clauses, readings.sample());
-            spend.stages.reads[2] += new;
+            let before = widths.measured();
+            let r = widths.width(&inside);
+            let new = widths.measured() - before;
+            spend.charge_cuts(new, clauses, widths.sample());
+            spend.stages.cuts[2] += new;
             if spend.out() {
                 return None;
             }
@@ -60,7 +60,7 @@ pub(super) fn static_score(
     Some(total.max(1.0).log2() + widest as f64 / WIDTH_PER_BIT)
 }
 
-/// `s` of `tree` with every reading at its cap and needing no draw,
+/// `s` of `tree` with every width at its cap and needing no draw,
 /// `log2 Σ 2^w0(v) + W / 8` over the internal nodes but the root of nonzero
 /// width; and `W`.
 pub(super) fn static_bound(tree: &Tree, clauses: &ClauseList) -> (f64, usize) {

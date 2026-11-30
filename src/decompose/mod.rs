@@ -19,7 +19,7 @@ mod hybrid;
 pub(crate) mod meter;
 pub(crate) mod model_order;
 mod portfolio;
-mod reading;
+mod sampled_width;
 
 // The individual construction backends: each is one candidate the portfolio
 // scores, or one arm of the spec dispatch. A consumer names a backend by spec

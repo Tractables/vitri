@@ -7,7 +7,7 @@ use super::bracket::{Tree, join_split};
 use super::orders::{CANDIDATES, order};
 use super::spectral::{Weight, fiedler_order};
 use super::*;
-use crate::decompose::reading::block_bounds;
+use crate::decompose::sampled_width::block_bounds;
 
 fn wall(secs: u64) -> Allowance {
     let nominal = Duration::from_secs(secs);
@@ -288,7 +288,7 @@ fn the_join_dp_finds_the_least_bracketing() {
         } else {
             brackets(&r, g, 0, g - 1)
         };
-        // The root's own reading is 0 and not paid.
+        // The root's own width is 0 and not paid.
         let least = all.iter().copied().fold(f64::INFINITY, f64::min);
         let j = sums(&r, g, &join_split(&r, g, &bounds), 0, g - 1);
         assert!(j <= least * (1.0 + 1e-6), "trial {trial}");
