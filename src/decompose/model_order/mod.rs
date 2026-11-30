@@ -597,11 +597,12 @@ fn repairs_within(
 
 /// The learned tree of `formula`, of at least two variables, from draws of at
 /// most `most` models; none when the formula has no model, the allowance runs
-/// out before a tree is built and scored, or the blend tree's `s` is more
-/// than [`GAP_STOP`] above `portfolio`'s. Without `repairs`, or when the
-/// blend tree's Omega fails [`OMEGA_MARGIN`] ([`after_gap`]), the build stops
-/// there unless the blend tree's `s` is at least [`S_MARGIN`] below, and
-/// does not repair.
+/// out before a tree is built and scored, the blend's first tree's `s` on the
+/// building draw is more than [`EARLY_STOP`] above `portfolio`'s on the same
+/// draw, or the blend tree's `s` is more than [`GAP_STOP`] above
+/// `portfolio`'s. Without `repairs`, or when the blend tree's Omega fails
+/// [`OMEGA_MARGIN`] ([`after_gap`]), the build stops there unless the blend
+/// tree's `s` is at least [`S_MARGIN`] below, and does not repair.
 fn learn(
     formula: &CnfFormula,
     most: usize,

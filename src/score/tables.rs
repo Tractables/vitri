@@ -315,8 +315,7 @@ impl CutTables {
         subtree_leaves: &[u32],
     ) {
         let (entry, exit) = layout.intervals();
-        let declared = formula.num_vars() as usize;
-        let space = declared.max(vtree.num_vars() as usize);
+        let space = (formula.num_vars() as usize).max(vtree.num_vars() as usize);
         if space == 0 {
             return;
         }
@@ -328,10 +327,10 @@ impl CutTables {
         let mut seen = vec![false; space];
         let mut scratch = RankScratch::default();
         for (node, _left, _right) in vtree.internal_bottomup() {
-            let t = node.idx();
-            if subtree_leaves[t] as usize == declared {
+            if node == vtree.root() {
                 continue;
             }
+            let t = node.idx();
             // `entry`/`exit` number every node of the subtree, not its leaves,
             // so the positions inside come from where its interval falls in
             // the leaf order.
