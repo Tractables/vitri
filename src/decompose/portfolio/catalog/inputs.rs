@@ -1,4 +1,4 @@
-//! What one portfolio build is handed, and the measurements of it a gate reads.
+//! What one portfolio build is handed.
 //!
 //! [`Inputs`] is assembled once by [`driver`](super::super::driver) and shared
 //! by every entry, so no candidate reads the run under a rule of its own.
@@ -7,20 +7,14 @@ use crate::candidates::CandidateRankMetric;
 use crate::cnf::CnfFormula;
 use crate::decompose::goatd::candidate_param;
 use crate::decompose::{ConversionMemo, ConversionRequest, Reading};
-use crate::diagnostics::diag;
-use crate::score::StructureProfile;
 use crate::score::agg::AggModel;
 
-use super::entry::{CatalogEntry, PORTFOLIO_HEAVY_MAX_VARS, candidate_spec};
-use super::run::{RunState, work_ms_since};
+use super::entry::{CatalogEntry, candidate_spec};
+use super::run::work_ms_since;
 
 /// What one portfolio build was asked for.
 pub(crate) struct Inputs<'a> {
     pub(crate) formula: &'a CnfFormula,
-    /// Optional profile of the source formula. Only its clause-width
-    /// dispersion participates in the structure gate; the formula above owns
-    /// the occurrence signal.
-    pub(crate) source_profile: Option<StructureProfile>,
     pub(crate) seed: u64,
     pub(crate) peak_mode: bool,
     /// show-set mask (var-indexed) for projection-aware peak selection. `None`
@@ -105,79 +99,6 @@ impl<'a> Inputs<'a> {
                 || p.name() == candidate_spec(entry.name, candidate_param(index).or(entry.param))
         })
     }
-}
-
-/// The structure signals a subset of entries gate on, computed once from
-/// the inputs and from the selection as it stood when first needed.
-///
-/// Not part of [`Inputs`] because the generation gate reads the incumbent
-/// vtree, and not part of [`RunState`] because nothing ever revises it: this is
-/// a snapshot taken at a defined point in the catalog.
-pub(crate) struct Derived {
-    /// Whether the formula is coloring-like (near-uniform variable occurrence
-    /// and near-uniform clause width). Always `false` above
-    /// `PORTFOLIO_HEAVY_MAX_VARS`.
-    pub(crate) coloring_like: bool,
-    /// The MCL-floor generation gate hypergraph-bisect keeps in plain mode.
-    pub(crate) hypergraph_bisect_gen_gate: bool,
-}
-
-impl Derived {
-    /// Compute the structure gates read. Called at the first
-    /// [`super::entry::Gate::FromDerived`], so the incumbent already reflects
-    /// the earlier entries; the result is reused for every later gate, the
-    /// adoption test and the trace.
-    pub(crate) fn compute(inp: &Inputs, run: &RunState) -> Derived {
-        let formula = inp.formula;
-        let num_vars = inp.num_vars();
-        // Gated on `PORTFOLIO_HEAVY_MAX_VARS` so the O(formula) scan isn't
-        // paid above it.
-        let coloring_like = if num_vars <= PORTFOLIO_HEAVY_MAX_VARS {
-            let profile = StructureProfile::measure(formula);
-            let coloring_like = coloring_like_for_selection(profile, inp.source_profile);
-            if inp.trace {
-                diag!(
-                    "[coloring] occ_cv={:.4} width_cv={:.4} source_width_cv={} \
-                     coloring_like={} num_vars={num_vars}",
-                    profile.var_occurrence_cv,
-                    profile.clause_width_cv,
-                    inp.source_profile
-                        .map(|p| format!("{:.4}", p.clause_width_cv))
-                        .unwrap_or_else(|| "none".to_owned()),
-                    coloring_like as u8,
-                );
-            }
-            coloring_like
-        } else {
-            false
-        };
-        // The adopted candidate was scored when it was folded in, so its worst
-        // node is a field rather than another scan.
-        let best_mcl = run.best.candidate.as_ref().map(|c| c.stats.max_clause_load);
-        Derived {
-            coloring_like,
-            hypergraph_bisect_gen_gate: best_mcl.is_none_or(|mcl| mcl > formula.num_vars() / 5),
-        }
-    }
-}
-
-/// Resolve the portfolio's structure gate from the formula it is building and
-/// an optional profile of that formula's source.
-///
-/// The reduced/built formula remains authoritative for occurrence dispersion.
-/// A source profile supplies only an additional clause-width signal. With no
-/// source profile, the measured verdict is returned unchanged.
-pub(crate) fn coloring_like_for_selection(
-    built: StructureProfile,
-    source: Option<StructureProfile>,
-) -> bool {
-    built.coloring_like
-        || source.is_some_and(|source| {
-            crate::cnf::stats::coloring_like_predicate(
-                built.var_occurrence_cv,
-                source.clause_width_cv,
-            )
-        })
 }
 
 impl Inputs<'_> {

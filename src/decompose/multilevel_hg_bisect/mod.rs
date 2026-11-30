@@ -17,12 +17,6 @@ use super::{BisectionSolver, local_index};
 /// The imbalance a bare `hypergraph-bisect` spec means.
 pub(crate) const IMBALANCE_BALANCED: f64 = 0.03;
 
-/// The imbalance the portfolio's `hypergraph-bisect` entry runs at, which its
-/// `param` spells as `imbalance=0.40` so the winning spec rebuilds the tree.
-/// `the_bisection_candidate_records_the_imbalance_it_builds_at` holds the two
-/// to each other.
-pub(crate) const IMBALANCE_PORTFOLIO_RELAXED: f64 = 0.40;
-
 /// One cut of a hypergraph under goatd's multilevel partitioner: the side bit
 /// of each vertex, with as few hyperedges as possible spanning both sides.
 ///

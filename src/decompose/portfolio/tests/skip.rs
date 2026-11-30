@@ -1,21 +1,13 @@
 //! `VITRI_PORTFOLIO_SKIP`: parsing the variable, and the catalog it shrinks.
 
 use crate::decompose::portfolio::driver::{CATALOG, catalog_with_knobs};
-use crate::decompose::portfolio::{DEFAULT_SKIP, PortfolioKnobs, parse_skip_names};
+use crate::decompose::portfolio::{PortfolioKnobs, parse_skip_names};
 
-/// The default leaves goatd-primal and the two bisections out and nothing
-/// else; an empty variable is the spelling for the whole catalog.
+/// The default builds the whole catalog, and so does an empty variable.
 #[test]
-fn the_default_leaves_out_goatd_primal_and_both_bisections_and_an_empty_list_leaves_out_nothing() {
-    assert_eq!(PortfolioKnobs::default().skip, DEFAULT_SKIP.to_vec());
-    let full: Vec<&str> = CATALOG.iter().map(|c| c.name).collect();
-    for name in DEFAULT_SKIP {
-        assert!(full.contains(&name), "{name} is a catalog entry");
-    }
-    assert_eq!(
-        catalog_with_knobs(&DEFAULT_SKIP).len(),
-        full.len() - DEFAULT_SKIP.len()
-    );
+fn the_default_and_an_empty_list_leave_out_nothing() {
+    assert!(PortfolioKnobs::default().skip.is_empty());
+    assert_eq!(catalog_with_knobs(&[]).len(), CATALOG.len());
     assert_eq!(
         parse_skip_names("").expect("empty is allowed"),
         Vec::<&str>::new()
@@ -24,8 +16,8 @@ fn the_default_leaves_out_goatd_primal_and_both_bisections_and_an_empty_list_lea
 
 #[test]
 fn names_parse_in_writing_order_without_repeats() {
-    let names = parse_skip_names(" force ; hypergraph-bisect ;; force ").expect("both are entries");
-    assert_eq!(names, vec!["force", "hypergraph-bisect"]);
+    let names = parse_skip_names(" force ; goatd-incidence ;; force ").expect("both are entries");
+    assert_eq!(names, vec!["force", "goatd-incidence"]);
 }
 
 #[test]
@@ -46,14 +38,14 @@ fn skipping_every_entry_is_refused() {
 #[test]
 fn skipped_entries_leave_the_catalog_and_the_rest_keep_their_order() {
     let full: Vec<&str> = CATALOG.iter().map(|c| c.name).collect();
-    let kept: Vec<&str> = catalog_with_knobs(&["force", "hypergraph-bisect"])
+    let kept: Vec<&str> = catalog_with_knobs(&["force", "goatd-incidence"])
         .iter()
         .map(|c| c.name)
         .collect();
     let expected: Vec<&str> = full
         .iter()
         .copied()
-        .filter(|n| *n != "force" && *n != "hypergraph-bisect")
+        .filter(|n| *n != "force" && *n != "goatd-incidence")
         .collect();
     assert_eq!(kept, expected);
     assert_eq!(kept.len(), full.len() - 2);

@@ -205,15 +205,8 @@ fn extract_local_bisected_vtree(
 // Public entry points
 // ---------------------------------------------------------------------------
 
-/// The partition imbalance the `guided-bisect` construction runs at. ONE value,
-/// read by the portfolio candidate of that name and by the standalone spec of
-/// that name — they are the same construction and must not be able to drift
-/// into two.
-///
-/// It is the graph partitioner's imbalance. That it currently equals
-/// [`IMBALANCE_PORTFOLIO_RELAXED`](crate::decompose::multilevel_hg_bisect::IMBALANCE_PORTFOLIO_RELAXED),
-/// which is the hypergraph partitioner's, is two separate tunings landing on
-/// the same number, not one knob.
+/// The partition imbalance the `guided-bisect` construction runs at: the graph
+/// partitioner's imbalance.
 pub(super) const GUIDED_IMBALANCE: f64 = 0.40;
 
 /// Entry point: guided bisection, given a pre-computed tree decomposition.
@@ -239,11 +232,8 @@ pub(super) fn vtree_from_guided_bisect(
 // ---------------------------------------------------------------------------
 // The construction over a FlowCutter incidence decomposition
 //
-// Written ONCE here. `guided-bisect` is reached from two places — the portfolio
-// candidate of that name, which hands in the incidence decomposition candidate
-// 1 already built, and the `--vtree` spec of that name, which builds its own
-// first. That reuse is the only difference between the two routes, so the
-// standalone spec and the candidate cannot drift apart.
+// The `--vtree` spec of that name builds the incidence decomposition first and
+// hands it in here.
 // ---------------------------------------------------------------------------
 
 /// THE `guided-bisect` construction: guided bisection over an already-built

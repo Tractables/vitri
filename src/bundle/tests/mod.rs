@@ -39,24 +39,7 @@ fn frontend_creation_anchors_the_deadline_before_prepare() {
 }
 
 #[test]
-fn full_run_selection_uses_the_profile_owned_by_the_run() {
-    let measured = crate::score::StructureProfile::from_coefficients(0.25, 0.5);
-    let wrong = crate::score::StructureProfile::from_coefficients(9.0, 9.0);
-    let mut caller = crate::decompose::SelectionCtx::plain();
-    caller.source_profile = Some(wrong);
-
-    let selection = super::session::run_selection(&caller, measured, None, 4, crate::cnf::Mode::Mc);
-
-    assert_eq!(
-        selection.source_profile,
-        Some(measured),
-        "the construction path must receive the profile measured by run",
-    );
-}
-
-#[test]
 fn full_run_selection_says_whether_the_mode_preserves_the_function() {
-    let profile = crate::score::StructureProfile::from_coefficients(0.25, 0.5);
     for (mode, preserves) in [
         (crate::cnf::Mode::Compile, true),
         (crate::cnf::Mode::Mc, false),
@@ -69,7 +52,7 @@ fn full_run_selection_says_whether_the_mode_preserves_the_function() {
                 preserves_function: caller_said,
                 ..crate::decompose::SelectionCtx::plain()
             };
-            let selection = super::session::run_selection(&caller, profile, None, 4, mode);
+            let selection = super::session::run_selection(&caller, None, 4, mode);
             assert_eq!(
                 selection.preserves_function,
                 preserves,

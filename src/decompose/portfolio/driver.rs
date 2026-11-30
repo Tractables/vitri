@@ -35,10 +35,9 @@ use crate::spec::{SelectionRecord, VtreeArtifacts};
 use std::sync::Arc;
 
 use super::catalog::{
-    Build, CatalogEntry, Derived, Gate, HG_BISECT, HG_BISECT_PARAM, Incumbent, Inputs,
-    PORTFOLIO_HEAVY_MAX_VARS, RunState, ScoredCandidate, TraceRow, build_flowcutter, build_force,
-    build_goatd, build_guided_bisect, build_hypergraph_bisect, build_minfill, candidate_spec,
-    gate_force, gate_goatd, gate_guided_bisect, gate_hypergraph_bisect, outspent, work_ms_since,
+    Build, CatalogEntry, Gate, Incumbent, Inputs, PORTFOLIO_HEAVY_MAX_VARS, RunState,
+    ScoredCandidate, TraceRow, build_flowcutter, build_force, build_goatd, build_minfill,
+    candidate_spec, gate_force, gate_goatd, outspent, work_ms_since,
 };
 
 /// Where a component counts as large for the portfolio's FlowCutter spend: above
@@ -239,16 +238,6 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         gate: Gate::FromInputs(gate_goatd),
         build: Build::OfView(build_goatd, GraphKind::Incidence),
     },
-    // The same schedule on the primal graph. It sits behind the incidence
-    // entry so a tie goes to the view that has been in the catalog longer.
-    CatalogEntry {
-        name: "goatd-primal",
-        param: None,
-        offers: MAX_GOATD_CANDIDATES,
-        td_based: true,
-        gate: Gate::FromInputs(gate_goatd),
-        build: Build::OfView(build_goatd, GraphKind::Primal),
-    },
     // Not a decomposition: a FORCE embedding tree-ified by MST. It is here
     // because it reaches trees the conversions do not, and wins on formulas
     // where they are all poor.
@@ -259,27 +248,6 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         td_based: false,
         gate: Gate::FromInputs(gate_force),
         build: Build::Own(build_force),
-    },
-    // The imbalance is spelled out: this family is built at a relaxed
-    // imbalance, not at the balanced default a bare `hypergraph-bisect`
-    // spec means, so the name alone would not reproduce the tree that won.
-    CatalogEntry {
-        name: HG_BISECT,
-        param: Some(HG_BISECT_PARAM),
-        offers: 1,
-        td_based: false,
-        gate: Gate::FromDerived(gate_hypergraph_bisect),
-        build: Build::Own(build_hypergraph_bisect),
-    },
-    // The same incidence decomposition as the first entry, guiding a
-    // recursive bisection instead of being converted bag by bag.
-    CatalogEntry {
-        name: "guided-bisect",
-        param: None,
-        offers: 1,
-        td_based: false,
-        gate: Gate::FromDerived(gate_guided_bisect),
-        build: Build::Own(build_guided_bisect),
     },
 ];
 
@@ -443,7 +411,6 @@ pub(crate) fn vtree_from_portfolio(
     );
 
     let mut run = RunState::new(reduced_steps, iters);
-    let mut derived: Option<Derived> = None;
 
     // The construction budget this call was admitted under, read once before
     // anything is built, from the same source the loop below reads. `None` = no
@@ -451,14 +418,13 @@ pub(crate) fn vtree_from_portfolio(
     let entry_budget_ms = inp.remaining_ms();
     let catalog = walk_order(catalog_with_knobs(&ctx.portfolio.skip), formula);
     arm_behind_schedule_from_history(&inp, history, &mut run);
-    let skipped = walk_catalog(&inp, &mut run, &catalog, &mut derived);
+    let skipped = walk_catalog(&inp, &mut run, &catalog);
 
     if ctx.portfolio.trace == TraceLevel::All && num_vars <= PORTFOLIO_HEAVY_MAX_VARS {
         run.trace_rows.extend(trace_hg_bisect_family(
             formula,
             effort_scale,
             limits.deadline,
-            run.hypergraph_bisect_040_built,
         )?);
     }
 
@@ -467,7 +433,6 @@ pub(crate) fn vtree_from_portfolio(
     finish_portfolio_run(
         run,
         &skipped,
-        derived.as_ref(),
         &inp,
         history,
         entry_budget_ms,
@@ -515,7 +480,6 @@ fn build_portfolio_inputs<'a>(
     };
     Inputs {
         formula,
-        source_profile: ctx.source_profile,
         seed: ctx.portfolio.seed,
         peak_mode,
         show_mask: ctx.objective.show_mask(),
@@ -595,7 +559,6 @@ fn arm_behind_schedule_from_history(
 fn finish_portfolio_run(
     run: RunState,
     skipped: &[&'static str],
-    derived: Option<&Derived>,
     inp: &Inputs<'_>,
     history: &super::PortfolioBuildHistory,
     entry_budget_ms: Option<i64>,
@@ -639,7 +602,6 @@ fn finish_portfolio_run(
         selection_metric(inp.peak_mode, inp.score_agg.is_some()),
         inp.trace,
         &run.trace_rows,
-        derived,
         num_vars,
     );
     let adopted = best
@@ -698,7 +660,6 @@ fn walk_catalog(
     inp: &Inputs<'_>,
     run: &mut RunState,
     catalog: &[&'static CatalogEntry],
-    derived: &mut Option<Derived>,
 ) -> Vec<&'static str> {
     let mut skipped: Vec<&'static str> = Vec::new();
     let mut last_attempt = false;
@@ -726,10 +687,6 @@ fn walk_catalog(
             && match c.gate {
                 Gate::Always => true,
                 Gate::FromInputs(gate) => gate(inp),
-                Gate::FromDerived(gate) => gate(
-                    inp,
-                    derived.get_or_insert_with(|| Derived::compute(inp, run)),
-                ),
             };
         if open {
             let wall_start = std::time::Instant::now();
@@ -906,23 +863,17 @@ fn candidate_set_for(
     crate::candidates::from_scored(scored, winner, rank_metric, candidate_capacity)
 }
 
-/// Build and score the hypergraph-bisect family at every imbalance point, for
-/// the trace alone: these rows report what the other imbalances would have
-/// scored, and nothing here can reach the selection. `already_built` skips the
-/// one point the chain itself covered.
+/// Build and score the hypergraph-bisect family at five imbalance points, for
+/// the trace alone: these rows report what a recursive bisection would have
+/// scored beside the catalog's candidates, and nothing here can reach the
+/// selection.
 fn trace_hg_bisect_family(
     formula: &CnfFormula,
     effort_scale: f64,
     deadline: Option<std::time::Instant>,
-    already_built: bool,
 ) -> Result<Vec<TraceRow>, VitriError> {
     let mut rows = Vec::new();
     for &imb in &[0.03_f64, 0.10, 0.20, 0.30, 0.40] {
-        if (imb - crate::decompose::multilevel_hg_bisect::IMBALANCE_PORTFOLIO_RELAXED).abs() < 1e-9
-            && already_built
-        {
-            continue;
-        }
         let dials = crate::decompose::BisectDials {
             imbalance: imb,
             base_seed: 0,
@@ -939,7 +890,7 @@ fn trace_hg_bisect_family(
             // column reads the show peak.
             let scores = VtreeScores::compute(&v, formula, None)?;
             rows.push(TraceRow::from_scores(
-                HG_BISECT,
+                "hypergraph-bisect",
                 format!("{imb:.2}"),
                 &scores,
                 false,
@@ -959,15 +910,13 @@ fn selection_metric(peak_mode: bool, agg: bool) -> &'static str {
     }
 }
 
-/// Announce the pick, and under a trace every candidate row and the structure
-/// signals the pick was made under.
+/// Announce the pick, and under a trace every candidate row.
 fn report_selection(
     best: &Incumbent,
     winner: &str,
     sel_metric: &str,
     trace: bool,
     trace_rows: &[TraceRow],
-    derived: Option<&Derived>,
     num_vars: u32,
 ) {
     diag!(
@@ -975,8 +924,7 @@ fn report_selection(
         stddev = best.stddev(),
         cost = best.cost(),
     );
-    // `adopted` marks the final chain pick; hypergraph-bisect is param-agnostic
-    // in the incumbent's name, so only the 0.40 representative can carry `adopted=1`.
+    // `adopted` marks the final chain pick.
     if trace {
         for row in trace_rows {
             let adopted = row.family == best.name();
@@ -993,9 +941,7 @@ fn report_selection(
             );
         }
         diag!(
-            "[portfolio-trace] pick name={name} stddev={stddev:.4} coloring_like={} gen_gate={} num_vars={num_vars}",
-            derived.is_some_and(|d| d.coloring_like) as u8,
-            derived.is_some_and(|d| d.hypergraph_bisect_gen_gate) as u8,
+            "[portfolio-trace] pick name={name} stddev={stddev:.4} num_vars={num_vars}",
             name = best.name(),
             stddev = best.stddev(),
         );

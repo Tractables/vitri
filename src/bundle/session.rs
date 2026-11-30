@@ -142,7 +142,6 @@ impl FrontendSession<'_> {
         }
         let selection = run_selection(
             &self.selection,
-            self.source_profile,
             preprocessed.record.show_vars_reduced_dimacs.as_ref(),
             preprocessed.reduced.num_vars(),
             preprocessed.record.mode,
@@ -309,9 +308,7 @@ pub(super) fn frontend_at<'a>(
 ///
 /// `selection` carries the caller's construction knobs; its objective is filled
 /// in from the instance, since only the record can say what the reduced show set
-/// is. Its `source_profile` field is ignored: this full-pipeline entry measures
-/// the raw input exactly once, reports that measurement on [`VitriRun`], and
-/// unconditionally supplies the same value to vtree selection.
+/// is. The raw input's structure is measured once and reported on [`VitriRun`].
 ///
 /// The budget is anchored once by [`frontend`], and both halves stop at that
 /// instant: what preprocessing spends, construction does not get. `run` creates
@@ -330,19 +327,17 @@ pub fn run(
     frontend(formula, meta, config, selection)?.prepare()
 }
 
-/// Resolve the construction context owned by a full [`run`]: the source
-/// profile the run measured and whether `mode` preserves the function. Kept as
-/// one production path so the internal regression tests can prove the values
-/// handed to selection are the run's.
+/// Resolve the construction context owned by a full [`run`]: the show set and
+/// whether `mode` preserves the function. Kept as one production path so the
+/// internal regression tests can prove the values handed to selection are the
+/// run's.
 pub(super) fn run_selection(
     selection: &crate::decompose::SelectionCtx,
-    source_profile: crate::score::StructureProfile,
     show: Option<&crate::cnf::ShowSet<crate::cnf::Reduced>>,
     num_vars: u32,
     mode: Mode,
 ) -> crate::decompose::SelectionCtx {
     let mut selection = selection.clone().with_show(show, num_vars);
-    selection.source_profile = Some(source_profile);
     selection.preserves_function = mode == Mode::Compile;
     selection
 }
