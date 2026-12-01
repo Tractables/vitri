@@ -50,10 +50,12 @@ use crate::preprocess::allowance::Allowance;
 use crate::preprocess::models::{self, ModelMatrix, Repair};
 use crate::vtree::Vtree;
 use bracket::{Tree, join_split};
+pub(crate) use challenge::challenge;
 use orders::{CANDIDATES, Candidate};
 use weights::Sets;
 
 mod bracket;
+mod challenge;
 mod figures;
 mod orders;
 mod spectral;
@@ -765,7 +767,7 @@ pub(crate) struct Figures {
 
 /// The portfolio tree's figures that need no models.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Prior {
+struct Prior {
     /// `s` with every width at its cap and no draw (`figures::static_bound`).
     pub s_bound: f64,
     /// The largest static width of a node, `W`.
@@ -773,7 +775,7 @@ pub(crate) struct Prior {
 }
 
 /// [`Prior`] of `portfolio`, a tree of `formula`.
-pub(crate) fn prior(formula: &CnfFormula, portfolio: &Vtree) -> Prior {
+fn prior(formula: &CnfFormula, portfolio: &Vtree) -> Prior {
     let clauses = ClauseList::new(&dimacs(formula));
     let tree = Tree::from_vtree(portfolio);
     let (s_bound, width) = figures::static_bound(&tree, &clauses);
@@ -783,7 +785,7 @@ pub(crate) fn prior(formula: &CnfFormula, portfolio: &Vtree) -> Prior {
 /// What the learned tree's build may spend, the models in each draw, and
 /// whether it repairs ([`REPAIR_SHARE`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Plan {
+struct Plan {
     pub nominal: Duration,
     pub draw: usize,
     pub repairs: bool,
@@ -800,7 +802,7 @@ pub(crate) struct Plan {
 /// times [`BUILD_SLACK`] does not fit the capped allowance, and its draws
 /// shrink with the gain over the cost below [`FULL_DRAW_RATIO`]. It repairs
 /// when `share` is at least [`REPAIR_SHARE`].
-pub(crate) fn allowance(formula: &CnfFormula, prior: &Prior, share: Duration) -> Option<Plan> {
+fn allowance(formula: &CnfFormula, prior: &Prior, share: Duration) -> Option<Plan> {
     if prior.s_bound < MIN_S_BOUND {
         return None;
     }
@@ -818,7 +820,7 @@ pub(crate) fn allowance(formula: &CnfFormula, prior: &Prior, share: Duration) ->
 /// Whether the learned tree's build could fit `share` whatever the
 /// portfolio tree leaves to gain: when it does not, [`allowance`] skips the
 /// build for every [`Prior`], so the prior need not be read.
-pub(crate) fn may_fit(formula: &CnfFormula, share: Duration) -> bool {
+fn may_fit(formula: &CnfFormula, share: Duration) -> bool {
     millis(BUILD_SLACK * build_cost(formula)) <= share
 }
 
@@ -896,7 +898,7 @@ pub(crate) struct Verdict {
 /// is taken ([`taken`]). No tree when neither passes, when the formula has no model, when the gap after the blend's
 /// candidates stops the build ([`GAP_STOP`], or [`S_MARGIN`] without
 /// repairs), or when the allowance runs out before both trees are scored.
-pub(crate) fn pick(
+fn pick(
     formula: &CnfFormula,
     portfolio: &Vtree,
     count: usize,
