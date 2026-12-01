@@ -167,8 +167,8 @@ pub(crate) fn build_force(
 }
 
 /// Min-fill on the primal graph, the build a spent deadline falls back to when
-/// the one attempt it allows built nothing. Its elimination completes at its
-/// deadline instead of declining, so it always returns a tree.
+/// nothing has been built. Its elimination completes at its deadline instead of
+/// declining, so it always returns a tree.
 pub(crate) fn build_minfill(
     inp: &Inputs,
     _run: &mut RunState,

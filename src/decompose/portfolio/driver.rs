@@ -1,10 +1,9 @@
 //! The portfolio driver: run the catalog, select a winner, publish the result.
 //!
 //! A construction budget that leaves nothing built is a hard error. A budget
-//! already spent when the walk starts is not that case: the entry the walk
-//! stops at gets one attempt under a fixed short wall, and only a budget under
-//! which that attempt also produces nothing reaches
-//! `Err(VitriError::construction(..))`.
+//! already spent when the walk starts is not that case: min-fill builds a tree
+//! in place of the catalog, and only a budget under which that also produces
+//! nothing reaches `Err(VitriError::construction(..))`.
 //!
 //! **Determinism:** under a
 //! [`ConstructionBudget::Deterministic`](crate::config::ConstructionBudget)
@@ -46,12 +45,6 @@ use super::catalog::{
 pub(super) const PORTFOLIO_STEPS: i64 = 150_000;
 /// FlowCutter iterations for each decomposition entry, before the effort scale.
 pub(super) const PORTFOLIO_ITERS: i32 = 15;
-
-/// The wall one catalog entry gets when the construction deadline is already
-/// spent and nothing has been built: [`crate::budget::LAST_ATTEMPT_MS`], which
-/// every construction under a spent deadline reads, long enough for the first
-/// entry, an anytime cutter under a timed budget, to return a decomposition.
-const LAST_ATTEMPT_MS: i64 = crate::budget::LAST_ATTEMPT_MS as i64;
 
 /// One build's wall report: a build that left candidates unstarted is the
 /// truncated one, and a build that walked the whole catalog is the complete
@@ -266,13 +259,12 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
     },
 ];
 
-/// What a deterministic build gets when its work budget is spent, the run's
-/// wall deadline is not, and the one attempt that allows ([`LAST_ATTEMPT_MS`])
-/// built nothing: FlowCutter declines a graph whose setup alone costs more
-/// than its budget, and min-fill does not. Past the wall deadline nothing
-/// stands in, since building and scoring min-fill on a large formula takes
-/// longer than any run has left. Outside the catalog, so no walk reaches it
-/// any other way.
+/// What a build gets when its budget is spent before any entry has built a
+/// tree: FlowCutter declines a graph whose setup alone costs more than its
+/// budget, and min-fill does not. Past a deterministic build's wall backstop
+/// nothing stands in, since building and scoring min-fill on a large formula
+/// takes longer than any run has left. Outside the catalog, so no walk reaches
+/// it any other way.
 pub(super) const LAST_RESORT: CatalogEntry = CatalogEntry {
     name: crate::decompose::MINFILL_SPEC,
     view: Some(GraphKind::Primal),
@@ -616,33 +608,31 @@ pub(super) fn view_fits(c: &CatalogEntry, primal_edges: u64) -> bool {
 ///
 /// A deadline already passed on entry — common once a multi-component build has
 /// spent its budget on earlier components — would skip the whole catalog on the
-/// first iteration and fail the construction outright. A candidate that could
-/// have been built is worth more than the deadline it misses, so the entry the
-/// walk stopped at gets one attempt under a fixed short wall when nothing has
-/// been built yet, and [`LAST_RESORT`] when that attempt builds nothing; the
-/// rest are skipped either way.
+/// first iteration and fail the construction outright. A tree built late is
+/// worth more than the deadline it misses, so when nothing has been built yet
+/// [`LAST_RESORT`] builds one; the rest of the catalog is skipped either way.
 fn walk_catalog(
     inp: &Inputs<'_>,
     run: &mut RunState,
     catalog: &[&'static CatalogEntry],
 ) -> Vec<&'static str> {
     let mut skipped: Vec<&'static str> = Vec::new();
-    let mut last_attempt = false;
     let primal_edges = crate::decompose::td_parse::primal_edge_count(inp.formula);
     for (i, c) in catalog.iter().enumerate() {
         if inp.out_of_time() {
-            if !run.holds_a_candidate() {
+            skipped.extend(catalog[i..].iter().map(|c| c.name));
+            if !run.holds_a_candidate() && !crate::decompose::meter::past_backstop() {
                 diag!(
-                    "[portfolio] deadline spent with nothing built; {} gets {LAST_ATTEMPT_MS}ms",
-                    c.name,
+                    "[portfolio] deadline spent with nothing built; falling back to {}",
+                    LAST_RESORT.name,
                 );
-                last_attempt = true;
-            } else {
-                skipped.extend(catalog[i..].iter().map(|c| c.name));
-                break;
+                for (index, built) in LAST_RESORT.offer(inp, run).into_iter().enumerate() {
+                    run.add(inp, &LAST_RESORT, index, built);
+                }
             }
+            break;
         }
-        set_candidate_slice_bounds(inp, run, catalog.len() - i, last_attempt);
+        set_candidate_slice_bounds(inp, run, catalog.len() - i);
         // Where this entry's slice starts, on the construction clock: what the
         // latch below decides — whether the entries behind this one search less
         // patiently — is a decision about which tree comes out, so it is
@@ -671,26 +661,6 @@ fn walk_catalog(
                 work = work_ms_since(slice_start),
             );
         }
-        // One attempt is all a spent deadline buys: the entries behind it are
-        // skipped, and when it built nothing while wall is left, min-fill
-        // stands in.
-        if last_attempt {
-            skipped.extend(catalog[i + 1..].iter().map(|c| c.name));
-            if !run.holds_a_candidate()
-                && crate::decompose::meter::is_armed()
-                && !crate::decompose::meter::past_backstop()
-            {
-                diag!(
-                    "[portfolio] {} built nothing; falling back to {}",
-                    c.name,
-                    LAST_RESORT.name,
-                );
-                for (index, built) in LAST_RESORT.offer(inp, run).into_iter().enumerate() {
-                    run.add(inp, &LAST_RESORT, index, built);
-                }
-            }
-            break;
-        }
         if run
             .cand_cap_ms
             .is_some_and(|cap| (work_ms_since(slice_start) as i64) > cap)
@@ -701,25 +671,11 @@ fn walk_catalog(
     skipped
 }
 
-fn set_candidate_slice_bounds(
-    inp: &Inputs<'_>,
-    run: &mut RunState,
-    remaining_entries: usize,
-    last_attempt: bool,
-) {
-    if last_attempt {
-        run.cand_cap_ms = Some(LAST_ATTEMPT_MS);
-        run.cand_wall_ms = Some(LAST_ATTEMPT_MS);
-        // The regime where finishing beats searching, which is what this
-        // attempt is: the wall is the whole budget it has.
-        run.behind_schedule = true;
-    } else {
-        run.cand_cap_ms = inp.fair_share_ms(remaining_entries);
-        // The hard bound: whatever is still left of the whole construction
-        // budget. `out_of_time` above has already ruled out a non-positive
-        // one.
-        run.cand_wall_ms = inp.remaining_ms().map(|r| r.max(1));
-    }
+fn set_candidate_slice_bounds(inp: &Inputs<'_>, run: &mut RunState, remaining_entries: usize) {
+    run.cand_cap_ms = inp.fair_share_ms(remaining_entries);
+    // The hard bound: whatever is still left of the whole construction
+    // budget. `out_of_time` above has already ruled out a non-positive one.
+    run.cand_wall_ms = inp.remaining_ms().map(|r| r.max(1));
 }
 
 /// The caller's preference over the `selected` candidate: the first candidate

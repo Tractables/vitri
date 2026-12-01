@@ -99,16 +99,11 @@ pub(crate) struct RunState {
     /// decomposition, so on a formula where that first one costs more than the
     /// whole budget the build outlives this wall. The step ceiling is the
     /// primary limit; see `fc_time_cap_ms`.
-    ///
-    /// The one exception is the attempt the driver allows when the deadline is
-    /// already spent and nothing has been built: there the share and the wall
-    /// are both a fixed short number, because what is left is zero or less.
     pub(crate) cand_wall_ms: Option<i64>,
-    /// Latched once some entry has overrun its own fair share, and set outright
-    /// for the one attempt a spent deadline allows. Until it latches every entry
-    /// is bounded only by the whole remaining budget; after it latches the
-    /// remaining FlowCutter builds are additionally tightened to the fair share,
-    /// and take the tight search with it (see `fc_time_cap_ms` and
+    /// Latched once some entry has overrun its own fair share. Until it latches
+    /// every entry is bounded only by the whole remaining budget; after it
+    /// latches the remaining FlowCutter builds are additionally tightened to the
+    /// fair share, and take the tight search with it (see `fc_time_cap_ms` and
     /// `fc_cap_mode`).
     pub(crate) behind_schedule: bool,
     /// What the first FlowCutter decomposition this build found took, in ms on
@@ -148,12 +143,10 @@ impl RunState {
     ///
     /// Four sources, and the tightest wins:
     /// - `cand_wall_ms`, the time actually left in the construction budget when
-    ///   this entry started — or the fixed short wall of the one attempt a spent
-    ///   deadline allows, where the time left is zero or less. Under a deadline
-    ///   this is always armed, the first entry included. It bounds the build
-    ///   from outside rather than capping it: the backend applies the timeout
-    ///   only once the search holds a decomposition, so a build whose first one
-    ///   is expensive runs past it.
+    ///   this entry started. Under a deadline this is always armed, the first
+    ///   entry included. It bounds the build from outside rather than capping
+    ///   it: the backend applies the timeout only once the search holds a
+    ///   decomposition, so a build whose first one is expensive runs past it.
     /// - `cand_cap_ms`, this entry's fair share, once `behind_schedule` has
     ///   latched. That is the scheduling tightening the latch has always
     ///   applied; it no longer decides whether a cap exists at all.
@@ -187,8 +180,7 @@ impl RunState {
     /// Tightness changes what the search considers, not only when it stops (see
     /// [`WallCapMode`]), so it is keyed on the two conditions that mean the
     /// build is already in the regime where finishing beats searching:
-    /// - `behind_schedule` — some entry has already overrun its fair share, or
-    ///   this is the one attempt a spent deadline allows;
+    /// - `behind_schedule` — some entry has already overrun its fair share;
     /// - `flowcutter_cap_ms` — the projected FlowCutter cap, whose whole
     ///   purpose is to cut a grinding `flowcutter-primal` short.
     ///

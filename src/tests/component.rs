@@ -314,7 +314,7 @@ fn a_variable_no_clause_names_still_gets_exactly_one_leaf() {
 
 /// The tiny-component construction takes no deadline at all, so a build that
 /// starts with none left still produces a vtree, and by the min-fill shortcut
-/// rather than by the portfolio's one short attempt.
+/// rather than by the portfolio's fallback.
 #[test]
 fn a_tiny_component_builds_even_with_no_budget_left() {
     let formula = chain_components(&[5, 6]);
@@ -342,9 +342,9 @@ fn a_tiny_component_builds_even_with_no_budget_left() {
 
 /// The construction budget at the layer a caller actually uses: a build handed
 /// a deadline that has ALREADY passed still returns a vtree, on the
-/// single-component path and on the split alike. The portfolio gives its first
-/// candidate one short attempt instead of skipping the whole catalog, so a
-/// spent budget costs the caller the rest of the catalog rather than the tree.
+/// single-component path and on the split alike. The portfolio builds a
+/// min-fill tree instead of failing, so a spent budget costs the caller the
+/// catalog rather than the tree.
 ///
 /// The single chain can be small, because the deadline is spent before
 /// construction starts and nothing about the formula's shape is ever reached.
@@ -373,7 +373,7 @@ fn an_expired_vtree_deadline_still_builds_a_vtree() {
     );
     assert!(
         !built.limits.skipped.is_empty(),
-        "the candidates behind the one attempt must be reported as never started",
+        "the catalog entries must be reported as never started",
     );
 
     let two = chain_components(&[32, 33]);

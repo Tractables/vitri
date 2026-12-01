@@ -263,8 +263,8 @@ fn a_refuted_run_writes_the_bundle_and_names_no_vtree() {
 ///
 /// One work unit buys no construction at all: the budget is spent at the
 /// instant construction would start. The irreducible instance below shows what
-/// that costs — the portfolio gives its first candidate one short attempt and
-/// leaves the rest of the catalog unstarted. The refuted instance takes the
+/// that costs — the portfolio falls back to min-fill and leaves the catalog
+/// unstarted. The refuted instance takes the
 /// same configuration and reports no construction at all, because construction
 /// is never asked for a vtree over it.
 #[test]
@@ -276,7 +276,7 @@ fn a_refuted_run_answers_before_construction_can_be_asked_for_a_vtree() {
 
     let (formula, meta) = parse(IRREDUCIBLE_5);
     let produced = run(&formula, &meta, &config, &SelectionCtx::plain())
-        .expect("one work unit still buys the first candidate its one attempt");
+        .expect("one work unit still buys a min-fill tree");
     let RunVtree::Built(built) = &produced.vtree else {
         panic!("the irreducible instance reaches construction and is built over");
     };
