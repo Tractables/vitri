@@ -36,10 +36,18 @@ use crate::spec::{SelectionRecord, VtreeArtifacts};
 use std::sync::Arc;
 
 use super::catalog::{
-    Build, CatalogEntry, Gate, Incumbent, Inputs, PORTFOLIO_HEAVY_MAX_VARS, RunState,
-    ScoredCandidate, TraceRow, build_flowcutter, build_force, build_goatd, build_minfill,
-    candidate_spec, gate_force, gate_goatd, work_ms_since,
+    CatalogEntry, Gate, Incumbent, Inputs, PORTFOLIO_HEAVY_MAX_VARS, RunState, ScoredCandidate,
+    TraceRow, build_flowcutter, build_force, build_goatd, build_minfill, candidate_spec,
+    gate_force, gate_goatd, work_ms_since,
 };
+
+/// FlowCutter's step budget for each decomposition entry of a component of at
+/// most [`LARGE_COMPONENT_VARS`] variables, before the effort scale.
+pub(super) const PORTFOLIO_STEPS: i64 = 150_000;
+/// The step budget above [`LARGE_COMPONENT_VARS`] variables.
+const LARGE_COMPONENT_STEPS: i64 = 50_000;
+/// FlowCutter iterations for each decomposition entry, before the effort scale.
+pub(super) const PORTFOLIO_ITERS: i32 = 15;
 
 /// Where a component counts as large for the portfolio's FlowCutter spend: above
 /// it every candidate's step budget drops, and under projected selection
@@ -196,38 +204,34 @@ pub(super) fn select_agg(cands: &[ScoredCandidate], margin: Option<f64>) -> &Sco
 pub(super) const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         name: "flowcutter-incidence",
-        param: None,
+        view: Some(GraphKind::Incidence),
         offers: 1,
-        td_based: true,
         gate: Gate::Always,
-        build: Build::OfView(build_flowcutter, GraphKind::Incidence),
+        build: build_flowcutter,
     },
     CatalogEntry {
         name: "flowcutter-primal",
-        param: None,
+        view: Some(GraphKind::Primal),
         offers: 1,
-        td_based: true,
         gate: Gate::Always,
-        build: Build::OfView(build_flowcutter, GraphKind::Primal),
+        build: build_flowcutter,
     },
     CatalogEntry {
         name: "goatd-incidence",
-        param: None,
+        view: Some(GraphKind::Incidence),
         offers: MAX_GOATD_CANDIDATES,
-        td_based: true,
         gate: Gate::FromInputs(gate_goatd),
-        build: Build::OfView(build_goatd, GraphKind::Incidence),
+        build: build_goatd,
     },
     // Not a decomposition: a FORCE embedding tree-ified by MST. It is here
     // because it reaches trees the conversions do not, and wins on formulas
     // where they are all poor.
     CatalogEntry {
         name: "force",
-        param: None,
+        view: None,
         offers: 1,
-        td_based: false,
         gate: Gate::FromInputs(gate_force),
-        build: Build::Own(build_force),
+        build: build_force,
     },
 ];
 
@@ -240,11 +244,10 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
 /// any other way.
 pub(super) const LAST_RESORT: CatalogEntry = CatalogEntry {
     name: crate::decompose::MINFILL_SPEC,
-    param: None,
+    view: Some(GraphKind::Primal),
     offers: 1,
-    td_based: true,
     gate: Gate::Always,
-    build: Build::Own(build_minfill),
+    build: build_minfill,
 };
 
 /// The built-in catalog minus the entries `skip` names
@@ -303,16 +306,16 @@ pub(super) fn walk_order(
 ///
 /// Each scales by the square root of the multiplier, so the work the pair
 /// stands for grows with it rather than with its square.
-fn flowcutter_effort(steps: i64, iters: i32, num_vars: u32, effort_scale: f64) -> (i64, i32) {
+fn flowcutter_effort(num_vars: u32, effort_scale: f64) -> (i64, i32) {
     let root = effort_scale.sqrt();
-    let admitted = if num_vars <= LARGE_COMPONENT_VARS {
-        steps.min(200_000)
+    let steps = if num_vars <= LARGE_COMPONENT_VARS {
+        PORTFOLIO_STEPS
     } else {
-        steps.min(50_000)
+        LARGE_COMPONENT_STEPS
     };
     (
-        (admitted as f64 * root) as i64,
-        ((iters as f64) * root).round().max(1.0) as i32,
+        (steps as f64 * root) as i64,
+        (f64::from(PORTFOLIO_ITERS) * root).round().max(1.0) as i32,
     )
 }
 
@@ -353,8 +356,6 @@ fn ranker_for(
 /// scored came with a much larger realized diagram. Do not restore it.
 pub(crate) fn vtree_from_portfolio(
     formula: &CnfFormula,
-    steps: i64,
-    iters: i32,
     reading: crate::decompose::Reading,
     ctx: &SelectionCtx,
     limits: &BuildLimits,
@@ -364,7 +365,7 @@ pub(crate) fn vtree_from_portfolio(
     let num_vars = validate_portfolio_entry(formula, ctx)?;
 
     let effort_scale = crate::budget::vtree_effort_scale(limits.budget_ms);
-    let (reduced_steps, iters) = flowcutter_effort(steps, iters, num_vars, effort_scale);
+    let (reduced_steps, iters) = flowcutter_effort(num_vars, effort_scale);
 
     // Two readings of one moment. The real one is a MEASUREMENT, and backs the
     // wall this build reports when it is done. The construction clock's is what
@@ -570,8 +571,7 @@ pub(super) const PRIMAL_VIEW_MAX_EDGES: u64 = 1 << 26;
 /// the primal graph lists more than [`PRIMAL_VIEW_MAX_EDGES`] edges, which
 /// `primal_edges` counts.
 pub(super) fn view_fits(c: &CatalogEntry, primal_edges: u64) -> bool {
-    let fits = !matches!(c.build, Build::OfView(_, GraphKind::Primal))
-        || primal_edges <= PRIMAL_VIEW_MAX_EDGES;
+    let fits = c.view != Some(GraphKind::Primal) || primal_edges <= PRIMAL_VIEW_MAX_EDGES;
     if !fits {
         diag!(
             "[portfolio] {}: the primal graph lists {primal_edges} edges, over {PRIMAL_VIEW_MAX_EDGES} \u{2192} skip",

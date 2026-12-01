@@ -17,7 +17,7 @@ pub(super) mod inputs;
 pub(super) mod run;
 
 pub(super) use entry::{
-    Build, CatalogEntry, Gate, PORTFOLIO_HEAVY_MAX_VARS, TraceRow, build_flowcutter, build_force,
+    CatalogEntry, Gate, PORTFOLIO_HEAVY_MAX_VARS, TraceRow, build_flowcutter, build_force,
     build_goatd, build_minfill, candidate_spec, gate_force, gate_goatd,
 };
 pub(super) use inputs::Inputs;

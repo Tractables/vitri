@@ -3,13 +3,13 @@
 
 use crate::cnf::CnfFormula;
 use crate::decompose::portfolio::catalog::{
-    Build, CatalogEntry, Gate, Incumbent, Inputs, RunState, ScoredCandidate,
+    CatalogEntry, Gate, Incumbent, Inputs, RunState, ScoredCandidate,
 };
+use crate::decompose::portfolio::driver::{PORTFOLIO_ITERS, PORTFOLIO_STEPS};
 use crate::decompose::{
     ConversionRequest, Reading, SelectionCtx, TdConversion, TreeDecomposition, convert_td,
 };
 use crate::score::VtreeScores;
-use crate::spec::builders::{PORTFOLIO_ITERS, PORTFOLIO_STEPS};
 use crate::tests::common::{clause_dimacs, make_td};
 use std::sync::Arc;
 
@@ -89,14 +89,13 @@ fn builder_not_reached(_: &Inputs, _: &mut RunState, _: &CatalogEntry) -> Vec<Td
     unreachable!("fold folds a candidate that is already built")
 }
 
-fn entry(td_based: bool) -> CatalogEntry {
+fn entry() -> CatalogEntry {
     CatalogEntry {
         name: "challenger",
-        param: Some("challenger-param"),
-        td_based,
+        view: None,
         offers: 1,
         gate: Gate::Always,
-        build: Build::Own(builder_not_reached),
+        build: builder_not_reached,
     }
 }
 
@@ -129,7 +128,7 @@ fn a_costlier_challenger_is_not_adopted_for_its_spread() {
         incumbent_stddev,
         None,
     );
-    run.fold(&inputs(&formula), &entry(true), 0, convert(&formula, &td));
+    run.fold(&inputs(&formula), &entry(), 0, convert(&formula, &td));
     assert_eq!(run.best.name(), "incumbent");
 }
 
@@ -165,7 +164,7 @@ fn an_adopted_incumbent_replaces_every_field_at_once() {
         Some("incumbent-param"),
     );
     let inp = inputs(&formula);
-    run.fold(&inp, &entry(true), 0, built);
+    run.fold(&inp, &entry(), 0, built);
 
     let adopted = run
         .best
@@ -173,11 +172,7 @@ fn an_adopted_incumbent_replaces_every_field_at_once() {
         .as_ref()
         .expect("a candidate was adopted");
     assert_eq!(adopted.name, "challenger", "the name is the challenger's");
-    assert_eq!(
-        adopted.param,
-        Some("challenger-param"),
-        "the parameter is the challenger's",
-    );
+    assert_eq!(adopted.param, None, "the parameter is the challenger's");
     assert_eq!(
         adopted.stats, scores,
         "every score is the challenger's, the spread and the cost with them",
@@ -203,7 +198,7 @@ fn an_adopted_incumbent_replaces_every_field_at_once() {
 fn adopting_a_candidate_no_decomposition_describes_clears_the_bag_metadata() {
     let formula = formula();
     let td = crate::tests::td_fixture::make_test_td();
-    let built = convert(&formula, &td);
+    let built = TdConversion::bare(convert(&formula, &td).vtree);
     let scores =
         VtreeScores::compute(&built.vtree, &formula, None).expect("the tree covers the formula");
     let loser = convert(&formula, &wide_td());
@@ -218,7 +213,7 @@ fn adopting_a_candidate_no_decomposition_describes_clears_the_bag_metadata() {
         None,
     );
     let inp = inputs(&formula);
-    run.fold(&inp, &entry(false), 0, built);
+    run.fold(&inp, &entry(), 0, built);
 
     assert_eq!(run.best.name(), "challenger", "the challenger was adopted");
     assert!(
@@ -239,7 +234,7 @@ fn a_runner_up_is_named_by_its_index() {
     let formula = formula();
     let td = crate::tests::td_fixture::make_test_td();
     let mut run = RunState::new(PORTFOLIO_STEPS, PORTFOLIO_ITERS);
-    run.fold(&inputs(&formula), &entry(true), 2, convert(&formula, &td));
+    run.fold(&inputs(&formula), &entry(), 2, convert(&formula, &td));
     assert_eq!(run.best.name(), "challenger");
     assert_eq!(
         run.best

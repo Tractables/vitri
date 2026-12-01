@@ -90,14 +90,11 @@ impl<'a> Inputs<'a> {
     }
 
     /// Whether the tree `entry` offered at `index` is the candidate this build
-    /// was asked to prefer. The spec that tree publishes matches, and so does
-    /// the bare family name — which names the first tree of the first entry of
-    /// that family, since the catalog order decides.
+    /// was asked to prefer: the spec that tree publishes, which for the first
+    /// tree is the bare family name.
     pub(crate) fn prefers(&self, entry: &CatalogEntry, index: usize) -> bool {
-        self.prefer.is_some_and(|p| {
-            (index == 0 && p.name() == entry.name)
-                || p.name() == candidate_spec(entry.name, candidate_param(index).or(entry.param))
-        })
+        self.prefer
+            .is_some_and(|p| p.name() == candidate_spec(entry.name, candidate_param(index)))
     }
 }
 

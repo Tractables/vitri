@@ -43,8 +43,9 @@ pub(crate) struct ScoredCandidate {
     /// the retained set can publish a spec rather than a bare family.
     pub(crate) param: Option<&'static str>,
     pub(crate) vtree: Arc<Vtree>,
-    /// TD bag metadata for this candidate's vtree (`None` for non-TD families).
-    /// Carried per candidate so only the selected one's metadata escapes.
+    /// TD bag metadata for this candidate's vtree, `None` when no decomposition
+    /// describes it (force). Carried per candidate so only the selected one's
+    /// metadata escapes.
     pub(crate) meta: Option<Arc<BagMetadata>>,
 }
 
@@ -302,8 +303,8 @@ impl RunState {
 
     /// Scores a freshly built candidate and folds it into selection — the one
     /// fold for the whole catalog. `index` is the tree's place among what the
-    /// entry offered: the first carries the entry's own parameter, the rest are
-    /// named by [`candidate_param`]. Any of them can be the preferred
+    /// entry offered: the first is named by the entry's name alone, the rest
+    /// by [`candidate_param`]. Any of them can be the preferred
     /// candidate, since any of them can be published as the winner.
     pub(crate) fn fold(
         &mut self,
@@ -354,11 +355,7 @@ fn score_candidate(
     built: TdConversion,
 ) -> ScoredCandidate {
     let TdConversion { vtree, td } = built;
-    let param = candidate_param(index).or(entry.param);
-    // Only TD-based families' metadata describes the vtree just built;
-    // bisection families recombine several conversions, so theirs would
-    // describe a different tree.
-    let meta = if entry.td_based { td.meta } else { None };
+    let param = candidate_param(index);
     let formula = inp.formula;
     let (stats, agg) = if let Some(model) = inp.score_agg {
         let (stats, score) = agg_score(&vtree, formula, model, inp.show_mask)
@@ -372,10 +369,10 @@ fn score_candidate(
         )
     };
     let sel_metric = inp.rank_metric.value(&stats);
-    if inp.trace && entry.td_based {
+    if inp.trace {
         diag!(
             "[portfolio] cand {:18} stddev={:8.2} peak_ctx={:5} peak_context_width_show={:>5} cost={:.2}",
-            candidate_spec(entry.name, candidate_param(index)),
+            candidate_spec(entry.name, param),
             stats.clause_load_stddev,
             stats.peak_context_width_all,
             stats
@@ -392,7 +389,7 @@ fn score_candidate(
         name: entry.name,
         param,
         vtree,
-        meta,
+        meta: td.meta,
     }
 }
 

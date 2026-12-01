@@ -13,7 +13,6 @@ use crate::decompose::portfolio::catalog::run::{GOATD_BUDGET_FLOOR_MS, LATER_FLO
 use crate::decompose::portfolio::driver::*;
 use crate::score::VtreeScores;
 use crate::score::agg::AggScore;
-use crate::spec::builders::{PORTFOLIO_ITERS, PORTFOLIO_STEPS};
 use crate::vtree::Vtree;
 use std::sync::Arc;
 
@@ -45,15 +44,8 @@ fn peak_mode_selection_pin() {
     ctx.goatd.polishing = crate::decompose::GoatdPolishing::legacy(true, true);
     ctx.portfolio.skip = Vec::new();
     // Same portfolio params as the `portfolio` spec builds with.
-    let built = vtree_from_portfolio(
-        &formula,
-        PORTFOLIO_STEPS,
-        PORTFOLIO_ITERS,
-        Reading::default(),
-        &ctx,
-        &BuildLimits::default(),
-    )
-    .expect("portfolio");
+    let built = vtree_from_portfolio(&formula, Reading::default(), &ctx, &BuildLimits::default())
+        .expect("portfolio");
     assert_eq!(
         built.selection.winning_spec.as_deref(),
         Some("goatd-incidence"),
@@ -135,8 +127,6 @@ fn an_expired_deadline_still_builds_the_first_candidate() {
     };
     let built = vtree_from_portfolio(
         &formula,
-        PORTFOLIO_STEPS,
-        PORTFOLIO_ITERS,
         Reading::default(),
         &SelectionCtx::plain(),
         &limits,
@@ -171,28 +161,15 @@ fn a_generous_deadline_preserves_the_fixed_schedule_candidates() {
     let formula = budget_fixture();
     let mut ctx = SelectionCtx::plain();
     ctx.portfolio.skip.push("goatd-incidence");
-    let unbounded = vtree_from_portfolio(
-        &formula,
-        PORTFOLIO_STEPS,
-        PORTFOLIO_ITERS,
-        Reading::default(),
-        &ctx,
-        &BuildLimits::default(),
-    )
-    .expect("portfolio (no deadline)");
+    let unbounded =
+        vtree_from_portfolio(&formula, Reading::default(), &ctx, &BuildLimits::default())
+            .expect("portfolio (no deadline)");
     let limits = BuildLimits {
         deadline: Some(Instant::now() + Duration::from_secs(3600)),
         ..BuildLimits::default()
     };
-    let bounded = vtree_from_portfolio(
-        &formula,
-        PORTFOLIO_STEPS,
-        PORTFOLIO_ITERS,
-        Reading::default(),
-        &ctx,
-        &limits,
-    )
-    .expect("portfolio (generous deadline)");
+    let bounded = vtree_from_portfolio(&formula, Reading::default(), &ctx, &limits)
+        .expect("portfolio (generous deadline)");
     assert_eq!(
         bounded.selection.winning_spec, unbounded.selection.winning_spec,
         "a generous budget changed which candidate was selected",
@@ -290,13 +267,6 @@ fn every_catalog_candidate_names_a_spec_that_rebuilds_it() {
             crate::spec::VtreeBase::Unknown,
             "catalog candidate '{}' names no buildable family",
             c.name,
-        );
-        assert!(
-            c.offers == 1 || c.param.is_none(),
-            "catalog candidate '{}' offers several trees, so a runner-up's spec \
-             would drop the parameter '{:?}' the entry itself is built at",
-            c.name,
-            c.param,
         );
         // Every tree the entry can offer, not just its first: a runner-up is
         // published as a winner too, so its name has to rebuild it as well.

@@ -153,14 +153,7 @@ pub(super) fn build_vtree_portfolio(
 ) -> Result<VtreeArtifacts, VitriError> {
     // The portfolio's seed rides on `ctx` (`SelectionCtx::portfolio`, default 0)
     // — only the goatd candidate consumes it, FlowCutter seeds internally.
-    crate::decompose::vtree_from_portfolio(
-        formula,
-        PORTFOLIO_STEPS,
-        PORTFOLIO_ITERS,
-        parsed.reading,
-        ctx,
-        limits,
-    )
+    crate::decompose::vtree_from_portfolio(formula, parsed.reading, ctx, limits)
 }
 
 /// The graph view a base named, as the decomposers take it.
@@ -171,11 +164,3 @@ fn graph_kind(incidence: bool) -> GraphKind {
         GraphKind::Primal
     }
 }
-
-/// Computation-step budget handed to each portfolio candidate's FlowCutter run.
-///
-/// What the `portfolio` spec builds with, so a test that wants the trees that
-/// spec produces asks for this rather than retyping the number.
-pub(crate) const PORTFOLIO_STEPS: i64 = 150_000;
-/// FlowCutter iterations per portfolio candidate.
-pub(crate) const PORTFOLIO_ITERS: i32 = 15;
