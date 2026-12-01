@@ -7,47 +7,12 @@
 use crate::decompose::goatd::candidate_param;
 use crate::decompose::{GraphKind, TdConversion, convert_td};
 use crate::diagnostics::diag;
-use crate::score::VtreeScores;
 
 use super::inputs::Inputs;
 use super::run::{RunState, work_ms_since};
 
 /// Above this var count, skip `force` and the trace's bisection family.
 pub(crate) const PORTFOLIO_HEAVY_MAX_VARS: u32 = 500_000;
-
-/// One machine-parseable per-candidate trace row (plain-MC tracing only),
-/// emitted after selection so `built`/`adopted` reflect the true chain pick.
-pub(crate) struct TraceRow {
-    pub(crate) family: &'static str,
-    pub(crate) param: String,
-    pub(crate) stddev: f64,
-    pub(crate) mcl: u32,
-    pub(crate) peak_context_width_all: u32,
-    pub(crate) cost: f64,
-    pub(crate) built: bool,
-}
-
-impl TraceRow {
-    /// The row a scored vtree reports as. `built` separates the candidates the
-    /// chain realized from the ones a score-everything trace generated for
-    /// comparison only.
-    pub(crate) fn from_scores(
-        family: &'static str,
-        param: String,
-        scores: &VtreeScores,
-        built: bool,
-    ) -> Self {
-        Self {
-            family,
-            param,
-            stddev: scores.clause_load_stddev,
-            mcl: scores.max_clause_load,
-            peak_context_width_all: scores.peak_context_width_all,
-            cost: scores.cost,
-            built,
-        }
-    }
-}
 
 /// One entry of the portfolio catalog as data. The one driver loop runs
 /// `gate → build → fold` over the ordered catalog, so extending the portfolio
@@ -56,49 +21,41 @@ pub(crate) struct CatalogEntry {
     /// What a run publishes as the candidate that won, and the `--vtree` base
     /// that builds this construction alone.
     pub(crate) name: &'static str,
-    /// The parameter that base needs to reproduce THIS build, `None` when the
-    /// bare base already does — so `name` and `param` together spell the spec
-    /// this run publishes, and the plain-MC trace prints the same parameter in
-    /// its own column. An entry whose build returns several trees names the
-    /// first with this; the rest carry [`candidate_param`] of their index.
-    /// `every_catalog_candidate_names_a_spec_that_rebuilds_it` holds the pair
-    /// to the grammar.
-    pub(crate) param: Option<&'static str>,
-    /// Gates both the bag metadata the fold keeps and the verbose per-entry
-    /// trace line: only entries built through the one conversion come back with
-    /// metadata describing the tree they returned.
-    pub(crate) td_based: bool,
+    /// The graph this entry decomposes, `None` for one that decomposes none.
+    pub(crate) view: Option<GraphKind>,
     pub(crate) gate: Gate,
     /// The most trees this entry's build can offer at once. A build may offer
     /// fewer — the goatd entries offer as many as [`GoatdKnobs::candidates`]
     /// asks for — but never more, so this is how many names the entry
-    /// contributes to [`PortfolioKnobs::candidate_names`]. An entry above 1
-    /// carries no `param` of its own, since a tree past the first is named by
-    /// [`candidate_param`] of its index instead.
+    /// contributes to [`PortfolioKnobs::candidate_names`]. The first tree is
+    /// published under the bare name, a tree past it under
+    /// [`candidate_param`] of its index.
     ///
     /// [`GoatdKnobs::candidates`]: crate::decompose::GoatdKnobs::candidates
     /// [`PortfolioKnobs::candidate_names`]: super::super::PortfolioKnobs::candidate_names
     pub(crate) offers: u32,
     /// The trees this entry offers, best first by its own reckoning; empty when
     /// it produced none. Most entries offer one.
-    pub(crate) build: Build,
+    pub(crate) build: fn(&Inputs, &mut RunState, &CatalogEntry) -> Vec<TdConversion>,
 }
 
 impl CatalogEntry {
     /// The trees this entry offers for this build, best first by its own
-    /// reckoning. The one place either arm of [`Build`] is called.
+    /// reckoning.
     pub(crate) fn offer(&self, inp: &Inputs, run: &mut RunState) -> Vec<TdConversion> {
-        match self.build {
-            Build::Own(build) => build(inp, run, self),
-            Build::OfView(build, view) => build(inp, run, self, view),
-        }
+        (self.build)(inp, run, self)
+    }
+
+    /// The graph a decomposition entry's build reads.
+    fn view(&self) -> GraphKind {
+        self.view
+            .expect("an entry built from a decomposition names its view")
     }
 
     /// Every `--vtree` spec this entry can publish as a winner, in the order it
     /// offers them: its own, then one per tree past the first.
     pub(crate) fn published_specs(&self) -> impl Iterator<Item = String> + '_ {
-        (0..self.offers as usize)
-            .map(|index| candidate_spec(self.name, candidate_param(index).or(self.param)))
+        (0..self.offers as usize).map(|index| candidate_spec(self.name, candidate_param(index)))
     }
 }
 
@@ -117,18 +74,6 @@ pub(crate) enum Gate {
     FromInputs(fn(&Inputs) -> bool),
 }
 
-/// How an entry builds its trees. Both arms are handed the entry, whose `name`
-/// is the spec every tree it offers is published under.
-pub(crate) enum Build {
-    /// A build of this entry's own.
-    Own(fn(&Inputs, &mut RunState, &CatalogEntry) -> Vec<TdConversion>),
-    /// A build shared by entries that differ only in the view they build on.
-    OfView(
-        fn(&Inputs, &mut RunState, &CatalogEntry, GraphKind) -> Vec<TdConversion>,
-        GraphKind,
-    ),
-}
-
 /// Catalog entries 1 and 2, flowcutter-incidence and flowcutter-primal — a
 /// FlowCutter decomposition of the entry's view, converted.
 ///
@@ -139,11 +84,11 @@ pub(crate) fn build_flowcutter(
     inp: &Inputs,
     run: &mut RunState,
     entry: &CatalogEntry,
-    view: GraphKind,
 ) -> Vec<TdConversion> {
     let formula = inp.formula;
     let started = crate::decompose::meter::now();
-    let td = crate::decompose::flowcutter::flowcutter_td(formula, view, run.fc_budget(inp)).ok();
+    let td =
+        crate::decompose::flowcutter::flowcutter_td(formula, entry.view(), run.fc_budget(inp)).ok();
     if td.is_some() && run.first_flowcutter_ms.is_none() {
         run.first_flowcutter_ms = Some(work_ms_since(started) as i64);
     }
@@ -179,11 +124,10 @@ pub(crate) fn build_goatd(
     inp: &Inputs,
     run: &mut RunState,
     entry: &CatalogEntry,
-    view: GraphKind,
 ) -> Vec<TdConversion> {
     crate::decompose::goatd::vtrees_from_goatd_refined(
         inp.formula,
-        view,
+        entry.view(),
         inp.seed,
         run.goatd_budget_ms(),
         inp.goatd,

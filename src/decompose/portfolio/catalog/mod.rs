@@ -4,8 +4,8 @@
 //! Three parts, one per file: what the run is handed ([`Inputs`]), what the
 //! catalog offers
 //! ([`CatalogEntry`] and the gate and build functions its rows point at), and
-//! what the walk carries from one entry to the next ([`RunState`], the
-//! [`Incumbent`] and the fold that decides it).
+//! what the walk carries from one entry to the next ([`RunState`] and the
+//! [`ScoredCandidate`]s it has built).
 
 mod entry;
 // Visible to the portfolio's tests, which check the selection reading on its
@@ -17,8 +17,8 @@ pub(super) mod inputs;
 pub(super) mod run;
 
 pub(super) use entry::{
-    Build, CatalogEntry, Gate, PORTFOLIO_HEAVY_MAX_VARS, TraceRow, build_flowcutter, build_force,
-    build_goatd, build_minfill, candidate_spec, gate_force, gate_goatd,
+    CatalogEntry, Gate, PORTFOLIO_HEAVY_MAX_VARS, build_flowcutter, build_force, build_goatd,
+    build_minfill, candidate_spec, gate_force, gate_goatd,
 };
 pub(super) use inputs::Inputs;
-pub(super) use run::{Incumbent, RunState, ScoredCandidate, outspent, work_ms_since};
+pub(super) use run::{RunState, ScoredCandidate, work_ms_since};

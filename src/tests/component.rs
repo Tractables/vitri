@@ -97,6 +97,7 @@ fn build_projected_portfolio(formula: &CnfFormula, outer_mask: &ShowMask) -> Vtr
             limits: &BuildLimits::default(),
         },
         ComponentPolicy::Split,
+        None,
     )
     .expect("the vtree must build")
 }
@@ -763,6 +764,7 @@ fn build_minfill(formula: &CnfFormula, ctx: &SelectionCtx) -> VtreeBuild {
             limits: &BuildLimits::default(),
         },
         ComponentPolicy::Split,
+        None,
     )
     .expect("the vtree must build")
 }

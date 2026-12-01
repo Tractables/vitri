@@ -1,123 +1,104 @@
-//! The learned tree's allowance ([`RunConfig::model_order_percent`]), shared
-//! out among the components.
+//! The learned tree, offered after each build against the tree that build
+//! chose, within the run's allowance ([`RunConfig::model_order_percent`]).
 
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::{VtreeBuild, graft_with_free_vars, local_view};
 use crate::cnf::CnfFormula;
 use crate::config::RunConfig;
 use crate::decompose::{PortfolioBuildHistory, model_order};
-use crate::spec::SelectionRecord;
+use crate::spec::{SelectionRecord, VtreeArtifacts};
 
 /// What [`SelectionRecord::winning_spec`] says of a learned tree.
 pub(crate) const MODEL_ORDER: &str = "model-order";
 
-/// Give each component of `built`, a build over `formula`, the learned tree
-/// where [`model_order::challenge`] takes it over the portfolio's, whether
-/// that tree was built, cached or forced. The allowance, `percent` of the
-/// run's budget less what clones of `config` have spent
-/// ([`RunConfig::model_order_spent`]), is shared out in turn: each component
-/// the challenge considers gets the share of what is left that its clauses are
-/// of those components' clauses left. No share is more than what is left
-/// before `deadline`, construction's.
-///
-/// When a learned tree was built, `history` gets its wall time and, when it
-/// replaced a portfolio tree, the learned tree as the winner
-/// ([`PortfolioBuildHistory::last_winning_spec`]).
-pub(super) fn replace_with_learned(
-    formula: &CnfFormula,
-    built: &mut VtreeBuild,
-    config: &RunConfig,
-    percent: u32,
+/// The learned trees' allowance for one construction, and what they did
+/// with it.
+pub(crate) struct Learned<'a> {
+    config: &'a RunConfig,
+    /// `percent` of the run's budget; what clones of `config` have spent
+    /// ([`RunConfig::model_order_spent`]) comes out of it.
+    whole: Duration,
+    /// Construction's: no learned tree is built past it.
     deadline: Option<Instant>,
-    history: &PortfolioBuildHistory,
-) {
-    // The config is anchored, so a run with a deadline has a budget too.
-    let Some(budget_ms) = config.budget_ms else {
-        return;
-    };
-    let started = Instant::now();
-    let record = |built_any: bool, took: bool| {
-        if built_any {
-            let elapsed_ms = started.elapsed().as_millis() as u64;
-            history.record_learned(elapsed_ms, took.then_some(MODEL_ORDER));
-        }
-    };
-    let whole = Duration::from_millis(budget_ms.saturating_mul(u64::from(percent)) / 100);
-    let mut left = whole.saturating_sub(config.model_order_spent.get());
-    let construction_left = || deadline.map_or(Duration::MAX, crate::budget::remaining);
-    let Some(comps) = built.components.as_mut() else {
+    /// Wall spent on the learned trees built so far, `None` before one is.
+    built_ms: Cell<Option<u64>>,
+    taken: Cell<bool>,
+}
+
+impl<'a> Learned<'a> {
+    /// `percent` of `config`'s budget, or `None` when it has none.
+    pub(super) fn new(
+        config: &'a RunConfig,
+        percent: u32,
+        deadline: Option<Instant>,
+    ) -> Option<Self> {
+        // The config is anchored, so a run with a deadline has a budget too.
+        let budget_ms = config.budget_ms?;
+        Some(Learned {
+            config,
+            whole: Duration::from_millis(budget_ms.saturating_mul(u64::from(percent)) / 100),
+            deadline,
+            built_ms: Cell::new(None),
+            taken: Cell::new(false),
+        })
+    }
+
+    /// Offer the learned tree of `formula`, which has `clauses` of the
+    /// `clauses_left` clauses still to be built over, against `artifacts`'
+    /// tree, and put it there when [`model_order::challenge`] takes it. Its
+    /// share is that fraction of what is left of the allowance, the split
+    /// construction's deadline gets too, and no more than is left before that
+    /// deadline. Formulas of [`model_order::MIN_VARS`] variables or fewer are
+    /// not offered one.
+    pub(super) fn offer(
+        &self,
+        what: &str,
+        formula: &CnfFormula,
+        clauses: usize,
+        clauses_left: usize,
+        artifacts: &mut VtreeArtifacts,
+    ) {
         if formula.num_vars() <= model_order::MIN_VARS {
             return;
         }
-        let share = left.min(construction_left());
+        let left = self
+            .whole
+            .saturating_sub(self.config.model_order_spent.get());
+        let share = left
+            .mul_f64(clauses as f64 / clauses_left.max(1) as f64)
+            .min(
+                self.deadline
+                    .map_or(Duration::MAX, crate::budget::remaining),
+            );
+        let started = Instant::now();
         let Some(verdict) =
-            model_order::challenge("whole formula", formula, &built.vtree, share, config)
+            model_order::challenge(what, formula, &artifacts.vtree, share, self.config)
         else {
             return;
         };
-        let took = verdict.tree.is_some();
+        let ms = started.elapsed().as_millis() as u64;
+        self.built_ms
+            .set(Some(self.built_ms.get().unwrap_or(0) + ms));
         if let Some(tree) = verdict.tree {
-            built.vtree = Arc::new(tree);
-            built.selections[0] = learned_record();
-        }
-        record(true, took);
-        return;
-    };
-    let eligible: Vec<bool> = comps
-        .iter()
-        .map(|cv| cv.local_to_outer.len() > model_order::MIN_VARS as usize)
-        .collect();
-    let mut clauses_left: usize = comps
-        .iter()
-        .zip(&eligible)
-        .filter(|&(_, &e)| e)
-        .map(|(cv, _)| cv.clause_indices.len())
-        .sum();
-    let mut took = false;
-    let mut built_any = false;
-    for (index, cv) in comps.iter_mut().enumerate() {
-        if !eligible[index] {
-            continue;
-        }
-        let local = local_view(formula, &cv.clause_indices, None).formula;
-        let share = left
-            .mul_f64(cv.clause_indices.len() as f64 / clauses_left.max(1) as f64)
-            .min(construction_left());
-        clauses_left -= cv.clause_indices.len();
-        let before = config.model_order_spent.get();
-        let verdict = model_order::challenge(
-            &format!("component {index}"),
-            &local,
-            &cv.vtree,
-            share,
-            config,
-        );
-        left = left.saturating_sub(config.model_order_spent.get().saturating_sub(before));
-        built_any |= verdict.is_some();
-        if let Some(tree) = verdict.and_then(|v| v.tree) {
-            cv.vtree = Arc::new(tree);
-            built.selections[index] = learned_record();
-            took = true;
+            artifacts.vtree = Arc::new(tree);
+            artifacts.selection = SelectionRecord {
+                winning_spec: Some(MODEL_ORDER.to_string()),
+                scores: None,
+                td_meta: None,
+            };
+            self.taken.set(true);
         }
     }
-    if took {
-        let mut in_component = vec![false; formula.num_vars() as usize];
-        for cv in comps.iter() {
-            for v in &cv.local_to_outer {
-                in_component[v.idx()] = true;
-            }
-        }
-        built.vtree = graft_with_free_vars(comps, &in_component, formula.num_vars());
-    }
-    record(built_any, took);
-}
 
-fn learned_record() -> SelectionRecord {
-    SelectionRecord {
-        winning_spec: Some(MODEL_ORDER.to_string()),
-        scores: None,
-        td_meta: None,
+    /// Tell `history` what the learned trees took and how long they took,
+    /// when any was built. Called once the construction is done, after every
+    /// portfolio build has recorded its winner, so a learned tree taken on any
+    /// component names the whole build.
+    pub(super) fn record(&self, history: &PortfolioBuildHistory) {
+        if let Some(ms) = self.built_ms.get() {
+            history.record_learned(ms, self.taken.get().then_some(MODEL_ORDER));
+        }
     }
 }

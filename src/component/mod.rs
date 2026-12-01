@@ -38,6 +38,7 @@ use std::sync::Arc;
 use crate::vtree::{VarId, Vtree, VtreeArena, VtreeIdx};
 
 use self::canonical::canonical_form;
+use self::learned::Learned;
 
 use crate::candidates::CandidateSet;
 use crate::cnf::{Clause, CnfFormula, Local, ShowMask, ShowSet};
@@ -318,16 +319,12 @@ pub(crate) fn build_vtree_anchored(
         ctx: selection,
         limits: &limits,
     };
-    let mut built = build_vtree_split(request, config.components)?;
-    if let Some(percent) = config.model_order(projected) {
-        learned::replace_with_learned(
-            formula,
-            &mut built,
-            config,
-            percent,
-            limits.deadline,
-            &selection.portfolio.build_history,
-        );
+    let learned = config
+        .model_order(projected)
+        .and_then(|percent| Learned::new(config, percent, limits.deadline));
+    let mut built = build_vtree_split(request, config.components, learned.as_ref())?;
+    if let Some(learned) = &learned {
+        learned.record(&selection.portfolio.build_history);
     }
     built.construction_ms = started.elapsed().as_millis() as u64;
     built.limits.backstop_reached = crate::decompose::meter::past_backstop();
@@ -551,9 +548,13 @@ fn tiny_component_artifacts(
 ///
 /// `policy` is the caller's opt-out: [`ComponentPolicy::Whole`] builds one vtree
 /// over the whole formula whatever its component structure.
+///
+/// With `learned`, each build's tree, the whole formula's or a component's, is
+/// offered the learned tree ([`Learned::offer`]) before the next build starts.
 pub(crate) fn build_vtree_split(
     req: BuildRequest<'_>,
     policy: ComponentPolicy,
+    learned: Option<&Learned<'_>>,
 ) -> Result<VtreeBuild, VitriError> {
     if !policy.is_whole()
         && req.spec.family.is_structural()
@@ -579,15 +580,20 @@ pub(crate) fn build_vtree_split(
                     ..req
                 },
                 &comps,
+                learned,
             );
         }
-        return build_per_component(req, &comps);
+        return build_per_component(req, &comps, learned);
     }
 
     // Nothing was split, so the portfolio's pick line is about the whole
     // formula.
     crate::score::agg::set_component(None);
-    let built = build_one_vtree_artifacts(req)?;
+    let mut built = build_one_vtree_artifacts(req)?;
+    if let Some(learned) = learned {
+        let clauses = req.formula.clauses().len();
+        learned.offer("whole formula", req.formula, clauses, clauses, &mut built);
+    }
     assert_one_leaf_per_var(
         &built.vtree,
         req.formula.num_vars(),
@@ -617,8 +623,8 @@ pub(crate) fn build_vtree_split(
 fn build_per_component(
     req: BuildRequest<'_>,
     comps: &[Vec<usize>],
+    learned: Option<&Learned<'_>>,
 ) -> Result<VtreeBuild, VitriError> {
-    let mut cached_components = 0;
     let mut comp_vtrees = Vec::with_capacity(comps.len());
     // Both aligned 1:1 with `comp_vtrees` — one entry per component,
     // always, whether or not it has anything in it to report.
@@ -630,13 +636,19 @@ fn build_per_component(
     // was never spent.
     let mut limits_report = crate::decompose::BuildLimitsReport::default();
     let mut in_component = vec![false; req.formula.num_vars() as usize];
-    let mut vtree_cache = rustc_hash::FxHashMap::default();
+    let mut cache = ComponentCache::default();
     let mut clauses_left: usize = comps.iter().map(|c| c.len()).sum();
     for (index, comp_indices) in comps.iter().enumerate() {
         // Which component the portfolio's pick line is about. This numbering
         // is the one the written `components/compNNN` files carry, since both
         // walk `comps` in order.
         crate::score::agg::set_component(Some(index));
+        let learned = learned.map(|learned| LearnedTurn {
+            learned,
+            index,
+            clauses: comp_indices.len(),
+            clauses_left,
+        });
         let comp_deadline =
             take_component_deadline(req.limits.deadline, comp_indices.len(), &mut clauses_left);
         let (sub_formula, comp_show, local_to_outer) =
@@ -646,9 +658,9 @@ fn build_per_component(
             comp_show.as_ref(),
             req,
             comp_deadline,
-            &mut vtree_cache,
-            &mut cached_components,
+            &mut cache,
             &mut limits_report,
+            learned,
         )?;
         comp_vtrees.push(ComponentVtree {
             vtree: artifacts.vtree,
@@ -664,7 +676,7 @@ fn build_per_component(
         selections,
         candidate_sets,
         limits: limits_report,
-        cached_components,
+        cached_components: cache.hits,
         // Filled by `build_vtree_anchored` after grafting completes.
         construction_ms: 0,
         implied_clauses: Vec::new(),
@@ -719,6 +731,24 @@ fn graft_with_free_vars(
     full_vtree
 }
 
+/// The artifacts built for the components of one build so far, in canonical
+/// numbering, and how many components reused one.
+#[derive(Default)]
+struct ComponentCache {
+    built: rustc_hash::FxHashMap<canonical::ComponentKey, VtreeArtifacts>,
+    hits: usize,
+}
+
+/// One component's turn at the learned trees' allowance: component `index`,
+/// with `clauses` of the `clauses_left` clauses still to be built over.
+#[derive(Clone, Copy)]
+struct LearnedTurn<'a> {
+    learned: &'a Learned<'a>,
+    index: usize,
+    clauses: usize,
+    clauses_left: usize,
+}
+
 /// Memoizes component-local vtree construction across components that are
 /// identical up to a renaming of their variables within this build (repeated
 /// gadgets are common in real CNFs). The key is the clause set and the local
@@ -726,14 +756,17 @@ fn graft_with_free_vars(
 /// canonical numbering (`canonical`); the cached artifacts (including any
 /// retained candidate set) are held in that same canonical numbering and
 /// renamed back into each user's local numbering.
+///
+/// A component built here is offered the learned tree on its `learned` turn
+/// before it is cached, so a copy reuses the tree that was kept.
 fn build_or_reuse_component_artifacts(
     sub_formula: &CnfFormula,
     comp_show: Option<&crate::cnf::ShowSet<crate::cnf::Local>>,
     req: BuildRequest<'_>,
     comp_deadline: Option<std::time::Instant>,
-    vtree_cache: &mut rustc_hash::FxHashMap<canonical::ComponentKey, VtreeArtifacts>,
-    cached_components: &mut usize,
+    cache: &mut ComponentCache,
     limits_report: &mut crate::decompose::BuildLimitsReport,
+    learned: Option<LearnedTurn<'_>>,
 ) -> Result<VtreeArtifacts, VitriError> {
     // One answer per component, feeding both the builder choice below and
     // the show mask: minfill ignores the mask, so a tiny component is keyed
@@ -746,13 +779,22 @@ fn build_or_reuse_component_artifacts(
         comp_show.map(|s| s.mask(sub_formula.num_vars()))
     };
     let canon = canonical_form(sub_formula, local_show.as_ref());
-    if let Some(cached) = vtree_cache.get(&canon.key) {
-        *cached_components += 1;
+    if let Some(cached) = cache.built.get(&canon.key) {
+        cache.hits += 1;
         let canonical_to_local = canon.canonical_to_local();
         return Ok(cached.relabeled(|c| canonical_to_local[c.idx()]));
     }
-    let built =
+    let mut built =
         build_uncached_component_artifacts(sub_formula, local_show, req, comp_deadline, tiny)?;
+    if let Some(turn) = learned {
+        turn.learned.offer(
+            &format!("component {}", turn.index),
+            sub_formula,
+            turn.clauses,
+            turn.clauses_left,
+            &mut built,
+        );
+    }
     assert_one_leaf_per_var(
         &built.vtree,
         sub_formula.num_vars(),
@@ -760,7 +802,7 @@ fn build_or_reuse_component_artifacts(
     );
     limits_report.absorb(built.limits.clone());
     let canonical_artifacts = built.relabeled(|v| canon.to_canonical(v));
-    vtree_cache.insert(canon.key, canonical_artifacts);
+    cache.built.insert(canon.key, canonical_artifacts);
     Ok(built)
 }
 
