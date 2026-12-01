@@ -1,30 +1,21 @@
-//! What the catalog walk carries from one entry to the next: the running best,
-//! the candidates retained for export, and the fold that decides both.
+//! What the catalog walk carries from one entry to the next: the bounds it
+//! hands each entry and the candidates built so far, scored.
 //!
-//! One fold, so every candidate meets the incumbent under the same rule
-//! whichever entry built it.
+//! The walk keeps every candidate and compares none of them: the driver
+//! selects among them once the catalog is in.
 
 use std::sync::Arc;
 
-use crate::decompose::best::Price;
 use crate::decompose::goatd::candidate_param;
 use crate::decompose::{BagMetadata, FcBudget, TdConversion, WallCapMode};
-use crate::diagnostics::diag;
 use crate::score::VtreeScores;
 use crate::score::agg::{AggScore, agg_score};
 use crate::vtree::Vtree;
 
-use super::entry::{CatalogEntry, TraceRow, candidate_spec};
+use super::entry::CatalogEntry;
 use super::inputs::Inputs;
 
-/// One built-and-scored candidate, retained past its scoring, for two
-/// independent reasons:
-/// 1. Projected (`peak_mode`) selection — the whole catalog must be collected
-///    before the blended band selection ([`super::super::driver::select_peak_band`])
-///    can pick a winner.
-/// 2. A caller that asked for an exported candidate set
-///    ([`Inputs::candidate_capacity`]). This adds no selection semantics:
-///    plain-MC selection never reads `cands`.
+/// One built-and-scored candidate.
 #[derive(Clone)]
 pub(crate) struct ScoredCandidate {
     /// This candidate's score under the run's ranking metric
@@ -47,44 +38,6 @@ pub(crate) struct ScoredCandidate {
     /// describes it (force). Carried per candidate so only the selected one's
     /// metadata escapes.
     pub(crate) meta: Option<Arc<BagMetadata>>,
-}
-
-/// The candidate a selection has adopted.
-///
-/// The whole candidate rather than a handful of fields off it, because none of
-/// them means anything without the rest: the bag metadata describes THIS tree
-/// and no other, and the name and parameter are what would rebuild it. Adoption
-/// replaces one value, which is what makes "kept in lockstep" a property of the
-/// code rather than a warning in a comment.
-#[derive(Default)]
-pub(crate) struct Incumbent {
-    /// `None` until something is adopted.
-    pub(crate) candidate: Option<ScoredCandidate>,
-}
-
-impl Incumbent {
-    /// Take over from whatever was adopted before.
-    pub(crate) fn adopt(&mut self, candidate: ScoredCandidate) {
-        self.candidate = Some(candidate);
-    }
-
-    /// The adopted tree's combined cost, or the maximum before anything is
-    /// adopted.
-    pub(crate) fn cost(&self) -> f64 {
-        self.candidate.as_ref().map_or(f64::MAX, |c| c.stats.cost)
-    }
-
-    /// Its clause-load standard deviation, under the same rule.
-    pub(crate) fn stddev(&self) -> f64 {
-        self.candidate
-            .as_ref()
-            .map_or(f64::MAX, |c| c.stats.clause_load_stddev)
-    }
-
-    /// The family that built it, `"none"` before anything is adopted.
-    pub(crate) fn name(&self) -> &'static str {
-        self.candidate.as_ref().map_or("none", |c| c.name)
-    }
 }
 
 /// The least time, in ms, a FlowCutter build after the first is allowed when
@@ -167,27 +120,14 @@ pub(crate) struct RunState {
     /// decomposition and conversion together, in ms on the construction clock.
     /// It bounds the goatd budget (see `goatd_budget_ms`).
     pub(crate) flowcutter_ms: i64,
-    /// The candidate plain-MC greedy selection has adopted so far.
-    pub(crate) best: Incumbent,
-    /// Machine-parseable per-candidate trace rows. Populated only when
-    /// tracing; fully inert otherwise.
-    pub(crate) trace_rows: Vec<TraceRow>,
-    // Projected (peak_mode) collects every generated candidate and picks via
-    // blended selection, rather than greedy argmin.
+    /// Every candidate built so far, scored, in the order the walk built them.
     pub(crate) cands: Vec<ScoredCandidate>,
-    /// The preferred candidate, kept as it is scored so the selection tail can
-    /// adopt it whatever the scores said. `None` on every build that asked for
-    /// no preference, and on one whose preferred candidate did not build —
-    /// which are the two cases the tail has to tell apart.
-    pub(crate) preferred: Option<ScoredCandidate>,
 }
 
 impl RunState {
-    /// Whether a candidate has been kept. Which of the two places a candidate
-    /// lands in depends on the mode: plain selection adopts into `best`,
-    /// projected selection collects into `cands` and chooses at the end.
+    /// Whether a candidate has been built.
     pub(crate) fn holds_a_candidate(&self) -> bool {
-        self.best.candidate.is_some() || !self.cands.is_empty()
+        !self.cands.is_empty()
     }
 
     pub(crate) fn new(reduced_steps: i64, iters: i32) -> RunState {
@@ -199,10 +139,7 @@ impl RunState {
             behind_schedule: false,
             first_flowcutter_ms: None,
             flowcutter_ms: 0,
-            best: Incumbent::default(),
-            trace_rows: Vec::new(),
             cands: Vec::new(),
-            preferred: None,
         }
     }
 
@@ -301,50 +238,17 @@ impl RunState {
             .map(|cap| cap.min(self.flowcutter_ms.max(GOATD_BUDGET_FLOOR_MS)) as u64)
     }
 
-    /// Scores a freshly built candidate and folds it into selection — the one
-    /// fold for the whole catalog. `index` is the tree's place among what the
-    /// entry offered: the first is named by the entry's name alone, the rest
-    /// by [`candidate_param`]. Any of them can be the preferred
-    /// candidate, since any of them can be published as the winner.
-    pub(crate) fn fold(
+    /// Scores a freshly built candidate and keeps it. `index` is the tree's
+    /// place among what the entry offered, which names it: the first by the
+    /// entry's name alone, the rest by [`candidate_param`].
+    pub(crate) fn add(
         &mut self,
         inp: &Inputs,
         entry: &CatalogEntry,
         index: usize,
         built: TdConversion,
     ) {
-        let candidate = score_candidate(inp, entry, index, built);
-        // Kept whatever the mode, and independently of the retained set: plain
-        // selection retains no candidate at all, so without this the preference
-        // would have nothing left to adopt by the time the catalog is done.
-        if self.preferred.is_none() && inp.prefers(entry, index) {
-            self.preferred = Some(candidate.clone());
-        }
-        if !inp.peak_mode {
-            // Record every candidate for the trace (built=true) before the greedy
-            // adoption, so the row exists even for candidates the chain built but
-            // did not adopt.
-            if inp.trace {
-                self.trace_rows.push(TraceRow::from_scores(
-                    entry.name,
-                    candidate.param.unwrap_or("-").to_string(),
-                    &candidate.stats,
-                    true,
-                ));
-            }
-            let held = self.best.candidate.as_ref().map(|c| &c.stats.cost);
-            if held.is_none_or(|held| candidate.stats.cost.clears(held)) {
-                self.best.adopt(candidate.clone());
-            }
-        }
-        // Retained when the selection waits for the whole catalog: peak_mode,
-        // the ranker (which compares the cost pick against its own once every
-        // candidate is in), or an exported candidate set. A build selecting on
-        // the cost alone with `candidate_capacity <= 1` keeps nothing: no
-        // retained vtree, nothing alive past this function.
-        if inp.peak_mode || inp.candidate_capacity > 1 || inp.score_agg.is_some() {
-            self.cands.push(candidate);
-        }
+        self.cands.push(score_candidate(inp, entry, index, built));
     }
 }
 
@@ -355,7 +259,6 @@ fn score_candidate(
     built: TdConversion,
 ) -> ScoredCandidate {
     let TdConversion { vtree, td } = built;
-    let param = candidate_param(index);
     let formula = inp.formula;
     let (stats, agg) = if let Some(model) = inp.score_agg {
         let (stats, score) = agg_score(&vtree, formula, model, inp.show_mask)
@@ -368,26 +271,12 @@ fn score_candidate(
             None,
         )
     };
-    let sel_metric = inp.rank_metric.value(&stats);
-    if inp.trace {
-        diag!(
-            "[portfolio] cand {:18} stddev={:8.2} peak_ctx={:5} peak_context_width_show={:>5} cost={:.2}",
-            candidate_spec(entry.name, param),
-            stats.clause_load_stddev,
-            stats.peak_context_width_all,
-            stats
-                .peak_context_width_show
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| "-".to_string()),
-            stats.cost,
-        );
-    }
     ScoredCandidate {
-        sel_metric,
+        sel_metric: inp.rank_metric.value(&stats),
         stats,
         agg,
         name: entry.name,
-        param,
+        param: candidate_param(index),
         vtree,
         meta: td.meta,
     }

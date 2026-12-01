@@ -115,17 +115,19 @@ Same tree: `flowcutter-primal`, `goatd-primal:refine=off` and the two budgeted
 With `VITRI_PORTFOLIO_TRACE=1`:
 
 ```text
-[portfolio] cand flowcutter-incidence stddev=   12.06 peak_ctx=   41 peak_context_width_show=    - cost=44.63
-[portfolio] cand flowcutter-primal  stddev=    5.52 peak_ctx=   25 peak_context_width_show=    - cost=40.80
-[portfolio] cand goatd-incidence    stddev=    6.18 peak_ctx=   27 peak_context_width_show=    - cost=38.66
-[portfolio] cand goatd-incidence:candidate=1 stddev=    6.39 peak_ctx=   34 peak_context_width_show=    - cost=39.88
-[portfolio] cand goatd-incidence:candidate=2 stddev=    6.37 peak_ctx=   34 peak_context_width_show=    - cost=39.31
-[portfolio] cand goatd-incidence:candidate=3 stddev=    8.18 peak_ctx=   31 peak_context_width_show=    - cost=39.07
+[portfolio] cand flowcutter-incidence stddev=   12.06 peak_ctx=   41 peak_context_width_show=    - cost=44.63 mcl=49 adopted=0
+[portfolio] cand flowcutter-primal  stddev=    5.52 peak_ctx=   25 peak_context_width_show=    - cost=40.80 mcl=20 adopted=0
+[portfolio] cand goatd-incidence    stddev=    6.18 peak_ctx=   27 peak_context_width_show=    - cost=38.66 mcl=24 adopted=0
+[portfolio] cand goatd-incidence:candidate=1 stddev=    6.39 peak_ctx=   34 peak_context_width_show=    - cost=39.88 mcl=28 adopted=0
+[portfolio] cand goatd-incidence:candidate=2 stddev=    6.37 peak_ctx=   34 peak_context_width_show=    - cost=39.31 mcl=28 adopted=0
+[portfolio] cand goatd-incidence:candidate=3 stddev=    8.18 peak_ctx=   31 peak_context_width_show=    - cost=39.07 mcl=31 adopted=1
+[portfolio] cand force              stddev=    4.69 peak_ctx=   17 peak_context_width_show=    - cost=42.38 mcl=21 adopted=0
 [portfolio] wall_ms=128 vars=59 budget_ms=- skip=-
 [portfolio] selected: goatd-incidence:candidate=3 (metric=agg, stddev=8.18, cost=39.07)
 ```
 
-The trace lists the decomposition candidates; `force` is built as well. The
+The trace has one line per candidate, with its maximum clause load (`mcl`)
+and whether it was selected (`adopted`). The
 portfolio picks with the ranker shipped in the crate
 ([The portfolio](vtrees.md#the-portfolio)), not with `cost` alone, so it takes
 `goatd-incidence:candidate=3` over the lower-cost `goatd-incidence`.

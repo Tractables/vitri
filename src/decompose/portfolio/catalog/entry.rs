@@ -7,47 +7,12 @@
 use crate::decompose::goatd::candidate_param;
 use crate::decompose::{GraphKind, TdConversion, convert_td};
 use crate::diagnostics::diag;
-use crate::score::VtreeScores;
 
 use super::inputs::Inputs;
 use super::run::{RunState, work_ms_since};
 
 /// Above this var count, skip `force` and the trace's bisection family.
 pub(crate) const PORTFOLIO_HEAVY_MAX_VARS: u32 = 500_000;
-
-/// One machine-parseable per-candidate trace row (plain-MC tracing only),
-/// emitted after selection so `built`/`adopted` reflect the true chain pick.
-pub(crate) struct TraceRow {
-    pub(crate) family: &'static str,
-    pub(crate) param: String,
-    pub(crate) stddev: f64,
-    pub(crate) mcl: u32,
-    pub(crate) peak_context_width_all: u32,
-    pub(crate) cost: f64,
-    pub(crate) built: bool,
-}
-
-impl TraceRow {
-    /// The row a scored vtree reports as. `built` separates the candidates the
-    /// chain realized from the ones a score-everything trace generated for
-    /// comparison only.
-    pub(crate) fn from_scores(
-        family: &'static str,
-        param: String,
-        scores: &VtreeScores,
-        built: bool,
-    ) -> Self {
-        Self {
-            family,
-            param,
-            stddev: scores.clause_load_stddev,
-            mcl: scores.max_clause_load,
-            peak_context_width_all: scores.peak_context_width_all,
-            cost: scores.cost,
-            built,
-        }
-    }
-}
 
 /// One entry of the portfolio catalog as data. The one driver loop runs
 /// `gate → build → fold` over the ordered catalog, so extending the portfolio

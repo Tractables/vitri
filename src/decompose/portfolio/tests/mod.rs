@@ -1,8 +1,8 @@
 //! Beside the module: these reach the portfolio's private run state and its
 //! candidate catalog.
 
+mod candidate;
 mod driver;
-mod fold;
 mod ranker;
 mod skip;
 
@@ -26,21 +26,18 @@ fn inputs<'a>(
     Inputs {
         formula,
         seed: ctx.portfolio.seed,
-        peak_mode: false,
         show_mask: None,
         trace: false,
         flowcutter_cap_ms,
         t_build: std::time::Instant::now(),
         deadline: None,
         candidate_capacity: limits.candidates,
-        peak_tolerance: ctx.portfolio.peak_tolerance,
         goatd: ctx.goatd,
         rank_metric: CandidateRankMetric::Cost,
         memo: None,
         effort_scale: crate::budget::vtree_effort_scale(limits.budget_ms),
         reading: Reading::default(),
         conversion_trace: false,
-        prefer: None,
         score_agg: None,
     }
 }
