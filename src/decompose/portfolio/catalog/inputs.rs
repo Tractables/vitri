@@ -85,7 +85,7 @@ impl Inputs<'_> {
         self.formula.num_vars()
     }
 
-    /// Whether the projected large-component cap has been spent. A DECISION —
+    /// Whether the projected FlowCutter cap has been spent. A DECISION —
     /// it decides whether the goatd entry is attempted at all — so it is
     /// measured in construction work rather than in elapsed time.
     pub(super) fn cap_tripped(&self) -> bool {
