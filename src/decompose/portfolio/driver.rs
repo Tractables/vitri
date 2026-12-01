@@ -24,7 +24,7 @@
 
 use crate::candidates::CandidateSet;
 use crate::cnf::CnfFormula;
-use crate::decompose::best::select_first_min;
+use crate::decompose::best::{Rule, choose};
 use crate::decompose::{
     BuildLimits, GraphKind, MAX_GOATD_CANDIDATES, SelectionCtx, SelectionObjective, TraceLevel,
 };
@@ -139,11 +139,10 @@ fn greedy_pick(
     &cands[at]
 }
 
-/// The position of the value the streaming greedy keeps, under the rule of
-/// [`displaces`](crate::decompose::best::displaces), or `None` over an empty
-/// sequence.
+/// The position of the value the streaming greedy keeps, under
+/// [`Rule::Lowest`], or `None` over an empty sequence.
 pub(super) fn greedy_index(values: impl IntoIterator<Item = f64>) -> Option<usize> {
-    select_first_min(values.into_iter().enumerate(), |&(_, v)| v).map(|(i, _)| i)
+    choose(values.into_iter().enumerate(), Rule::Lowest).map(|(i, _)| i)
 }
 
 /// The ranker's pick, and the diagnostics line that reports it against the

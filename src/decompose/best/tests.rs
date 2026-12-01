@@ -1,8 +1,8 @@
-use super::select_first_min;
+use super::{Rule, choose};
 
-/// The position `select_first_min` picks among `keys`.
+/// The position the lowest rule picks among `keys`.
 fn pick(keys: &[f64]) -> Option<usize> {
-    select_first_min(keys.iter().copied().enumerate(), |&(_, key)| key).map(|(at, _)| at)
+    choose(keys.iter().copied().enumerate(), Rule::Lowest).map(|(at, _)| at)
 }
 
 /// A NaN key is never picked over a comparable one, wherever it stands, and
@@ -23,7 +23,7 @@ fn a_nan_key_is_picked_only_when_no_key_compares() {
 #[test]
 fn a_nan_behind_a_deciding_field_leaves_the_tuple_order_alone() {
     let pick = |keys: &[(u64, f64)]| {
-        select_first_min(keys.iter().copied().enumerate(), |&(_, key)| key).map(|(at, _)| at)
+        choose(keys.iter().copied().enumerate(), Rule::Lowest).map(|(at, _)| at)
     };
     assert_eq!(pick(&[(1, f64::NAN), (2, 0.0)]), Some(0));
     assert_eq!(pick(&[(2, 0.0), (1, f64::NAN)]), Some(1));

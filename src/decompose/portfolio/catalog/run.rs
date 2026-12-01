@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::decompose::best::displaces;
+use crate::decompose::best::Price;
 use crate::decompose::goatd::candidate_param;
 use crate::decompose::{BagMetadata, FcBudget, TdConversion, WallCapMode};
 use crate::diagnostics::diag;
@@ -331,8 +331,8 @@ impl RunState {
                     true,
                 ));
             }
-            let incumbent = self.best.candidate.as_ref().map(|c| &c.stats.cost);
-            if displaces(&candidate.stats.cost, incumbent) {
+            let held = self.best.candidate.as_ref().map(|c| &c.stats.cost);
+            if held.is_none_or(|held| candidate.stats.cost.clears(held)) {
                 self.best.adopt(candidate.clone());
             }
         }

@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 
+use super::best::{self, Price, Rule};
 use super::sampled_width::{ClauseList, ModelSample, Widths, interval_matrix};
 use crate::cnf::CnfFormula;
 use crate::config::PreprocessClock;
@@ -479,17 +480,24 @@ fn choose(
             at_cap,
         });
     }
-    let mut best: Option<usize> = None;
-    for (i, b) in built.iter().enumerate().skip(1) {
-        if best.is_none_or(|j| b.score < built[j].score) {
-            best = Some(i);
-        }
-    }
-    let base = built.first()?.score;
-    let picked = best
-        .filter(|&j| built[j].score < base - MARGIN)
-        .unwrap_or(0);
+    let base = Held(built.first()?.score);
+    let lowest = best::choose(
+        built.iter().map(|b| b.score).enumerate().skip(1),
+        Rule::Lowest,
+    );
+    let picked = best::choose(lowest.map(|(i, s)| (i, Held(s))), Rule::FirstToClear(&base))
+        .map_or(0, |(i, _)| i);
     Some(Choice { built, picked })
+}
+
+/// A held-out score, which clears another only when it is lower by more than
+/// [`MARGIN`].
+struct Held(f64);
+
+impl Price for Held {
+    fn clears(&self, held: &Self) -> bool {
+        self.0 < held.0 - MARGIN
+    }
 }
 
 /// The tree of `order` from the building draw's widths `train`, and whether
@@ -836,16 +844,16 @@ fn after_gap(repairs: bool, omega: (usize, usize)) -> (f64, bool) {
     (if repairs { GAP_STOP } else { -S_MARGIN }, repairs)
 }
 
-/// The take test: whether a learned tree of figures `mine` is taken over a
-/// portfolio tree of figures `theirs`, its `s` lower by at least
-/// [`S_MARGIN`] and its Omega within [`OMEGA_MARGIN`].
-fn takes(mine: Figures, theirs: Figures) -> bool {
-    mine.s <= theirs.s - S_MARGIN && omega_within(mine.omega, theirs.omega)
+/// The take test: a learned tree is taken over a portfolio tree when its `s`
+/// is lower by at least [`S_MARGIN`] and its Omega within [`OMEGA_MARGIN`].
+impl Price for Figures {
+    fn clears(&self, theirs: &Self) -> bool {
+        self.s <= theirs.s - S_MARGIN && omega_within(self.omega, theirs.omega)
+    }
 }
 
 /// Of the last pick, of figures `last`, and the blend's pick at the gap, the
-/// tree the take test takes over a portfolio tree of figures `theirs`: the
-/// last pick when it passes, else the gap's when it passes, else none. With
+/// first the take test takes over a portfolio tree of figures `theirs`. With
 /// the figures of the tree taken (of the last pick when none is), and whether
 /// that was the gap's.
 fn taken<T>(
@@ -853,12 +861,12 @@ fn taken<T>(
     at_gap: Option<(T, Figures)>,
     theirs: Figures,
 ) -> (Option<T>, Figures, bool) {
-    if takes(last.1, theirs) {
-        return (Some(last.0), last.1, false);
-    }
-    match at_gap {
-        Some((tree, mine)) if takes(mine, theirs) => (Some(tree), mine, true),
-        _ => (None, last.1, false),
+    let last_figures = last.1;
+    let offers = std::iter::once(((last.0, false), last.1))
+        .chain(at_gap.map(|(tree, mine)| ((tree, true), mine)));
+    match best::choose(offers, Rule::FirstToClear(&theirs)) {
+        Some(((tree, from_gap), mine)) => (Some(tree), mine, from_gap),
+        None => (None, last_figures, false),
     }
 }
 
@@ -883,7 +891,7 @@ pub(crate) struct Verdict {
 /// The learned tree of `formula`, from draws of at most `count` models and
 /// with repairs when `repairs`, when it beats `portfolio`, the portfolio's
 /// tree of the same formula: its `s` lower by at least [`S_MARGIN`] and its
-/// Omega less than [`OMEGA_MARGIN`] above ([`takes`]). When the last pick
+/// Omega less than [`OMEGA_MARGIN`] above (the [`Price`] of [`Figures`]). When the last pick
 /// fails that test but the blend's pick at the gap passed it, the gap's tree
 /// is taken ([`taken`]). No tree when neither passes, when the formula has no model, when the gap after the blend's
 /// candidates stops the build ([`GAP_STOP`], or [`S_MARGIN`] without

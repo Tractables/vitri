@@ -18,7 +18,7 @@ use crate::cnf::{Clause, CnfFormula, Literal};
 use crate::score::{BUILT_FROM_THIS_FORMULA, vtree_cost};
 use crate::vtree::{VarId, Vtree, VtreeArena, VtreeIdx, VtreeNode};
 
-use super::best::select_first_min;
+use super::best::{Rule, choose};
 use super::multilevel_bisect::bisect_induced;
 use super::td_to_vtree::{ConversionRequest, convert_td};
 use super::{
@@ -157,11 +157,8 @@ impl BisectionSolver for GuidedSolver<'_> {
 
         // The projection is offered first, so a tie keeps it: the
         // decomposition is the reason to run a guided level at all.
-        let keep_projection = select_first_min(
-            [(true, td_score), (false, bisected_score)],
-            |&(_, score)| score,
-        )
-        .is_some_and(|(is_projection, _)| is_projection);
+        let keep_projection = choose([(true, td_score), (false, bisected_score)], Rule::Lowest)
+            .is_some_and(|(is_projection, _)| is_projection);
 
         keep_projection.then(|| {
             nodes.truncate(checkpoint);
