@@ -334,7 +334,10 @@ pub struct RunConfig {
     /// gain, a time that grows with that tree's static widths, its build is
     /// skipped when the expected cost from its variables and clauses does not
     /// fit, and a component whose build runs out keeps the portfolio's tree.
-    /// Runs started from clones of one config share one allowance
+    /// A component's learned tree is built right after its portfolio tree, out
+    /// of the construction budget later components share, and a component
+    /// identical to an earlier one reuses the tree that one kept. Runs started
+    /// from clones of one config share one allowance
     /// ([`Self::model_order_spent`]).
     /// Read through [`Self::preprocess_clock`] and clamped to the run's
     /// deadline. A learned tree needs a budget, the `portfolio` spec, one
