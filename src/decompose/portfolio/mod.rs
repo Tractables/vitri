@@ -78,7 +78,7 @@ pub struct PortfolioKnobs {
     /// Built-in catalog entries left out of this build, by base name, read
     /// once and parsed from `VITRI_PORTFOLIO_SKIP`. A name the catalog does
     /// not have is refused, and so is a list that leaves nothing to build.
-    /// The default is [`DEFAULT_SKIP`]; empty skips nothing.
+    /// The default is empty, which skips nothing.
     pub skip: Vec<&'static str>,
 
     /// Which whole-tree aggregate ranker selects this build's candidates.
@@ -155,16 +155,9 @@ impl CandidatePreference {
     }
 }
 
-/// The catalog entries a default build leaves out: goatd on the primal graph
-/// and the two recursive bisections. Under the ranker each wins a component
-/// now and then and costs a build on every one, and on the model-counting
-/// competition benchmarks leaving them out cost no solve.
-/// `VITRI_PORTFOLIO_SKIP` replaces the list, an empty value with nothing.
-pub const DEFAULT_SKIP: [&str; 3] = ["goatd-primal", "hypergraph-bisect", "guided-bisect"];
-
 impl Default for PortfolioKnobs {
     /// The production configuration: the fixed seed, no trace, no cap, the
-    /// tuned tie band, [`DEFAULT_SKIP`] and the ranker on.
+    /// tuned tie band, the whole catalog and the ranker on.
     fn default() -> Self {
         PortfolioKnobs {
             build_history: PortfolioBuildHistory::default(),
@@ -173,7 +166,7 @@ impl Default for PortfolioKnobs {
             flowcutter_cap_ms: None,
             peak_tolerance: DEFAULT_PEAK_TOLERANCE,
             prefer: None,
-            skip: DEFAULT_SKIP.to_vec(),
+            skip: Vec::new(),
             ranker: Ranker::default(),
             margin: Some(crate::score::DEFAULT_MARGIN),
             pairwise_weighting: PairwiseWeighting::default(),
@@ -183,10 +176,10 @@ impl Default for PortfolioKnobs {
 
 /// How much of a portfolio build to narrate.
 ///
-/// [`TraceLevel::All`] costs candidates: it BUILDS and scores the
-/// multilevel-hypergraph family at every imbalance point the generation gate
-/// would have skipped, purely so the trace shows them. Those extra candidates
-/// are discarded — selection never sees them.
+/// [`TraceLevel::All`] costs builds: it BUILDS and scores the
+/// multilevel-hypergraph family at five imbalance points, which the catalog
+/// does not build, purely so the trace shows them. Those extra candidates are
+/// discarded — selection never sees them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TraceLevel {
     /// Print nothing.
@@ -194,7 +187,7 @@ pub enum TraceLevel {
     Off,
     /// One line per scored candidate.
     Scored,
-    /// Also the candidates the generation gate skips.
+    /// Also the hypergraph-bisect family, for comparison.
     All,
 }
 
@@ -265,8 +258,8 @@ impl PortfolioKnobs {
             prefer,
             skip: match env_raw(
                 "VITRI_PORTFOLIO_SKIP",
-                "built-in catalog entry names separated by `;`, left out of the portfolio in \
-                 place of the default list; empty leaves none out",
+                "built-in catalog entry names separated by `;`, left out of the portfolio; \
+                 empty leaves none out",
             )? {
                 Some(raw) => parse_skip_names(&raw)?,
                 None => skip,
@@ -284,7 +277,7 @@ fn trace_from_env(default: TraceLevel) -> Result<TraceLevel, crate::error::Vitri
     match crate::env::env_raw(
         "VITRI_PORTFOLIO_TRACE",
         "any value to trace every scored candidate, or `all` to also \
-         build and score the candidates the generation gate skips",
+         build and score the hypergraph-bisect family for comparison",
     )? {
         Some(raw) if crate::env::is_form(&raw, "all") => Ok(TraceLevel::All),
         Some(_) => Ok(TraceLevel::Scored),

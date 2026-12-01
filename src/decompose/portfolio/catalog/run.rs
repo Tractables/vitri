@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use crate::decompose::best::Price;
 use crate::decompose::goatd::candidate_param;
 use crate::decompose::{BagMetadata, FcBudget, TdConversion, WallCapMode};
 use crate::diagnostics::diag;
@@ -13,7 +14,7 @@ use crate::score::VtreeScores;
 use crate::score::agg::{AggScore, agg_score};
 use crate::vtree::Vtree;
 
-use super::entry::{CatalogEntry, HG_BISECT, HG_BISECT_PARAM, TraceRow, candidate_spec};
+use super::entry::{CatalogEntry, TraceRow, candidate_spec};
 use super::inputs::Inputs;
 
 /// One built-and-scored candidate, retained past its scoring, for two
@@ -67,7 +68,7 @@ impl Incumbent {
     }
 
     /// The adopted tree's combined cost, or the maximum before anything is
-    /// adopted, so the first candidate scored beats it.
+    /// adopted.
     pub(crate) fn cost(&self) -> f64 {
         self.candidate.as_ref().map_or(f64::MAX, |c| c.stats.cost)
     }
@@ -165,7 +166,6 @@ pub(crate) struct RunState {
     /// decomposition and conversion together, in ms on the construction clock.
     /// It bounds the goatd budget (see `goatd_budget_ms`).
     pub(crate) flowcutter_ms: i64,
-    pub(crate) flowcutter_incidence_td_cache: Option<crate::decompose::TreeDecomposition>,
     /// The candidate plain-MC greedy selection has adopted so far.
     pub(crate) best: Incumbent,
     /// Machine-parseable per-candidate trace rows. Populated only when
@@ -174,10 +174,6 @@ pub(crate) struct RunState {
     // Projected (peak_mode) collects every generated candidate and picks via
     // blended selection, rather than greedy argmin.
     pub(crate) cands: Vec<ScoredCandidate>,
-    /// Whether the hypergraph-bisect family was scored by the chain itself, so the
-    /// score-everything trace simulation does not re-score the one imbalance
-    /// point production already covered. Only ever set while tracing.
-    pub(crate) hypergraph_bisect_040_built: bool,
     /// The preferred candidate, kept as it is scored so the selection tail can
     /// adopt it whatever the scores said. `None` on every build that asked for
     /// no preference, and on one whose preferred candidate did not build —
@@ -202,11 +198,9 @@ impl RunState {
             behind_schedule: false,
             first_flowcutter_ms: None,
             flowcutter_ms: 0,
-            flowcutter_incidence_td_cache: None,
             best: Incumbent::default(),
             trace_rows: Vec::new(),
             cands: Vec::new(),
-            hypergraph_bisect_040_built: false,
             preferred: None,
         }
     }
@@ -336,13 +330,9 @@ impl RunState {
                     &candidate.stats,
                     true,
                 ));
-                // Matched on the pair, not the name alone, so a bare
-                // family name cannot stand in for this one point.
-                if entry.name == HG_BISECT && entry.param == Some(HG_BISECT_PARAM) {
-                    self.hypergraph_bisect_040_built = true;
-                }
             }
-            if candidate.stats.cost < self.best.cost() {
+            let held = self.best.candidate.as_ref().map(|c| &c.stats.cost);
+            if held.is_none_or(|held| candidate.stats.cost.clears(held)) {
                 self.best.adopt(candidate.clone());
             }
         }

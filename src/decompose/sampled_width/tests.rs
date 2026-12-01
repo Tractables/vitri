@@ -5,7 +5,7 @@ use rand::{RngExt, SeedableRng};
 
 use super::*;
 
-/// The reading straight from its definition: the full k-by-k matrix, each
+/// The width straight from its definition: the full k-by-k matrix, each
 /// entry by evaluating the CNF on the joined assignment.
 fn brute_force(
     n: usize,
@@ -90,7 +90,7 @@ fn random_cnf(rng: &mut StdRng, n: usize, m: usize) -> Vec<Vec<i32>> {
 }
 
 #[test]
-fn readings_match_the_definition() {
+fn widths_match_the_definition() {
     let mut rng = StdRng::seed_from_u64(7);
     let mut checked = 0;
     for case in 0..300 {
@@ -122,20 +122,20 @@ fn readings_match_the_definition() {
             x = d;
         }
         assert_eq!(sample.k, x.len());
-        let mut reader = Reader::new(&list, &sample);
+        let mut gauge = Gauge::new(&list, &sample);
         for _ in 0..6 {
             let inside: Vec<bool> = (0..n).map(|_| rng.random_bool(0.5)).collect();
             let want = brute_force(n, &clauses, &x, exact, &inside);
-            let got = reader.raw(&inside);
+            let got = gauge.raw(&inside);
             assert!(
                 (want - got).abs() < 1e-9,
                 "case {case}: {got} against {want}"
             );
             let outside: Vec<bool> = inside.iter().map(|&x| !x).collect();
             assert_eq!(
-                reader.raw(&outside),
+                gauge.raw(&outside),
                 got,
-                "case {case}: the complement reads the same"
+                "case {case}: the complement has the same width"
             );
             checked += 1;
         }
@@ -157,10 +157,10 @@ fn blocks_follow_the_order_length() {
 /// row of each group.
 type Grouped = (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u64>);
 
-/// The groups and rows of the reader's merged clauses built the plain way:
+/// The groups and rows of the gauge's merged clauses built the plain way:
 /// memberships one model at a time, eight clauses to a byte, and every union
 /// of each byte's clauses.
-fn plain_rows(r: &Reader<'_>) -> Grouped {
+fn plain_rows(r: &Gauge<'_>) -> Grouped {
     let (k, words) = (r.sample.k, r.sample.words);
     let clauses = r.merged_in.len() / words;
     let groups = clauses.div_ceil(8);
@@ -227,24 +227,24 @@ fn groups_and_rows_match_the_plain_build() {
             .map(|_| (0..n).map(|_| rng.random_bool(0.5)).collect())
             .collect();
         let sample = ModelSample::new(n, &ClauseList::new(&[]), draw);
-        let mut reader = Reader::new(&list, &sample);
+        let mut gauge = Gauge::new(&list, &sample);
         for _ in 0..4 {
             let inside: Vec<bool> = (0..n).map(|_| rng.random_bool(0.5)).collect();
-            if !reader.open_sets(&inside) {
+            if !gauge.open_sets(&inside) {
                 continue;
             }
-            reader.merge_by_outside();
-            reader.group_models();
-            reader.form_rows();
-            let (rep_of, rep_model, weight, rows) = plain_rows(&reader);
-            assert_eq!(reader.rep_of, rep_of);
-            assert_eq!(reader.rep_model, rep_model);
-            assert_eq!(reader.weight, weight);
-            assert_eq!(reader.rows, rows);
+            gauge.merge_by_outside();
+            gauge.group_models();
+            gauge.form_rows();
+            let (rep_of, rep_model, weight, rows) = plain_rows(&gauge);
+            assert_eq!(gauge.rep_of, rep_of);
+            assert_eq!(gauge.rep_model, rep_model);
+            assert_eq!(gauge.weight, weight);
+            assert_eq!(gauge.rows, rows);
             // The column classes from the groups' columns against the models'.
-            reader.transpose_rows();
+            gauge.transpose_rows();
             let gw = rep_model.len().div_ceil(64);
-            let got = classes(&reader.cols, gw, None, &mut reader.order);
+            let got = classes(&gauge.cols, gw, None, &mut gauge.order);
             let (k, words) = (sample.k, sample.words);
             let mut seen: HashMap<Vec<bool>, usize> = HashMap::new();
             for j in 0..k {
@@ -259,7 +259,7 @@ fn groups_and_rows_match_the_plain_build() {
                 (seen.len(), count(1), count(2))
             );
             cuts += 1;
-            wide += usize::from(reader.merged_in.len() / sample.words > 64);
+            wide += usize::from(gauge.merged_in.len() / sample.words > 64);
         }
     }
     assert!(

@@ -5,8 +5,8 @@ use rand::{RngExt, SeedableRng};
 
 use crate::cnf::{Clause, CnfFormula, Literal};
 use crate::config::PreprocessClock;
-use crate::preprocess::implicates::Allowance;
-use crate::preprocess::models::{ModelMatrix, Repair, RepairSession, Repairs, draw, wall_stop};
+use crate::preprocess::allowance::Allowance;
+use crate::preprocess::models::{ModelMatrix, Repair, RepairSession, Repairs, draw};
 use crate::tests::pmc_oracle::satisfies;
 
 /// The repairs of `pairs` in one session over `formula` and its `models`.
@@ -159,14 +159,14 @@ fn the_wall_stop_is_the_allowance_or_a_runaway_wall_under_charged_work() {
     let t = Instant::now();
     let nominal = Duration::from_secs(1);
     let wall = Allowance::of_run(PreprocessClock::WallClock, nominal, nominal, None);
-    assert_eq!(wall_stop(&wall, t), Some(t + nominal));
-    let runaway = wall_stop(&charged(1000), t).expect("a wall stop");
+    assert_eq!(wall.wall_stop(t), Some(t + nominal));
+    let runaway = charged(1000).wall_stop(t).expect("a wall stop");
     assert!(runaway > t + nominal);
     let sooner = Allowance {
         deadline: Some(t + nominal / 2),
         ..charged(1000)
     };
-    assert_eq!(wall_stop(&sooner, t), Some(t + nominal / 2));
+    assert_eq!(sooner.wall_stop(t), Some(t + nominal / 2));
 }
 
 /// Whether some model differs from `m` in `u` and otherwise only inside `within`.

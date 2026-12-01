@@ -18,7 +18,7 @@ use crate::cnf::{Clause, CnfFormula, Literal};
 use crate::score::{BUILT_FROM_THIS_FORMULA, vtree_cost};
 use crate::vtree::{VarId, Vtree, VtreeArena, VtreeIdx, VtreeNode};
 
-use super::best::select_first_min;
+use super::best::{Rule, choose};
 use super::multilevel_bisect::bisect_induced;
 use super::td_to_vtree::{ConversionRequest, convert_td};
 use super::{
@@ -157,11 +157,8 @@ impl BisectionSolver for GuidedSolver<'_> {
 
         // The projection is offered first, so a tie keeps it: the
         // decomposition is the reason to run a guided level at all.
-        let keep_projection = select_first_min(
-            [(true, td_score), (false, bisected_score)],
-            |&(_, score)| score,
-        )
-        .is_some_and(|(is_projection, _)| is_projection);
+        let keep_projection = choose([(true, td_score), (false, bisected_score)], Rule::Lowest)
+            .is_some_and(|(is_projection, _)| is_projection);
 
         keep_projection.then(|| {
             nodes.truncate(checkpoint);
@@ -205,15 +202,8 @@ fn extract_local_bisected_vtree(
 // Public entry points
 // ---------------------------------------------------------------------------
 
-/// The partition imbalance the `guided-bisect` construction runs at. ONE value,
-/// read by the portfolio candidate of that name and by the standalone spec of
-/// that name — they are the same construction and must not be able to drift
-/// into two.
-///
-/// It is the graph partitioner's imbalance. That it currently equals
-/// [`IMBALANCE_PORTFOLIO_RELAXED`](crate::decompose::multilevel_hg_bisect::IMBALANCE_PORTFOLIO_RELAXED),
-/// which is the hypergraph partitioner's, is two separate tunings landing on
-/// the same number, not one knob.
+/// The partition imbalance the `guided-bisect` construction runs at: the graph
+/// partitioner's imbalance.
 pub(super) const GUIDED_IMBALANCE: f64 = 0.40;
 
 /// Entry point: guided bisection, given a pre-computed tree decomposition.
@@ -239,11 +229,8 @@ pub(super) fn vtree_from_guided_bisect(
 // ---------------------------------------------------------------------------
 // The construction over a FlowCutter incidence decomposition
 //
-// Written ONCE here. `guided-bisect` is reached from two places — the portfolio
-// candidate of that name, which hands in the incidence decomposition candidate
-// 1 already built, and the `--vtree` spec of that name, which builds its own
-// first. That reuse is the only difference between the two routes, so the
-// standalone spec and the candidate cannot drift apart.
+// The `--vtree` spec of that name builds the incidence decomposition first and
+// hands it in here.
 // ---------------------------------------------------------------------------
 
 /// THE `guided-bisect` construction: guided bisection over an already-built

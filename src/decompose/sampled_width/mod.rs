@@ -1,9 +1,9 @@
-//! Readings of a cut from a sample of models.
+//! The width of a cut, measured on a sample of models.
 //!
 //! Split the variables into an inside set X and the rest Y. Models i and j of
 //! the sample are compatible at that cut when the X half of i joined with the
 //! Y half of j is again a model; only the clauses with literals on both sides
-//! can fail. The reading of the cut is
+//! can fail. The sampled width of the cut is
 //!
 //! ```text
 //! max(log2 max(min(R, N), 1), x)
@@ -12,7 +12,7 @@
 //! with R and N the number of distinct rows and columns of the k-by-k
 //! compatibility matrix (Chao1-extrapolated from the classes holding one and
 //! two models, unless the sample is exhaustive) and x the surprisal of its
-//! off-diagonal density. The interval matrix of a leaf order holds the reading,
+//! off-diagonal density. The interval matrix of a leaf order holds the width,
 //! clipped at `2 log2 k - 3`, of every run of consecutive blocks of the order;
 //! the interval dynamic programs build trees from it.
 //!
@@ -134,7 +134,7 @@ impl ModelSample {
         self.words
     }
 
-    /// The clip on a reading: `2 log2 k - 3`.
+    /// The clip on a width: `2 log2 k - 3`.
     pub(crate) fn cap(&self) -> f64 {
         2.0 * (self.k.max(2) as f64).log2() - 3.0
     }
@@ -167,8 +167,8 @@ struct Classes {
     doubletons: usize,
 }
 
-/// Reads cuts of one CNF against one sample, reusing its buffers.
-pub(crate) struct Reader<'a> {
+/// Measures cuts of one CNF against one sample, reusing its buffers.
+pub(crate) struct Gauge<'a> {
     clauses: &'a ClauseList,
     sample: &'a ModelSample,
     /// Per crossing clause that some model leaves open on each side, the
@@ -197,10 +197,10 @@ pub(crate) struct Reader<'a> {
     order: Vec<(u64, u32)>,
     /// The models' bit sets with every model set.
     mask: Vec<u64>,
-    pub(crate) reads: u64,
+    pub(crate) measured: u64,
 }
 
-impl<'a> Reader<'a> {
+impl<'a> Gauge<'a> {
     pub(crate) fn new(clauses: &'a ClauseList, sample: &'a ModelSample) -> Self {
         Self {
             clauses,
@@ -219,13 +219,13 @@ impl<'a> Reader<'a> {
             table: vec![0; 256 * sample.words],
             order: Vec::new(),
             mask: sample.full_mask().collect(),
-            reads: 0,
+            measured: 0,
         }
     }
 
-    /// The unclipped reading of the cut with `inside` the inside variables.
+    /// The unclipped width of the cut with `inside` the inside variables.
     pub(crate) fn raw(&mut self, inside: &[bool]) -> f64 {
-        self.reads += 1;
+        self.measured += 1;
         let (k, words) = (self.sample.k, self.sample.words);
         if k == 0 || self.clauses.is_empty() || !self.open_sets(inside) {
             return 0.0;
@@ -537,38 +537,38 @@ fn transpose64(a: &mut [u64; 64]) {
     }
 }
 
-/// The readings of one sample by variable set. A set and its complement have
-/// the same reading (the compatibility matrix is transposed), so the pair is
-/// read once.
-pub(crate) struct Readings<'a> {
-    reader: Reader<'a>,
-    /// Readings by the bits of the set or its complement, whichever leaves out
+/// The widths of one sample by variable set. A set and its complement have
+/// the same width (the compatibility matrix is transposed), so the pair is
+/// measured once.
+pub(crate) struct Widths<'a> {
+    gauge: Gauge<'a>,
+    /// Widths by the bits of the set or its complement, whichever leaves out
     /// variable 0.
     known: FxHashMap<Box<[u64]>, f64>,
     key: Vec<u64>,
 }
 
-impl<'a> Readings<'a> {
+impl<'a> Widths<'a> {
     pub(crate) fn new(clauses: &'a ClauseList, sample: &'a ModelSample) -> Self {
         Self {
-            reader: Reader::new(clauses, sample),
+            gauge: Gauge::new(clauses, sample),
             known: FxHashMap::default(),
             key: Vec::new(),
         }
     }
 
     pub(crate) fn sample(&self) -> &'a ModelSample {
-        self.reader.sample
+        self.gauge.sample
     }
 
-    /// The sets read so far, each counted once with its complement.
-    pub(crate) fn reads(&self) -> u64 {
-        self.reader.reads
+    /// The sets measured so far, each counted once with its complement.
+    pub(crate) fn measured(&self) -> u64 {
+        self.gauge.measured
     }
 
-    /// The unclipped reading of the cut with `inside` the inside variables,
-    /// read unless it is known; none when it is not known and `go_on`, asked
-    /// before reading, says to stop.
+    /// The unclipped width of the cut with `inside` the inside variables,
+    /// measured unless it is known; none when it is not known and `go_on`, asked
+    /// before measuring, says to stop.
     pub(crate) fn get(&mut self, inside: &[bool], go_on: impl FnOnce() -> bool) -> Option<f64> {
         let flip = inside.first().copied().unwrap_or(false);
         self.key.clear();
@@ -584,33 +584,33 @@ impl<'a> Readings<'a> {
         if !go_on() {
             return None;
         }
-        let r = self.reader.raw(inside);
+        let r = self.gauge.raw(inside);
         self.known.insert(self.key.as_slice().into(), r);
         Some(r)
     }
 
-    /// [`Readings::get`], reading whatever is not known.
-    pub(crate) fn read(&mut self, inside: &[bool]) -> f64 {
+    /// [`Widths::get`], measuring whatever is not known.
+    pub(crate) fn width(&mut self, inside: &[bool]) -> f64 {
         self.get(inside, || true).unwrap_or_default()
     }
 }
 
 /// The interval matrix of a leaf order over `n` variables: blocks of
 /// `max(4, n / 64)` consecutive variables (a last block of one variable joins
-/// the one before), and entry `(s, t)`, `s <= t`, the clipped reading of blocks
+/// the one before), and entry `(s, t)`, `s <= t`, the clipped width of blocks
 /// `s..=t` against the rest. The whole order's entry is left at 0, as are the
 /// entries below the diagonal. Returns the block bounds and the matrix by rows,
-/// or none when `go_on`, asked before each reading not yet in `readings`, says
+/// or none when `go_on`, asked before each width not yet in `widths`, says
 /// to stop.
 pub(crate) fn interval_matrix(
-    readings: &mut Readings<'_>,
+    widths: &mut Widths<'_>,
     order: &[usize],
     mut go_on: impl FnMut() -> bool,
 ) -> Option<(Vec<usize>, Vec<f64>)> {
     let n = order.len();
     let bounds = block_bounds(n);
     let g = bounds.len() - 1;
-    let cap = readings.sample().cap();
+    let cap = widths.sample().cap();
     let mut matrix = vec![0.0; g * g];
     let mut inside = vec![false; n];
     for s in 0..g {
@@ -620,7 +620,7 @@ pub(crate) fn interval_matrix(
                 inside[v] = true;
             }
             if !(s == 0 && t == g - 1) {
-                matrix[s * g + t] = readings.get(&inside, &mut go_on)?.min(cap);
+                matrix[s * g + t] = widths.get(&inside, &mut go_on)?.min(cap);
             }
         }
     }

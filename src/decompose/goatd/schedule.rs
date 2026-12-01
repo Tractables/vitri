@@ -11,7 +11,7 @@ use crate::cnf::CnfFormula;
 use crate::diagnostics::diag;
 use crate::score::{BUILT_FROM_THIS_FORMULA, vtree_cost};
 
-use super::super::best::select_first_min;
+use super::super::best::{Rule, choose};
 use super::super::td_to_vtree::{ConversionRequest, convert_td};
 use super::super::{GraphKind, TdConversion};
 use super::polishing::{GoatdLift, GoatdPolishing};
@@ -161,7 +161,7 @@ pub(crate) fn vtree_from_goatd(
     drop(weights);
     drop(pace);
 
-    let best = select_first_min(
+    let best = choose(
         candidates.into_iter().map(|td| {
             let width = td.treewidth();
             let total_bag_size = td.total_bag_size();
@@ -169,7 +169,7 @@ pub(crate) fn vtree_from_goatd(
             let cost = vtree_cost(&built.vtree, formula).expect(BUILT_FROM_THIS_FORMULA);
             (built, (u64::from(width), cost, total_bag_size as u64))
         }),
-        |(_, key)| *key,
+        Rule::Lowest,
     )
     .map(|(built, _)| built);
     Ok(best.expect("goatd's first portfolio candidate always produces a decomposition"))

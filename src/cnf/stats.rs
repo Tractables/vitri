@@ -2,12 +2,10 @@
 //! them.
 //!
 //! A formula whose variable occurrences and clause widths are both
-//! near-uniform is shaped like a graph-colouring encoding, which two
-//! independent decisions read: Arjun's bounded-variable-addition policy under
-//! `auto`, and the vtree portfolio's candidate gates. Both must agree on what
-//! "coloring-like" means, so the two statistics and the thresholds over them
-//! live here — a function of the clause set alone, beside the per-variable
-//! views in [`occ`](super::occ).
+//! near-uniform is shaped like a graph-colouring encoding, which Arjun's
+//! bounded-variable-addition policy reads under `auto`. The two statistics and
+//! the thresholds over them live here — a function of the clause set alone,
+//! beside the per-variable views in [`occ`](super::occ).
 
 use super::CnfFormula;
 
@@ -58,15 +56,13 @@ pub(crate) fn coloring_like_predicate(occ_cv: f64, width_cv: f64) -> bool {
 }
 
 /// How evenly a formula's clause widths and variable occurrences are spread,
-/// and the near-uniform verdict two of this crate's decisions read off them.
+/// and the near-uniform verdict read off them.
 ///
 /// A formula whose clause widths and variable occurrences are both near-uniform
-/// is shaped like a graph-colouring encoding. Two independent decisions here
-/// consult that: Arjun's bounded-variable-addition policy under
-/// [`ArjunSbva::Auto`](crate::preprocess::ArjunSbva::Auto), which skips the pass
-/// on such an input, and the vtree portfolio's candidate gate. Both call this,
-/// so a caller reporting these numbers is reporting what those decisions saw —
-/// not a second measurement that agrees with them today.
+/// is shaped like a graph-colouring encoding. Arjun's bounded-variable-addition
+/// policy under [`ArjunSbva::Auto`](crate::preprocess::ArjunSbva::Auto) skips
+/// the pass on such an input, and calls this, so a caller reporting these
+/// numbers is reporting what that decision saw.
 ///
 /// Both coefficients are dispersion relative to the mean, so `0.0` is perfectly
 /// uniform and there is no upper bound. A formula too small to have a spread —

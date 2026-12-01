@@ -15,17 +15,14 @@ consumer that needs an ordered vtree chooses that order itself.
 
 The default `--vtree` spec is a **portfolio**. It walks a catalog of
 constructions in order — `flowcutter-incidence`, `flowcutter-primal`,
-`goatd-incidence`, `goatd-primal`, `force`, `hypergraph-bisect`,
-`guided-bisect` — builds a vtree with each one that passes its gate, scores
-every result against the CNF and keeps the one the ranker shipped in the crate
-prefers. A formula with a show set, as under `pmc` and `pwmc`, is ranked on
-peak context width over the show variables instead
+`goatd-incidence`, `force` — builds a vtree with each one that passes its
+gate, scores every result against the CNF and keeps the one the ranker shipped
+in the crate prefers. A formula with a show set, as under `pmc` and `pwmc`, is
+ranked on peak context width over the show variables instead
 (`decompose::SelectionObjective`), and `VITRI_SCORE_AGG` ([`env.md`](env.md))
-names another ranker. A default build leaves out `goatd-primal`,
-`hypergraph-bisect` and `guided-bisect` (`decompose::DEFAULT_SKIP`);
-`VITRI_PORTFOLIO_SKIP` replaces that list. The base table below says what each
-construction builds, and a bundle names the winner as a spec that rebuilds it
-(`SelectionRecord::winning_spec`).
+names another ranker. `VITRI_PORTFOLIO_SKIP` leaves entries out. The base
+table below says what each construction builds, and a bundle names the winner
+as a spec that rebuilds it (`SelectionRecord::winning_spec`).
 
 Under a budget the portfolio stops starting candidates once its share is spent,
 though it always attempts one. `VtreeBuild::limits` names the candidates it
@@ -201,9 +198,7 @@ heat and label in place of these.
 `decompose::conditioned_primal_width_ub` bounds the width left in the primal
 graph once a set of variables is conditioned away, and
 `score::StructureProfile::measure` reports clause-width and occurrence
-dispersion. An embedding building a vtree for a transformed formula can hand the
-source formula's profile to selection through `SelectionCtx::source_profile`;
-the full pipeline measures the input itself and returns it as
+dispersion; the full pipeline measures its input and returns it as
 `VitriRun::source_profile`.
 
 ## Your own decomposition

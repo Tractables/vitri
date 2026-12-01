@@ -342,10 +342,6 @@ fn finish_bundle(
 pub struct VitriRun {
     /// Structural profile of the raw input formula, measured before any
     /// preprocessing changed it.
-    ///
-    /// The full [`run`] entry point owns this measurement and supplies the same
-    /// value to vtree selection. A profile present on the caller's selection
-    /// context is deliberately ignored: it cannot override what this run saw.
     pub source_profile: crate::score::StructureProfile,
     /// The reduced formula and its count-lift record.
     pub preprocessed: PreprocessBundle,

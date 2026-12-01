@@ -21,6 +21,8 @@
 //! which is what [`RunConfig`](crate::config::RunConfig) carries for the Arjun
 //! stage.
 
+/// What a pass on the preprocessing clock may spend, and what it has spent.
+pub(crate) mod allowance;
 pub(crate) mod arjun;
 mod arjun_lib;
 mod backbone;

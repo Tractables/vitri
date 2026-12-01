@@ -5,17 +5,17 @@
 //! information on the building draw and clause co-occurrence, which needs no
 //! solver call, and minimal repairs of some of the building draw's models.
 //! Each source gives four candidate leaf orders ([`orders`]). Each order is cut
-//! into blocks, every run of consecutive blocks is read on the building draw,
-//! and the join DP brackets the blocks from those readings ([`bracket`]). The
+//! into blocks, every run of consecutive blocks is measured on the building draw,
+//! and the join DP brackets the blocks from those widths ([`bracket`]). The
 //! blend's candidates are built first. Where the build's share is at least
 //! [`REPAIR_SHARE`], repairs then run while the allowance leaves room for
 //! their candidates, and theirs are built from the repairs found. The
 //! held-out join score picks among all the trees: the blend's all-sets
 //! Fiedler tree stays unless another is lower by more than
 //! [`MARGIN`] bits. The building draw is doubled and the trees built again
-//! while a node of the picked tree reads at the draw's cap. Each draw's
-//! readings are kept by variable set ([`Readings`]), so a set read for one
-//! order, score or figure is not read again for another.
+//! while a node of the picked tree has its width at the draw's cap. Each draw's
+//! widths are kept by variable set ([`Widths`]), so a set measured for one
+//! order, score or figure is not measured again for another.
 //!
 //! [`pick`] then sets the learned tree against the portfolio's on two figures
 //! ([`figures`]): it takes the learned tree when its `s` is lower by at least
@@ -23,8 +23,8 @@
 //! portfolio tree's.
 //!
 //! The build and the figures are bounded by an allowance on the preprocessing
-//! clock, solver work and readings alike, and under charged work also stop at
-//! a wall time ([`models::wall_stop`]). When it runs out before a tree is
+//! clock, solver work and width measurement alike, and under charged work also stop at
+//! a wall time ([`Allowance::wall_stop`]). When it runs out before a tree is
 //! built and scored there is no learned tree, and the building draw ends as
 //! soon as its calls so far project the two draws past the allowance
 //! ([`models::draw`]). The draws are smaller where the portfolio tree leaves
@@ -42,17 +42,20 @@ use std::time::{Duration, Instant};
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 
-use super::reading::{ClauseList, ModelSample, Readings, interval_matrix};
+use super::best::{self, Price, Rule};
+use super::sampled_width::{ClauseList, ModelSample, Widths, interval_matrix};
 use crate::cnf::CnfFormula;
 use crate::config::PreprocessClock;
-use crate::preprocess::implicates::Allowance;
+use crate::preprocess::allowance::Allowance;
 use crate::preprocess::models::{self, ModelMatrix, Repair};
 use crate::vtree::Vtree;
 use bracket::{Tree, join_split};
+pub(crate) use challenge::challenge;
 use orders::{CANDIDATES, Candidate};
 use weights::Sets;
 
 mod bracket;
+mod challenge;
 mod figures;
 mod orders;
 mod spectral;
@@ -87,10 +90,10 @@ const REPAIR_RESERVE: f64 = 2.0;
 /// Another order replaces the base order only when its held-out join score
 /// is lower by more than this many bits.
 const MARGIN: f64 = 0.1;
-/// Charged work units per millisecond of reading, under a deterministic
-/// clock: the median rate measured on the build's readings. A reading is
+/// Charged work units per millisecond of width measurement, under a deterministic
+/// clock: the median rate measured on the build's cuts. A cut is
 /// charged its clause occurrences plus one unit per clause and word of models.
-const READ_UNITS_PER_MS: u64 = 61_000;
+const CUT_UNITS_PER_MS: u64 = 61_000;
 /// What the portfolio tree leaves to gain, in ms, is `PAYOFF_MS *
 /// 2^(PAYOFF_PER_BIT * s_bound)` ([`allowance`]). Fitted, with the build's
 /// figures below, on the model counts of half of a benchmark tier at a
@@ -124,7 +127,7 @@ const S_MARGIN: f64 = 0.5;
 const GAP_STOP: f64 = 0.5;
 /// Before the held-out draw, the build stops when the blend's first tree has
 /// an `s` on the building draw more than this many bits above the portfolio
-/// tree's on the same draw. Read on the models it was built from, the learned
+/// tree's on the same draw. Measured on the models it was built from, the learned
 /// tree's `s` is low, so a tree this far behind there stays behind.
 const EARLY_STOP: f64 = 1.5;
 /// The repairs run only where the build's share of the run's budget is at
@@ -133,12 +136,15 @@ const EARLY_STOP: f64 = 1.5;
 /// tree's `s` is at least [`S_MARGIN`] below.
 const REPAIR_SHARE: Duration = Duration::from_secs(60);
 
-/// What the build may spend, and has spent.
+/// What the build may spend, and has spent. Under charged work the spend is
+/// the solver phases' own charges plus the cuts measured
+/// ([`CUT_UNITS_PER_MS`]) rather than one meter's, so it does not use
+/// `preprocess::allowance::Spend`.
 struct Spend {
     allowance: Allowance,
     started: Instant,
     limit: Duration,
-    /// Where the build stops in wall time ([`models::wall_stop`]).
+    /// Where the build stops in wall time ([`Allowance::wall_stop`]).
     wall: Option<Instant>,
     /// Solver work charged by the draws and repairs.
     solver: Duration,
@@ -154,8 +160,8 @@ pub(crate) struct Stages {
     pub repairs: Duration,
     /// The candidate orders from the repair sets.
     pub orders: Duration,
-    /// Every candidate's block runs read on the building draw.
-    pub readings: Duration,
+    /// Every candidate's block runs measured on the building draw.
+    pub widths: Duration,
     /// The join DPs.
     pub brackets: Duration,
     /// The candidates' held-out join scores.
@@ -164,8 +170,8 @@ pub(crate) struct Stages {
     pub figures: [Duration; 2],
     /// Solver work of the two draws and the repairs, in the clock's currency.
     pub solver: [Duration; 3],
-    /// Reads of the readings, the held-out scores and the figures.
-    pub reads: [u64; 3],
+    /// Cuts measured for the widths, the held-out scores and the figures.
+    pub cuts: [u64; 3],
     /// Repair pairs handled, and the minimal repairs among them.
     pub pairs: usize,
     pub minimal: usize,
@@ -198,8 +204,8 @@ pub(crate) struct Stages {
 
 impl fmt::Display for Stages {
     /// `ms` then nine wall times in milliseconds (the two draws, repairs,
-    /// orders, readings, DPs, held-out scores, the two figures), `solver`
-    /// then three solver charges in milliseconds, `reads` then three read
+    /// orders, widths, DPs, held-out scores, the two figures), `solver`
+    /// then three solver charges in milliseconds, `cuts` then three cut
     /// counts, `repairs` then minimal repairs over pairs, `draw` then the
     /// models asked of the last building draw, `gap` then the gap when there
     /// is a portfolio tree, `omega` then the two Omegas at the gap, `early`
@@ -213,7 +219,7 @@ impl fmt::Display for Stages {
             self.draws[1],
             self.repairs,
             self.orders,
-            self.readings,
+            self.widths,
             self.brackets,
             self.held,
             self.figures[0],
@@ -229,8 +235,8 @@ impl fmt::Display for Stages {
         }
         write!(
             f,
-            " reads {} {} {}",
-            self.reads[0], self.reads[1], self.reads[2]
+            " cuts {} {} {}",
+            self.cuts[0], self.cuts[1], self.cuts[2]
         )?;
         write!(f, " repairs {}/{}", self.minimal, self.pairs)?;
         write!(f, " draw {}", self.models)?;
@@ -266,8 +272,8 @@ impl Spend {
         Spend {
             allowance: *allowance,
             started,
-            limit: models::limit(allowance),
-            wall: models::wall_stop(allowance, started),
+            limit: allowance.limit(),
+            wall: allowance.wall_stop(started),
             solver: Duration::ZERO,
             units: 0,
             stages: Stages::default(),
@@ -278,7 +284,7 @@ impl Spend {
         match self.allowance.clock {
             PreprocessClock::WallClock => self.started.elapsed(),
             PreprocessClock::Deterministic { .. } => {
-                self.solver + Duration::from_millis(self.units / READ_UNITS_PER_MS)
+                self.solver + Duration::from_millis(self.units / CUT_UNITS_PER_MS)
             }
         }
     }
@@ -304,9 +310,9 @@ impl Spend {
         }
     }
 
-    fn charge_reads(&mut self, reads: u64, clauses: &ClauseList, sample: &ModelSample) {
+    fn charge_cuts(&mut self, cuts: u64, clauses: &ClauseList, sample: &ModelSample) {
         let per = (clauses.occurrences() + clauses.len() * sample.words()) as u64;
-        self.units = self.units.saturating_add(reads * per);
+        self.units = self.units.saturating_add(cuts * per);
     }
 }
 
@@ -366,7 +372,7 @@ fn repair_sets(pairs: &[(usize, u32)], found: &[Repair]) -> Sets {
 
 /// The blend's weighted sets ([`weights::blend`]); none when the allowance
 /// runs out. Mutual information reads every pair of variables over the draw,
-/// so it is charged one read unit per pair and word of models before it runs.
+/// so it is charged one cut unit per pair and word of models before it runs.
 fn blend_sets(formula: &CnfFormula, train: &ModelMatrix, spend: &mut Spend) -> Option<Sets> {
     let n = formula.num_vars() as usize;
     let pairs = (n * n.saturating_sub(1) / 2) as u64;
@@ -434,7 +440,7 @@ struct Built {
     pub source: Source,
     pub tree: Tree,
     pub score: f64,
-    /// A node of the tree other than the root reads at the building draw's
+    /// A node of the tree other than the root has its width at the building draw's
     /// cap.
     pub at_cap: bool,
 }
@@ -445,14 +451,14 @@ struct Choice {
     pub picked: usize,
 }
 
-/// The trees of `orders` from the building draw's readings `train`, scored on
+/// The trees of `orders` from the building draw's widths `train`, scored on
 /// the held-out `held`, and the pick among them; none when the allowance runs
 /// out. The first order is the base: another replaces it only when its score
 /// is lower by more than [`MARGIN`].
 fn choose(
     clauses: &ClauseList,
-    train: &mut Readings<'_>,
-    held: &mut Readings<'_>,
+    train: &mut Widths<'_>,
+    held: &mut Widths<'_>,
     orders: &[Order],
     spend: &mut Spend,
 ) -> Option<Choice> {
@@ -460,11 +466,11 @@ fn choose(
     for o in orders {
         let (tree, at_cap) = tree_of(clauses, train, &o.order, spend)?;
         let t = Instant::now();
-        let before = held.reads();
+        let before = held.measured();
         let score = tree.score(held);
-        let new = held.reads() - before;
-        spend.charge_reads(new, clauses, held.sample());
-        spend.stages.reads[1] += new;
+        let new = held.measured() - before;
+        spend.charge_cuts(new, clauses, held.sample());
+        spend.stages.cuts[1] += new;
         spend.stages.held += t.elapsed();
         if spend.out() {
             return None;
@@ -476,47 +482,54 @@ fn choose(
             at_cap,
         });
     }
-    let mut best: Option<usize> = None;
-    for (i, b) in built.iter().enumerate().skip(1) {
-        if best.is_none_or(|j| b.score < built[j].score) {
-            best = Some(i);
-        }
-    }
-    let base = built.first()?.score;
-    let picked = best
-        .filter(|&j| built[j].score < base - MARGIN)
-        .unwrap_or(0);
+    let base = Held(built.first()?.score);
+    let lowest = best::choose(
+        built.iter().map(|b| b.score).enumerate().skip(1),
+        Rule::Lowest,
+    );
+    let picked = best::choose(lowest.map(|(i, s)| (i, Held(s))), Rule::FirstToClear(&base))
+        .map_or(0, |(i, _)| i);
     Some(Choice { built, picked })
 }
 
-/// The tree of `order` from the building draw's readings `train`, and whether
-/// a node of it reads at the draw's cap; none when the allowance runs out.
+/// A held-out score, which clears another only when it is lower by more than
+/// [`MARGIN`].
+struct Held(f64);
+
+impl Price for Held {
+    fn clears(&self, held: &Self) -> bool {
+        self.0 < held.0 - MARGIN
+    }
+}
+
+/// The tree of `order` from the building draw's widths `train`, and whether
+/// a node of it has its width at the draw's cap; none when the allowance runs out.
 fn tree_of(
     clauses: &ClauseList,
-    train: &mut Readings<'_>,
+    train: &mut Widths<'_>,
     order: &[usize],
     spend: &mut Spend,
 ) -> Option<(Tree, bool)> {
     let sample = train.sample();
     let t = Instant::now();
     let found = interval_matrix(train, order, || {
-        spend.charge_reads(1, clauses, sample);
-        spend.stages.reads[0] += 1;
+        spend.charge_cuts(1, clauses, sample);
+        spend.stages.cuts[0] += 1;
         !spend.out()
     });
-    spend.stages.readings += t.elapsed();
+    spend.stages.widths += t.elapsed();
     let (bounds, r) = found?;
     let t = Instant::now();
     let g = bounds.len() - 1;
     let tree = Tree::new(order.to_vec(), &bounds, &join_split(&r, g, &bounds));
-    let at_cap = reads_at_cap(&tree, &bounds, &r, sample.cap());
+    let at_cap = width_at_cap(&tree, &bounds, &r, sample.cap());
     spend.stages.brackets += t.elapsed();
     Some((tree, at_cap))
 }
 
 /// Whether a node of `tree` other than the root, a run of whole blocks of
-/// `bounds`, reads at `cap` in the interval matrix `r`.
-fn reads_at_cap(tree: &Tree, bounds: &[usize], r: &[f64], cap: f64) -> bool {
+/// `bounds`, is at `cap` in the interval matrix `r`.
+fn width_at_cap(tree: &Tree, bounds: &[usize], r: &[f64], cap: f64) -> bool {
     let g = bounds.len() - 1;
     let block = |p: u32| bounds.binary_search(&(p as usize)).ok();
     tree.run[..tree.run.len() - 1]
@@ -617,16 +630,16 @@ fn learn(
     let train_draw = draw(formula, BUILD_SEED, count, held_count, spend, 0)?;
     let clauses = ClauseList::new(&dimacs(formula));
     let train = ModelSample::new(n, &clauses, train_draw.to_rows());
-    let mut train_readings = Readings::new(&clauses, &train);
+    let mut train_widths = Widths::new(&clauses, &train);
     let before_blend = spend.used();
     let blend = blend_sets(formula, &train_draw, spend)?;
     // The other candidates' orders wait for the early stop, which reads only
     // the first's.
     let mut orders = candidate_orders(n, Source::Blend, &blend, &CANDIDATES[..1], spend)?;
     if let Some(portfolio) = portfolio {
-        let (tree, _) = tree_of(&clauses, &mut train_readings, &orders[0].order, spend)?;
-        let s = figures::static_score(&tree, &clauses, &mut train_readings, spend)?;
-        let theirs = figures::static_score(portfolio, &clauses, &mut train_readings, spend)?;
+        let (tree, _) = tree_of(&clauses, &mut train_widths, &orders[0].order, spend)?;
+        let s = figures::static_score(&tree, &clauses, &mut train_widths, spend)?;
+        let theirs = figures::static_score(portfolio, &clauses, &mut train_widths, spend)?;
         spend.stages.early = Some((s - theirs, spend.used()));
         if s - theirs > EARLY_STOP {
             spend.stages.stopped = true;
@@ -644,11 +657,11 @@ fn learn(
     let held_draw = draw(formula, HELD_SEED, held_count, 0, spend, 1)?;
     let held_cost = spend.used().saturating_sub(before_held);
     let held = ModelSample::new(n, &clauses, held_draw.to_rows());
-    let mut held_readings = Readings::new(&clauses, &held);
+    let mut held_widths = Widths::new(&clauses, &held);
     let mut choice = choose(
         &clauses,
-        &mut train_readings,
-        &mut held_readings,
+        &mut train_widths,
+        &mut held_widths,
         &orders,
         spend,
     )?;
@@ -661,8 +674,8 @@ fn learn(
     let mut at_gap = None;
     if let Some(portfolio) = portfolio {
         let tree = &choice.built[choice.picked].tree;
-        let s = figures::static_score(tree, &clauses, &mut held_readings, spend)?;
-        let theirs = figures::static_score(portfolio, &clauses, &mut held_readings, spend)?;
+        let s = figures::static_score(tree, &clauses, &mut held_widths, spend)?;
+        let theirs = figures::static_score(portfolio, &clauses, &mut held_widths, spend)?;
         spend.stages.gap = Some(s - theirs);
         let omega = (
             figures::omega(tree, &clauses),
@@ -688,13 +701,7 @@ fn learn(
     {
         let mut all = orders.clone();
         all.extend(more);
-        if let Some(both) = choose(
-            &clauses,
-            &mut train_readings,
-            &mut held_readings,
-            &all,
-            spend,
-        ) {
+        if let Some(both) = choose(&clauses, &mut train_widths, &mut held_widths, &all, spend) {
             (orders, choice) = (all, both);
         }
     }
@@ -703,8 +710,8 @@ fn learn(
             break;
         };
         let train = ModelSample::new(n, &clauses, rows.to_rows());
-        let mut readings = Readings::new(&clauses, &train);
-        let Some(more) = choose(&clauses, &mut readings, &mut held_readings, &orders, spend) else {
+        let mut widths = Widths::new(&clauses, &train);
+        let Some(more) = choose(&clauses, &mut widths, &mut held_widths, &orders, spend) else {
             break;
         };
         count *= 2;
@@ -719,7 +726,7 @@ fn learn(
         Some(portfolio) => {
             let mut figures_of = |tree: &Tree, which: usize| {
                 let t = Instant::now();
-                let s = figures::static_score(tree, &clauses, &mut held_readings, spend);
+                let s = figures::static_score(tree, &clauses, &mut held_widths, spend);
                 let found = s.map(|s| Figures {
                     s,
                     omega: figures::omega(tree, &clauses),
@@ -760,15 +767,15 @@ pub(crate) struct Figures {
 
 /// The portfolio tree's figures that need no models.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Prior {
-    /// `s` with every reading at its cap and no draw (`figures::static_bound`).
+struct Prior {
+    /// `s` with every width at its cap and no draw (`figures::static_bound`).
     pub s_bound: f64,
     /// The largest static width of a node, `W`.
     pub width: usize,
 }
 
 /// [`Prior`] of `portfolio`, a tree of `formula`.
-pub(crate) fn prior(formula: &CnfFormula, portfolio: &Vtree) -> Prior {
+fn prior(formula: &CnfFormula, portfolio: &Vtree) -> Prior {
     let clauses = ClauseList::new(&dimacs(formula));
     let tree = Tree::from_vtree(portfolio);
     let (s_bound, width) = figures::static_bound(&tree, &clauses);
@@ -778,7 +785,7 @@ pub(crate) fn prior(formula: &CnfFormula, portfolio: &Vtree) -> Prior {
 /// What the learned tree's build may spend, the models in each draw, and
 /// whether it repairs ([`REPAIR_SHARE`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Plan {
+struct Plan {
     pub nominal: Duration,
     pub draw: usize,
     pub repairs: bool,
@@ -795,7 +802,7 @@ pub(crate) struct Plan {
 /// times [`BUILD_SLACK`] does not fit the capped allowance, and its draws
 /// shrink with the gain over the cost below [`FULL_DRAW_RATIO`]. It repairs
 /// when `share` is at least [`REPAIR_SHARE`].
-pub(crate) fn allowance(formula: &CnfFormula, prior: &Prior, share: Duration) -> Option<Plan> {
+fn allowance(formula: &CnfFormula, prior: &Prior, share: Duration) -> Option<Plan> {
     if prior.s_bound < MIN_S_BOUND {
         return None;
     }
@@ -813,7 +820,7 @@ pub(crate) fn allowance(formula: &CnfFormula, prior: &Prior, share: Duration) ->
 /// Whether the learned tree's build could fit `share` whatever the
 /// portfolio tree leaves to gain: when it does not, [`allowance`] skips the
 /// build for every [`Prior`], so the prior need not be read.
-pub(crate) fn may_fit(formula: &CnfFormula, share: Duration) -> bool {
+fn may_fit(formula: &CnfFormula, share: Duration) -> bool {
     millis(BUILD_SLACK * build_cost(formula)) <= share
 }
 
@@ -839,16 +846,16 @@ fn after_gap(repairs: bool, omega: (usize, usize)) -> (f64, bool) {
     (if repairs { GAP_STOP } else { -S_MARGIN }, repairs)
 }
 
-/// The take test: whether a learned tree of figures `mine` is taken over a
-/// portfolio tree of figures `theirs`, its `s` lower by at least
-/// [`S_MARGIN`] and its Omega within [`OMEGA_MARGIN`].
-fn takes(mine: Figures, theirs: Figures) -> bool {
-    mine.s <= theirs.s - S_MARGIN && omega_within(mine.omega, theirs.omega)
+/// The take test: a learned tree is taken over a portfolio tree when its `s`
+/// is lower by at least [`S_MARGIN`] and its Omega within [`OMEGA_MARGIN`].
+impl Price for Figures {
+    fn clears(&self, theirs: &Self) -> bool {
+        self.s <= theirs.s - S_MARGIN && omega_within(self.omega, theirs.omega)
+    }
 }
 
 /// Of the last pick, of figures `last`, and the blend's pick at the gap, the
-/// tree the take test takes over a portfolio tree of figures `theirs`: the
-/// last pick when it passes, else the gap's when it passes, else none. With
+/// first the take test takes over a portfolio tree of figures `theirs`. With
 /// the figures of the tree taken (of the last pick when none is), and whether
 /// that was the gap's.
 fn taken<T>(
@@ -856,12 +863,12 @@ fn taken<T>(
     at_gap: Option<(T, Figures)>,
     theirs: Figures,
 ) -> (Option<T>, Figures, bool) {
-    if takes(last.1, theirs) {
-        return (Some(last.0), last.1, false);
-    }
-    match at_gap {
-        Some((tree, mine)) if takes(mine, theirs) => (Some(tree), mine, true),
-        _ => (None, last.1, false),
+    let last_figures = last.1;
+    let offers = std::iter::once(((last.0, false), last.1))
+        .chain(at_gap.map(|(tree, mine)| ((tree, true), mine)));
+    match best::choose(offers, Rule::FirstToClear(&theirs)) {
+        Some(((tree, from_gap), mine)) => (Some(tree), mine, from_gap),
+        None => (None, last_figures, false),
     }
 }
 
@@ -886,12 +893,12 @@ pub(crate) struct Verdict {
 /// The learned tree of `formula`, from draws of at most `count` models and
 /// with repairs when `repairs`, when it beats `portfolio`, the portfolio's
 /// tree of the same formula: its `s` lower by at least [`S_MARGIN`] and its
-/// Omega less than [`OMEGA_MARGIN`] above ([`takes`]). When the last pick
+/// Omega less than [`OMEGA_MARGIN`] above (the [`Price`] of [`Figures`]). When the last pick
 /// fails that test but the blend's pick at the gap passed it, the gap's tree
 /// is taken ([`taken`]). No tree when neither passes, when the formula has no model, when the gap after the blend's
 /// candidates stops the build ([`GAP_STOP`], or [`S_MARGIN`] without
 /// repairs), or when the allowance runs out before both trees are scored.
-pub(crate) fn pick(
+fn pick(
     formula: &CnfFormula,
     portfolio: &Vtree,
     count: usize,

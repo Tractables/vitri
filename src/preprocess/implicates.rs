@@ -69,9 +69,10 @@ use std::time::{Duration, Instant};
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
 
+use super::allowance::{Allowance, Spend};
 use super::backbone::read_model;
 use super::cadical_ffi::{Bounded, CaDiCal, Status, Terminator, note_solver_unavailable};
-use super::meter::{PhaseMark, PreprocessMeter, SolverCall};
+use super::meter::{PreprocessMeter, SolverCall};
 use super::unit_propagation::ScopedUnits;
 use crate::bundle::PreprocessPhase;
 use crate::cnf::{Clause, CnfFormula, Literal, VarId};
@@ -113,7 +114,7 @@ const LOCAL_SHARE: f64 = 0.1;
 const PHASE_SEED: u64 = 1;
 /// The proof steps end once the run's whole allowance divided by this passes,
 /// in the clock's currency, with no clause proven that could be emitted.
-const DROUGHT_PARTS: u32 = 5;
+pub(super) const DROUGHT_PARTS: u32 = 5;
 /// Under the deterministic clock, a proof stage that reaches its end while
 /// clauses are still being proven goes on until the drought passes with no
 /// proof, but not once the component has been charged this many times its
@@ -133,40 +134,6 @@ const SETUP_UNITS_PER_LITERAL: u64 = 76;
 /// A component's clauses are all dropped when more than this share of them
 /// have a lowest common ancestor whose leaves hold no clause of the formula.
 const MAX_EMPTY_SHARE: f64 = 0.75;
-
-/// What the pass may spend, in the currency of `clock`.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Allowance {
-    /// The run's preprocessing clock: wall time, or charged work.
-    pub clock: PreprocessClock,
-    /// The nominal allowance.
-    pub nominal: Duration,
-    /// The run's deadline, which the allowance never passes.
-    pub deadline: Option<Instant>,
-    /// How long the proof steps go on with no clause proven that could be
-    /// emitted: the whole run's allowance over [`DROUGHT_PARTS`].
-    pub drought: Duration,
-    /// How many candidates a step keeps, from the whole run's allowance.
-    pub keep: Keep,
-}
-
-impl Allowance {
-    /// `nominal` out of a run whose whole allowance is `total`.
-    pub(crate) fn of_run(
-        clock: PreprocessClock,
-        nominal: Duration,
-        total: Duration,
-        deadline: Option<Instant>,
-    ) -> Self {
-        Allowance {
-            clock,
-            nominal,
-            deadline,
-            drought: total / DROUGHT_PARTS,
-            keep: Keep::of_run(total),
-        }
-    }
-}
 
 /// How many candidates a step keeps per clause length, at most.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,7 +201,7 @@ impl fmt::Display for StoppedBy {
 
 /// What a proof round does with each model an answer gives, beyond refuting
 /// its own cells.
-type OnModel<'a> = dyn FnMut(&[i32], &mut Spend) + 'a;
+type OnModel<'a> = dyn FnMut(&[i32], &mut StepSpend) + 'a;
 
 /// [`find`] over each of `parts` in turn, `total` divided among them, each
 /// set then kept or dropped whole by [`drop_if_mostly_at_empty_nodes`]. Each
@@ -315,7 +282,6 @@ pub(crate) fn find(formula: &CnfFormula, vtree: &Vtree, allowance: &Allowance) -
 
     let meter = PreprocessMeter::new(allowance.clock).with_backstop(allowance.deadline);
     let allowed = meter.clamp(allowance.nominal, allowance.deadline);
-    let mark = meter.begin(PreprocessPhase::Implicates, allowed);
     // Under the wall clock each solver call stops at its stage's end, so a
     // stage cannot go on past it.
     let bound = if meter.deterministic() {
@@ -323,9 +289,11 @@ pub(crate) fn find(formula: &CnfFormula, vtree: &Vtree, allowance: &Allowance) -
     } else {
         Duration::ZERO
     };
-    let mut spend = Spend::new(meter, mark, allowed / 2, allowance.drought, bound);
+    let base = Spend::begin(meter, PreprocessPhase::Implicates, allowed, allowed / 2);
+    let mut spend = StepSpend::new(base, allowance.drought, bound);
     let literals: usize = formula.clauses().iter().map(|c| c.literals.len()).sum();
     spend
+        .base
         .meter
         .charge((literals as u64).saturating_mul(SETUP_UNITS_PER_LITERAL));
     let tree = Tree {
@@ -376,7 +344,7 @@ struct Tree<'a> {
 
 /// Both steps within `allowed`, the pair step taking up to half: the kept
 /// clauses, unsorted, and whether the allowance ran out in a proof step.
-fn run_steps(tree: &Tree<'_>, spend: &mut Spend, allowed: Duration) -> (Vec<Vec<i32>>, bool) {
+fn run_steps(tree: &Tree<'_>, spend: &mut StepSpend, allowed: Duration) -> (Vec<Vec<i32>>, bool) {
     let Tree {
         formula,
         vtree,
@@ -405,7 +373,7 @@ fn run_steps(tree: &Tree<'_>, spend: &mut Spend, allowed: Duration) -> (Vec<Vec<
     let mut end = spend.moved(allowed);
     let kept_pairs = minimize_pairs(formula, layout, &pairs, spend);
     let used = spend.used();
-    spend.limit = used + end.saturating_sub(used).mul_f64(1.0 - LOCAL_SHARE);
+    spend.base.limit = used + end.saturating_sub(used).mul_f64(1.0 - LOCAL_SHARE);
     if spend.dried.is_some() {
         return (kept_pairs, ran_out);
     }
@@ -426,7 +394,7 @@ fn run_steps(tree: &Tree<'_>, spend: &mut Spend, allowed: Duration) -> (Vec<Vec<
     drop(solver);
     end = spend.moved(end);
     spend.disarm();
-    spend.limit = end;
+    spend.base.limit = end;
     let emitted = local_check(formula, vtree, layout, &kept_pairs, &triples, spend);
     let kept_triples = minimize_triples(
         formula,
@@ -668,7 +636,7 @@ fn open_children(tree: &Tree<'_>, node: usize) -> (Vec<u32>, Vec<u32>) {
 
 /// The triple step's nodes, fewest leaves first, each with its open variables
 /// in index order, at most [`TRIPLE_VARS`] of them: those in the most clauses.
-fn triple_nodes(tree: &Tree<'_>, spend: &mut Spend) -> Vec<(usize, Vec<u32>)> {
+fn triple_nodes(tree: &Tree<'_>, spend: &mut StepSpend) -> Vec<(usize, Vec<u32>)> {
     let mut occurs = vec![0u32; tree.formula.num_vars() as usize];
     for clause in tree.formula.clauses() {
         for lit in &clause.literals {
@@ -861,7 +829,7 @@ impl<'a> Rank<'a> {
     /// `-k ln(1 - q)`, where `q` is the product over `lits` of the share of
     /// the `k` models falsifying each, plus `ln(1 + s)`, where `s` sums over
     /// the pairs of `lits` the clauses that hold both variables.
-    fn score(&mut self, lits: &[i32], spend: &mut Spend) -> f64 {
+    fn score(&mut self, lits: &[i32], spend: &mut StepSpend) -> f64 {
         let var = |l: i32| l.unsigned_abs() as usize - 1;
         let q: f64 = lits
             .iter()
@@ -890,7 +858,7 @@ impl<'a> Rank<'a> {
 
 /// Per variable of `formula`, each other variable it shares a clause of at
 /// most [`SHARED_MAX_LEN`] literals with and in how many, by variable.
-fn shared_clauses(formula: &CnfFormula, spend: &mut Spend) -> Vec<Vec<(u32, u32)>> {
+fn shared_clauses(formula: &CnfFormula, spend: &mut StepSpend) -> Vec<Vec<(u32, u32)>> {
     let mut adj: Vec<Vec<u32>> = vec![Vec::new(); formula.num_vars() as usize];
     let mut read = 0u64;
     for clause in formula.clauses() {
@@ -935,7 +903,13 @@ struct Ranked {
 /// Cut `items` to the `keep` of highest score, ties to the earlier in
 /// candidate order, in no particular order. Scores are computed only when
 /// there are more than `keep`.
-fn keep_best(items: &mut Vec<Ranked>, keep: usize, r: usize, rank: &mut Rank, spend: &mut Spend) {
+fn keep_best(
+    items: &mut Vec<Ranked>,
+    keep: usize,
+    r: usize,
+    rank: &mut Rank,
+    spend: &mut StepSpend,
+) {
     if items.len() <= keep {
         return;
     }
@@ -1029,19 +1003,19 @@ impl Gather {
     }
 
     /// Charge what was read since the last charge.
-    fn charge(&mut self, spend: &mut Spend) {
+    fn charge(&mut self, spend: &mut StepSpend) {
         spend.scan(std::mem::take(&mut self.read));
     }
 
     /// Cut the current node's candidates to its cap, when they are twice it.
-    fn trim(&mut self, rank: &mut Rank, spend: &mut Spend) {
+    fn trim(&mut self, rank: &mut Rank, spend: &mut StepSpend) {
         if self.node.len() >= 2 * self.keep.node {
             keep_best(&mut self.node, self.keep.node, self.r, rank, spend);
         }
     }
 
     /// The current node is done: its best join the component's.
-    fn end_node(&mut self, rank: &mut Rank, spend: &mut Spend) {
+    fn end_node(&mut self, rank: &mut Rank, spend: &mut StepSpend) {
         self.charge(spend);
         keep_best(&mut self.node, self.keep.node, self.r, rank, spend);
         self.all.append(&mut self.node);
@@ -1051,7 +1025,7 @@ impl Gather {
     }
 
     /// The kept candidates as cells, in candidate order.
-    fn finish(mut self, layout: &Layout, rank: &mut Rank, spend: &mut Spend) -> Cells {
+    fn finish(mut self, layout: &Layout, rank: &mut Rank, spend: &mut StepSpend) -> Cells {
         self.end_node(rank, spend);
         keep_best(&mut self.all, self.keep.component, self.r, rank, spend);
         let mut items: Vec<(Ranked, Cell)> = self
@@ -1073,7 +1047,12 @@ impl Gather {
 /// The pair step's candidates: per node, the four sign patterns of open-left
 /// times open-right, left-major, as [`Gather`] keeps them. Each pair of
 /// variables read is charged one unit.
-fn pair_cells(tree: &Tree<'_>, batch: &ModelBatch, rank: &mut Rank, spend: &mut Spend) -> Cells {
+fn pair_cells(
+    tree: &Tree<'_>,
+    batch: &ModelBatch,
+    rank: &mut Rank,
+    spend: &mut StepSpend,
+) -> Cells {
     const SIGNS: [(i32, i32); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
     let mut gather = Gather::new(tree.formula, 2, true, tree.keep, batch);
     let until = spend.gather_until();
@@ -1115,7 +1094,7 @@ fn set_cells(
     seen: &mut HashSet<[u32; 3]>,
     batch: &ModelBatch,
     rank: &mut Rank,
-    spend: &mut Spend,
+    spend: &mut StepSpend,
 ) -> Cells {
     let mut gather = Gather::new(tree.formula, r, r == 3, tree.keep, batch);
     let mut lits = vec![0i32; r];
@@ -1242,14 +1221,12 @@ impl Terminator for Stop {
     }
 }
 
-/// The allowance and what has been charged against it.
-struct Spend {
-    meter: PreprocessMeter,
-    mark: PhaseMark,
-    /// Where the current stage ends, in the clock's currency since `mark`.
-    limit: Duration,
+/// The allowance as the pass's stages spend it.
+struct StepSpend {
+    /// What has been charged; its limit is where the current stage ends.
+    base: Spend,
     /// When the last clause that could be emitted was proven, in the clock's
-    /// currency since `mark`; the drought counts from here. `Duration::MAX`
+    /// currency spent; the drought counts from here. `Duration::MAX`
     /// while no drought is counted.
     last_proof: Duration,
     /// While the drought is counted under the wall clock, the instant it
@@ -1261,7 +1238,7 @@ struct Spend {
     drought: Duration,
     /// Literals scanned so far.
     scanned: u64,
-    /// How far a proof stage may go on past `limit` while proofs keep coming
+    /// How far a proof stage may go on past the stage's limit while proofs keep coming
     /// ([`EXTEND_FACTOR`]); zero when it may not.
     bound: Duration,
     /// Whether the proof steps have begun and not yet ended.
@@ -1270,18 +1247,10 @@ struct Spend {
     extended: bool,
 }
 
-impl Spend {
-    fn new(
-        meter: PreprocessMeter,
-        mark: PhaseMark,
-        limit: Duration,
-        drought: Duration,
-        bound: Duration,
-    ) -> Self {
-        Spend {
-            meter,
-            mark,
-            limit,
+impl StepSpend {
+    fn new(base: Spend, drought: Duration, bound: Duration) -> Self {
+        StepSpend {
+            base,
             drought,
             bound,
             proving: false,
@@ -1294,7 +1263,7 @@ impl Spend {
     }
 
     fn used(&self) -> Duration {
-        self.meter.elapsed(self.mark)
+        self.base.used()
     }
 
     /// Whether the current stage is over: its limit reached, or, in the proof
@@ -1305,7 +1274,7 @@ impl Spend {
         let used = self.used();
         if self.armed() && self.dried.is_none() {
             let silent = used.saturating_sub(self.last_proof);
-            if self.proving && used >= self.limit && self.bound > self.limit {
+            if self.proving && used >= self.base.limit && self.bound > self.base.limit {
                 let over = silent >= self.drought || used >= self.bound;
                 self.extended |= !over;
                 return over;
@@ -1314,7 +1283,7 @@ impl Spend {
                 self.dried = Some(used);
             }
         }
-        used >= self.limit || (self.armed() && self.dried.is_some())
+        used >= self.base.limit || (self.armed() && self.dried.is_some())
     }
 
     /// `end`, where the pass's stages end, moved by how far the proof stage
@@ -1327,14 +1296,14 @@ impl Spend {
         // Past the run's deadline `used` reads as `Duration::MAX`.
         let used = self.used();
         self.last_proof = used;
-        end.saturating_add(used.saturating_sub(self.limit))
+        end.saturating_add(used.saturating_sub(self.base.limit))
             .min(self.bound)
             .max(end)
     }
 
     /// Whether the current stage's limit is reached, the drought aside.
     fn past_limit(&self) -> bool {
-        self.used() >= self.limit
+        self.base.out()
     }
 
     fn armed(&self) -> bool {
@@ -1343,7 +1312,7 @@ impl Spend {
 
     /// Count the drought, from the last proof.
     fn arm(&mut self) {
-        if !self.meter.deterministic() {
+        if !self.base.meter.deterministic() {
             let silent = self.used().saturating_sub(self.last_proof);
             self.drought_at
                 .set(Some(Instant::now() + self.drought.saturating_sub(silent)));
@@ -1369,7 +1338,7 @@ impl Spend {
     /// the current stage.
     fn gather_until(&self) -> Duration {
         let used = self.used();
-        used + self.limit.saturating_sub(used).mul_f64(GATHER_SHARE)
+        used + self.base.limit.saturating_sub(used).mul_f64(GATHER_SHARE)
     }
 
     fn proved(&mut self) {
@@ -1384,9 +1353,9 @@ impl Spend {
     /// bounded by its conflict cap, only the run's backstop.
     fn stop(&self) -> Stop {
         Stop {
-            at: self.meter.wall_stop(
-                (!self.meter.deterministic())
-                    .then(|| Instant::now() + self.limit.saturating_sub(self.used())),
+            at: self.base.meter.wall_stop(
+                (!self.base.meter.deterministic())
+                    .then(|| Instant::now() + self.base.limit.saturating_sub(self.used())),
             ),
             drought_at: Rc::clone(&self.drought_at),
         }
@@ -1394,14 +1363,18 @@ impl Spend {
 
     /// Run one solver call, charging what its search did.
     fn call(&mut self, solver: &mut CaDiCal, call: SolverCall) -> Status {
-        self.meter.call(PreprocessPhase::Implicates, solver, call)
+        self.base
+            .meter
+            .call(PreprocessPhase::Implicates, solver, call)
     }
 
     /// Charge `literals` scanned, a unit per [`LITERALS_PER_UNIT`].
     fn scan(&mut self, literals: u64) {
         let before = self.scanned / LITERALS_PER_UNIT;
         self.scanned += literals;
-        self.meter.charge(self.scanned / LITERALS_PER_UNIT - before);
+        self.base
+            .meter
+            .charge(self.scanned / LITERALS_PER_UNIT - before);
     }
 }
 
@@ -1425,7 +1398,7 @@ fn add_formula(solver: &mut CaDiCal, formula: &CnfFormula) {
 
 /// The seed model and up to `MODELS - 1` more with random phases; none when
 /// the formula is unsatisfiable or no model is found.
-fn draw_models(solver: &mut CaDiCal, n: usize, spend: &mut Spend) -> Option<ModelBatch> {
+fn draw_models(solver: &mut CaDiCal, n: usize, spend: &mut StepSpend) -> Option<ModelBatch> {
     let mut bounded = Bounded::new(solver, spend.stop());
     let mut batch = ModelBatch::new(n);
     let mut rng = SmallRng::seed_from_u64(PHASE_SEED);
@@ -1455,7 +1428,7 @@ fn draw_models(solver: &mut CaDiCal, n: usize, spend: &mut Spend) -> Option<Mode
 
 /// Mark the open candidates that hold a literal the formula implies on its
 /// own.
-fn screen(solver: &mut CaDiCal, cells: &mut [&mut Cells], spend: &mut Spend) {
+fn screen(solver: &mut CaDiCal, cells: &mut [&mut Cells], spend: &mut StepSpend) {
     let units = find_units(solver, cells, spend);
     for c in cells.iter_mut() {
         c.drop_units(&units);
@@ -1464,7 +1437,7 @@ fn screen(solver: &mut CaDiCal, cells: &mut [&mut Cells], spend: &mut Spend) {
 
 /// Literals the formula implies on its own among those of the open cells,
 /// within the stage's limit whatever the drought. Returns them sorted.
-fn find_units(solver: &mut CaDiCal, cells: &[&mut Cells], spend: &mut Spend) -> Vec<i32> {
+fn find_units(solver: &mut CaDiCal, cells: &[&mut Cells], spend: &mut StepSpend) -> Vec<i32> {
     let mut lits: Vec<i32> = cells
         .iter()
         .flat_map(|c| {
@@ -1495,7 +1468,7 @@ fn prove_pairs(
     solver: &mut CaDiCal,
     cells: &mut Cells,
     rank: &mut Rank,
-    spend: &mut Spend,
+    spend: &mut StepSpend,
 ) -> bool {
     let n = formula.num_vars() as usize;
     screen(solver, &mut [&mut *cells], spend);
@@ -1516,7 +1489,7 @@ fn prove_triples(
     solver: &mut CaDiCal,
     pairs: &mut Cells,
     triples: &mut Cells,
-    spend: &mut Spend,
+    spend: &mut StepSpend,
 ) -> bool {
     let n = formula.num_vars() as usize;
     screen(solver, &mut [&mut *pairs, &mut *triples], spend);
@@ -1574,7 +1547,7 @@ fn proof_round(
     order: &[usize],
     cap: i32,
     n: usize,
-    spend: &mut Spend,
+    spend: &mut StepSpend,
     also: &mut OnModel<'_>,
 ) -> bool {
     let before = cells.count(Cell::BySearch);
@@ -1594,7 +1567,7 @@ fn propagation_tries(
     solver: &mut CaDiCal,
     cells: &mut Cells,
     rank: &mut Rank,
-    spend: &mut Spend,
+    spend: &mut StepSpend,
 ) {
     let mut tries: Vec<(f64, usize)> = cells.with(|s| s == Cell::Open).map(|i| (0.0, i)).collect();
     if tries.len() > PROPAGATION_TRIES {
@@ -1643,7 +1616,13 @@ fn propagation_tries(
     }
 }
 
-fn mark_proven(solver: &mut CaDiCal, cells: &mut Cells, i: usize, how: Cell, spend: &mut Spend) {
+fn mark_proven(
+    solver: &mut CaDiCal,
+    cells: &mut Cells,
+    i: usize,
+    how: Cell,
+    spend: &mut StepSpend,
+) {
     cells.status[i] = how;
     if cells.emits {
         spend.proved();
@@ -1652,7 +1631,12 @@ fn mark_proven(solver: &mut CaDiCal, cells: &mut Cells, i: usize, how: Cell, spe
 }
 
 /// What propagation under the negation of cell `i` gives.
-fn propagate_negation(solver: &mut CaDiCal, cells: &Cells, i: usize, spend: &mut Spend) -> Status {
+fn propagate_negation(
+    solver: &mut CaDiCal,
+    cells: &Cells,
+    i: usize,
+    spend: &mut StepSpend,
+) -> Status {
     for &l in cells.lits(i) {
         solver.assume(-l);
     }
@@ -1667,7 +1651,7 @@ fn search_round(
     order: &[usize],
     cap: i32,
     n: usize,
-    spend: &mut Spend,
+    spend: &mut StepSpend,
     also: &mut OnModel<'_>,
 ) -> bool {
     for &i in order {
@@ -1706,7 +1690,7 @@ fn refute_by_answer(
     solver: &mut CaDiCal,
     cells: &mut Cells,
     n: usize,
-    spend: &mut Spend,
+    spend: &mut StepSpend,
     also: &mut OnModel<'_>,
 ) {
     let model = read_model(solver, n);
@@ -1723,7 +1707,7 @@ fn propagation_pass(
     solver: &mut CaDiCal,
     cells: &mut Cells,
     order: &[usize],
-    spend: &mut Spend,
+    spend: &mut StepSpend,
 ) -> bool {
     for &i in order {
         if !cells.status[i].open() {
@@ -1753,7 +1737,7 @@ fn local_check(
     layout: &Layout,
     kept_pairs: &[Vec<i32>],
     triples: &Cells,
-    spend: &mut Spend,
+    spend: &mut StepSpend,
 ) -> Vec<usize> {
     let proven: Vec<usize> = triples.with(Cell::proven).collect();
     let mut emitted = Vec::new();
@@ -1829,7 +1813,7 @@ fn minimize(
     layout: &Layout,
     fixed: &[Vec<i32>],
     cands: &[(&[i32], u32, u32)],
-    spend: &mut Spend,
+    spend: &mut StepSpend,
 ) -> Vec<Vec<i32>> {
     let mut units = ScopedUnits::new(formula.num_vars() as usize);
     let var = |l: &i32| l.unsigned_abs() as usize - 1;
@@ -1871,7 +1855,7 @@ fn minimize_pairs(
     formula: &CnfFormula,
     layout: &Layout,
     cells: &Cells,
-    spend: &mut Spend,
+    spend: &mut StepSpend,
 ) -> Vec<Vec<i32>> {
     let mut proven: Vec<usize> = cells.with(Cell::proven).collect();
     proven.sort_by_key(|&i| (std::cmp::Reverse(cells.span[i].leaves()), i));
@@ -1891,7 +1875,7 @@ fn minimize_triples(
     kept_pairs: &[Vec<i32>],
     cells: &Cells,
     emitted: &[usize],
-    spend: &mut Spend,
+    spend: &mut StepSpend,
 ) -> Vec<Vec<i32>> {
     let mut cands: Vec<(&[i32], u32, u32)> = emitted
         .iter()

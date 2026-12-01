@@ -1,13 +1,13 @@
-//! Trees over a leaf order: interval dynamic programs on block readings, and
+//! Trees over a leaf order: interval dynamic programs on block widths, and
 //! held-out scores of the trees they build.
 //!
-//! The order is cut into blocks (`reading::block_bounds`), each block a chain
+//! The order is cut into blocks (`sampled_width::block_bounds`), each block a chain
 //! of its leaves, and the join DP chooses how to bracket the blocks. With
-//! `R(v)` the clipped reading of node v, it minimises the sum of `2^R(v)` over
+//! `R(v)` the clipped width of node v, it minimises the sum of `2^R(v)` over
 //! non-root nodes plus `2^(R(l) + R(r))` for every internal node with children
 //! l and r.
 
-use crate::decompose::reading::Readings;
+use crate::decompose::sampled_width::Widths;
 use crate::vtree::{VarId, Vtree, VtreeArena, VtreeIdx};
 
 /// Held-out scores leave out nodes of at most this many leaves.
@@ -150,20 +150,20 @@ impl Tree {
 
     /// The held-out score: log2 of the sum, over nodes of more than eight
     /// leaves, of `2^R` for each such node but the root, plus `2^(R(l) +
-    /// R(r))` of its children; readings clipped at the sample's cap.
-    pub(super) fn score(&self, readings: &mut Readings<'_>) -> f64 {
-        let cap = readings.sample().cap();
+    /// R(r))` of its children; widths clipped at the sample's cap.
+    pub(super) fn score(&self, widths: &mut Widths<'_>) -> f64 {
+        let cap = widths.sample().cap();
         let n = self.order.len();
         let mut held: Vec<Option<f64>> = vec![None; self.kids.len()];
         let mut inside = vec![false; n];
-        let mut read = |v: u32, readings: &mut Readings<'_>| -> f64 {
+        let mut width = |v: u32, widths: &mut Widths<'_>| -> f64 {
             *held[v as usize].get_or_insert_with(|| {
                 let (lo, hi) = self.run[v as usize];
                 inside.iter_mut().for_each(|b| *b = false);
                 for &x in &self.order[lo as usize..hi as usize] {
                     inside[x] = true;
                 }
-                readings.read(&inside)
+                widths.width(&inside)
             })
         };
         let root = self.root();
@@ -175,10 +175,10 @@ impl Tree {
                 continue;
             }
             if v != root {
-                total += read(v, readings).min(cap).exp2();
+                total += width(v, widths).min(cap).exp2();
             }
-            let a = read(l, readings).min(cap);
-            let b = read(r, readings).min(cap);
+            let a = width(l, widths).min(cap);
+            let b = width(r, widths).min(cap);
             total += (a + b).exp2();
         }
         total.max(1.0).log2()

@@ -19,7 +19,7 @@ mod hybrid;
 pub(crate) mod meter;
 pub(crate) mod model_order;
 mod portfolio;
-mod reading;
+mod sampled_width;
 
 // The individual construction backends: each is one candidate the portfolio
 // scores, or one arm of the spec dispatch. A consumer names a backend by spec
@@ -42,8 +42,7 @@ pub(crate) use goatd::{
     elimination_spec, elimination_spec_names, vtree_from_elimination, vtree_from_minfill,
 };
 // The guided bisection: a recursive primal bisection with a decomposition
-// offered at every level. The spec arm and the portfolio candidate reach the
-// same construction through this one name.
+// offered at every level.
 pub(crate) use hybrid::guided_bisect_from_incidence_td;
 pub(crate) use multilevel_bisect::vtree_from_primal_bisect;
 pub(crate) use multilevel_hg_bisect::vtree_from_hg_bisect;
@@ -52,8 +51,7 @@ pub(crate) use portfolio::vtree_from_portfolio;
 
 pub use goatd::{GoatdKnobs, GoatdLift, GoatdPolishing};
 pub use portfolio::{
-    CandidatePreference, DEFAULT_SKIP, PairwiseWeighting, PortfolioBuildHistory, PortfolioKnobs,
-    TraceLevel,
+    CandidatePreference, PairwiseWeighting, PortfolioBuildHistory, PortfolioKnobs, TraceLevel,
 };
 
 // The force-directed EMBEDDING, which is not a backend: a caller asking where
@@ -85,19 +83,6 @@ pub use force::{Embedding, EmbeddingOptions, MAX_EMBEDDING_DIM, embed};
 pub struct SelectionCtx {
     /// What selection minimizes.
     pub objective: SelectionObjective,
-
-    /// Structural profile of the source formula, before any transformation
-    /// that produced the formula being built.
-    ///
-    /// The portfolio always measures the formula it builds. When this profile
-    /// is present, its clause-width dispersion may additionally satisfy the
-    /// width half of the structure gate; occurrence dispersion remains the
-    /// built formula's signal. `None` preserves selection from the built
-    /// formula alone, which is the construction-only default. The full
-    /// [`crate::run`] pipeline has the raw formula and therefore ignores this
-    /// field, measures that input itself, and reports the measurement on
-    /// [`crate::VitriRun::source_profile`].
-    pub source_profile: Option<crate::score::StructureProfile>,
 
     /// Whether the formula being built is a function-preserving reduction, as
     /// [`Mode::Compile`](crate::cnf::Mode::Compile) preprocessing leaves it:
@@ -309,7 +294,6 @@ impl SelectionCtx {
     pub fn plain() -> Self {
         SelectionCtx {
             objective: SelectionObjective::ClauseBalance,
-            source_profile: None,
             preserves_function: false,
             portfolio: PortfolioKnobs::default(),
             goatd: GoatdKnobs::default(),

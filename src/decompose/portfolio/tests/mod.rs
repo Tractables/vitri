@@ -25,7 +25,6 @@ fn inputs<'a>(
 ) -> Inputs<'a> {
     Inputs {
         formula,
-        source_profile: None,
         seed: ctx.portfolio.seed,
         peak_mode: false,
         show_mask: None,

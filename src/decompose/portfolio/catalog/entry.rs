@@ -9,11 +9,10 @@ use crate::decompose::{GraphKind, TdConversion, convert_td};
 use crate::diagnostics::diag;
 use crate::score::VtreeScores;
 
-use super::inputs::{Derived, Inputs};
+use super::inputs::Inputs;
 use super::run::{RunState, work_ms_since};
 
-/// Above this var count, skip the bisection-family entries (hypergraph-bisect,
-/// guided-bisect) and release the held flowcutter-incidence TD early.
+/// Above this var count, skip `force` and the trace's bisection family.
 pub(crate) const PORTFOLIO_HEAVY_MAX_VARS: u32 = 500_000;
 
 /// One machine-parseable per-candidate trace row (plain-MC tracing only),
@@ -49,16 +48,6 @@ impl TraceRow {
         }
     }
 }
-
-/// The catalog's bisection entry, and the parameter it is built at: the ONE
-/// spelling of each. The fold's "was this one already built" test, the catalog
-/// table and the trace simulation are three readers of the same entry, and a
-/// second spelling would let them disagree about which entry that is.
-pub(crate) const HG_BISECT: &str = "hypergraph-bisect";
-
-/// The parameter of [`HG_BISECT`], spelling
-/// [`IMBALANCE_PORTFOLIO_RELAXED`](crate::decompose::multilevel_hg_bisect::IMBALANCE_PORTFOLIO_RELAXED).
-pub(crate) const HG_BISECT_PARAM: &str = "imbalance=0.40";
 
 /// One entry of the portfolio catalog as data. The one driver loop runs
 /// `gate → build → fold` over the ordered catalog, so extending the portfolio
@@ -122,12 +111,10 @@ pub(crate) fn candidate_spec(name: &str, param: Option<&str>) -> String {
     crate::spec::spec_string(name, param)
 }
 
-/// What an entry's gate is allowed to consult, and therefore when the
-/// driver must have the derived signals computed.
+/// When an entry is worth attempting.
 pub(crate) enum Gate {
     Always,
     FromInputs(fn(&Inputs) -> bool),
-    FromDerived(fn(&Inputs, &Derived) -> bool),
 }
 
 /// How an entry builds its trees. Both arms are handed the entry, whose `name`
@@ -135,8 +122,7 @@ pub(crate) enum Gate {
 pub(crate) enum Build {
     /// A build of this entry's own.
     Own(fn(&Inputs, &mut RunState, &CatalogEntry) -> Vec<TdConversion>),
-    /// A build shared with the entry of the other view, which is the only thing
-    /// the two differ in.
+    /// A build shared by entries that differ only in the view they build on.
     OfView(
         fn(&Inputs, &mut RunState, &CatalogEntry, GraphKind) -> Vec<TdConversion>,
         GraphKind,
@@ -148,12 +134,7 @@ pub(crate) enum Build {
 ///
 /// The first of them to find a decomposition records how long that took, which
 /// bounds the other ([`RunState::fc_time_cap_ms`]), and both add their time to
-/// what bounds the goatd entries ([`RunState::goatd_budget_ms`]).
-///
-/// The incidence decomposition is kept on the run for `guided-bisect`, which
-/// guides a bisection with the same one rather than paying for a second. Above
-/// [`PORTFOLIO_HEAVY_MAX_VARS`] it is dropped instead: that is where the entries
-/// that would read it are gated off.
+/// what bounds the goatd entry ([`RunState::goatd_budget_ms`]).
 pub(crate) fn build_flowcutter(
     inp: &Inputs,
     run: &mut RunState,
@@ -170,16 +151,11 @@ pub(crate) fn build_flowcutter(
         .as_ref()
         .map(|td| convert_td(formula, td, inp.conversion(entry.name)));
     run.flowcutter_ms += work_ms_since(started) as i64;
-    if view == GraphKind::Incidence {
-        run.flowcutter_incidence_td_cache =
-            td.filter(|_| inp.num_vars() <= PORTFOLIO_HEAVY_MAX_VARS);
-    }
     vtree.into_iter().collect()
 }
 
-/// Gate for both goatd entries: once the cap has tripped there is no time for
-/// a scheduled decomposition. Shared, so the two views are admitted on the same
-/// condition; it runs once per entry, so a trace shows one line per skip.
+/// Gate for the goatd entry: once the cap has tripped there is no time for a
+/// scheduled decomposition.
 pub(crate) fn gate_goatd(inp: &Inputs) -> bool {
     if !inp.cap_tripped() {
         true
@@ -194,19 +170,9 @@ pub(crate) fn gate_goatd(inp: &Inputs) -> bool {
     }
 }
 
-/// Catalog entries 3 and 4, goatd-incidence and goatd-primal — goatd's
-/// refinement schedule on the entry's view. Offers as many of the schedule's
-/// decompositions as [`GoatdKnobs::candidates`] asks for.
-///
-/// Both views are in the catalog because they reach different trees: the
-/// incidence graph separates a clause from its variables and the primal graph
-/// does not, so a formula whose structure survives one projection can be
-/// flattened by the other, and which tree scores better is not decidable from
-/// the formula. A default build leaves the primal view out
-/// ([`DEFAULT_SKIP`](super::super::DEFAULT_SKIP)): its build costs every component a
-/// quarter of the construction, and on the model-counting competition
-/// benchmarks the trees it wins with are as often larger as smaller than the
-/// ranker's next choice.
+/// Catalog entry 3, goatd-incidence — goatd's refinement schedule on the
+/// entry's view. Offers as many of the schedule's decompositions as
+/// [`GoatdKnobs::candidates`] asks for.
 ///
 /// [`GoatdKnobs::candidates`]: crate::decompose::GoatdKnobs::candidates
 pub(crate) fn build_goatd(
@@ -227,16 +193,16 @@ pub(crate) fn build_goatd(
     .unwrap_or_default()
 }
 
-/// Catalog entry 5, force gate.
+/// Catalog entry 4, force gate.
 ///
 /// FORCE takes no budget — it runs its embedding to completion — so the only
 /// bound on it is the formula size, and it is skipped once the cap has tripped
-/// for the same reason the goatd entries are.
+/// for the same reason the goatd entry is.
 pub(crate) fn gate_force(inp: &Inputs) -> bool {
     inp.num_vars() <= PORTFOLIO_HEAVY_MAX_VARS && !inp.cap_tripped()
 }
 
-/// Catalog entry 5, force — a 2-D FORCE embedding, tree-ified by MST.
+/// Catalog entry 4, force — a 2-D FORCE embedding, tree-ified by MST.
 ///
 /// The one entry that is not a converted decomposition. It lays the variables
 /// out by attraction to the clauses they share and builds the tree from that
@@ -272,60 +238,4 @@ pub(crate) fn build_minfill(
     .ok()
     .into_iter()
     .collect()
-}
-
-/// Catalog entry 6, hypergraph-bisect gate.
-pub(crate) fn gate_hypergraph_bisect(inp: &Inputs, derived: &Derived) -> bool {
-    inp.num_vars() <= PORTFOLIO_HEAVY_MAX_VARS
-        // Dropping the plain-mode prefilter wouldn't change what's adoptable —
-        // it only adds build cost.
-        && derived.coloring_like
-        && (inp.peak_mode || derived.hypergraph_bisect_gen_gate)
-}
-
-/// Catalog entry 6, hypergraph-bisect@0.40.
-pub(crate) fn build_hypergraph_bisect(
-    inp: &Inputs,
-    _run: &mut RunState,
-    _entry: &CatalogEntry,
-) -> Vec<TdConversion> {
-    let dials = crate::decompose::BisectDials {
-        imbalance: crate::decompose::multilevel_hg_bisect::IMBALANCE_PORTFOLIO_RELAXED,
-        base_seed: 0,
-        deadline: inp.deadline,
-    };
-    crate::decompose::multilevel_hg_bisect::vtree_from_hg_bisect(
-        inp.formula,
-        dials,
-        inp.effort_scale,
-    )
-    .ok()
-    .map(TdConversion::bare)
-    .into_iter()
-    .collect()
-}
-
-/// Catalog entry 7, guided-bisect gate.
-pub(crate) fn gate_guided_bisect(inp: &Inputs, derived: &Derived) -> bool {
-    derived.coloring_like && inp.num_vars() <= PORTFOLIO_HEAVY_MAX_VARS
-}
-
-/// Catalog entry 7, guided-bisect — reuses the flowcutter-incidence TD.
-pub(crate) fn build_guided_bisect(
-    inp: &Inputs,
-    run: &mut RunState,
-    entry: &CatalogEntry,
-) -> Vec<TdConversion> {
-    run.flowcutter_incidence_td_cache
-        .as_ref()
-        .and_then(|td| {
-            crate::decompose::guided_bisect_from_incidence_td(
-                inp.formula,
-                td,
-                inp.conversion(entry.name),
-            )
-            .ok()
-        })
-        .into_iter()
-        .collect()
 }

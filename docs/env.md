@@ -50,8 +50,8 @@ Read by `SelectionCtx::with_env_defaults`.
 | variable | what it tunes | value | default |
 |---|---|---|---|
 | `VITRI_PORTFOLIO_SEED` | `PortfolioKnobs::seed` | non-negative integer | `0` |
-| `VITRI_PORTFOLIO_TRACE` | `PortfolioKnobs::trace`: one stderr line per scored candidate; `all` also builds and scores the candidates the generation gate skips | any value, or `all` | unset — no trace |
-| `VITRI_PORTFOLIO_SKIP` | `PortfolioKnobs::skip`, in place of the default list; a name the catalog does not have is refused, and so is a list naming every entry | entry names separated by `;`; empty leaves none out | unset — `decompose::DEFAULT_SKIP` |
+| `VITRI_PORTFOLIO_TRACE` | `PortfolioKnobs::trace`: one stderr line per scored candidate; `all` also builds and scores the hypergraph-bisect family for comparison | any value, or `all` | unset — no trace |
+| `VITRI_PORTFOLIO_SKIP` | `PortfolioKnobs::skip`: catalog entries left out; a name the catalog does not have is refused, and so is a list naming every entry | entry names separated by `;`; empty leaves none out | unset — none |
 | `VITRI_CONVERSION_TRACE` | `ConversionKnobs::trace` | any value | unset — no trace |
 | `VITRI_GOATD_REFINE_BUDGET_MS` | `GoatdKnobs::refine_budget_ms` | milliseconds; `0` = take the share | `0` |
 | `VITRI_GOATD_FINAL_POLISHING` | `GoatdKnobs::polishing`, off or its default policy | flag | on |

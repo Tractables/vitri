@@ -277,48 +277,6 @@ fn select_peak_band_default_min_stddev_within_band() {
     );
 }
 
-/// SINGLE SOURCE OF TRUTH: given the portfolio's own effort — its step budget
-/// and iteration count, written out as `budget=150000steps,iters=15` — the
-/// `guided-bisect` spec builds exactly the tree the portfolio's own code builds
-/// from the FlowCutter incidence decomposition it holds. They are one
-/// construction reached two ways, and a second implementation grown beside the
-/// first would show up here as two different trees.
-///
-/// White-box on purpose: the comparison is against the candidate's build
-/// function itself, run against the decomposition candidate 1 produces, so the
-/// pin does not depend on which candidate selection would have picked.
-#[test]
-fn the_guided_bisect_spec_is_the_construction_the_portfolio_builds() {
-    // Both sides scale their FlowCutter effort from the budget hint in the
-    // build limits, and the default leaves it unset, so the two coincide
-    // whatever the environment holds.
-    let formula = crate::tests::circuit_fixture::multiplier();
-    let ctx = SelectionCtx::plain();
-    let limits = BuildLimits::default();
-    let inp = super::inputs(&formula, &ctx, &limits, None);
-    // Same effort the `portfolio` spec builds with, which is what lets a spec
-    // naming that effort literally reproduce these trees.
-    let mut run = RunState::new(PORTFOLIO_STEPS, PORTFOLIO_ITERS);
-    assert!(
-        !catalog_entry("flowcutter-incidence")
-            .offer(&inp, &mut run)
-            .is_empty(),
-        "the flowcutter-incidence candidate must build"
-    );
-    let guided = catalog_entry("guided-bisect")
-        .offer(&inp, &mut run)
-        .pop()
-        .expect("the guided-bisect candidate must build");
-
-    let spec = "guided-bisect:budget=150000steps,iters=15";
-    let standalone = build_standalone_spec(&formula, spec);
-    assert_eq!(
-        standalone.to_vtree_text(),
-        guided.vtree.to_vtree_text(),
-        "{spec} must build exactly what the portfolio builds under that name",
-    );
-}
-
 /// A candidate's name is what a run publishes as its winner, and the catalog
 /// is the one place that vocabulary meets the `--vtree` grammar. A name the
 /// grammar cannot build — or a param it would reject — is a dead end for the
@@ -350,34 +308,6 @@ fn every_catalog_candidate_names_a_spec_that_rebuilds_it() {
                 )
             });
         }
-    }
-}
-
-/// The portfolio builds the bisection family at a RELAXED imbalance, while a
-/// bare `hypergraph-bisect` spec means the balanced default — so the candidate
-/// records the imbalance, and this pins that record to the constant its build
-/// passes. Were the two to drift, the spec a reader assembles from the
-/// published name would rebuild a different tree.
-#[test]
-fn the_bisection_candidate_records_the_imbalance_it_builds_at() {
-    use crate::decompose::multilevel_hg_bisect::IMBALANCE_PORTFOLIO_RELAXED;
-
-    let c = CATALOG
-        .iter()
-        .find(|c| c.name == "hypergraph-bisect")
-        .expect("the bisection candidate is in the catalog");
-    // The same string the plain-MC trace prints for a realized row as the
-    // `=all` pass prints for a simulated one; that pass dedups on them agreeing.
-    assert_eq!(
-        c.param,
-        Some(format!("imbalance={IMBALANCE_PORTFOLIO_RELAXED:.2}").as_str())
-    );
-    match crate::spec::parse_vtree_spec(&candidate_spec(c.name, c.param))
-        .expect("a valid spec")
-        .param
-    {
-        crate::spec::parse::SpecParam::Imbalance(v) => assert_eq!(v, IMBALANCE_PORTFOLIO_RELAXED),
-        _ => panic!("the bisection spec's param is an imbalance"),
     }
 }
 
@@ -855,14 +785,13 @@ fn the_primal_edge_count_is_the_length_of_the_primal_edge_list() {
     );
 }
 
-/// Over the cap only the primal entries close; the incidence view is never
+/// Over the cap only the primal entry closes; the incidence view is never
 /// counted against it.
 #[test]
-fn a_primal_graph_over_the_cap_closes_only_the_primal_entries() {
-    for name in ["flowcutter-primal", "goatd-primal"] {
-        assert!(view_fits(catalog_entry(name), PRIMAL_VIEW_MAX_EDGES));
-        assert!(!view_fits(catalog_entry(name), PRIMAL_VIEW_MAX_EDGES + 1));
-    }
+fn a_primal_graph_over_the_cap_closes_only_the_primal_entry() {
+    let primal = catalog_entry("flowcutter-primal");
+    assert!(view_fits(primal, PRIMAL_VIEW_MAX_EDGES));
+    assert!(!view_fits(primal, PRIMAL_VIEW_MAX_EDGES + 1));
     for name in ["flowcutter-incidence", "goatd-incidence", "force"] {
         assert!(view_fits(catalog_entry(name), u64::MAX));
     }

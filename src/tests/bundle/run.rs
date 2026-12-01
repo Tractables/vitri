@@ -109,23 +109,15 @@ fn a_frontend_session_refuses_a_second_prepare() {
 }
 
 #[test]
-fn a_run_owns_the_raw_formula_profile() {
+fn a_run_reports_the_raw_formula_profile() {
     let (formula, meta) = parse(IRREDUCIBLE_WIDER);
     let measured = StructureProfile::measure(&formula);
-    let deliberately_wrong = StructureProfile::from_coefficients(99.0, 99.0);
-    assert_ne!(
-        measured, deliberately_wrong,
-        "the test profile must be wrong"
-    );
-
-    let mut selection = SelectionCtx::plain();
-    selection.source_profile = Some(deliberately_wrong);
-    let produced = run(&formula, &meta, &config(), &selection)
-        .expect("the run must own and measure the raw formula's profile");
+    let produced = run(&formula, &meta, &config(), &SelectionCtx::plain())
+        .expect("the run must measure the raw formula's profile");
 
     assert_eq!(
         produced.source_profile, measured,
-        "the full run must report its own raw-input measurement, not a caller's profile",
+        "the full run must report its own raw-input measurement",
     );
 }
 
