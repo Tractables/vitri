@@ -23,15 +23,10 @@ const DEFAULT_PEAK_TOLERANCE: f64 = 0.10;
 /// a caller varying them is varying one thing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PortfolioKnobs {
-    /// Caller-owned wall history shared by builds in one retry cascade. A fresh
+    /// Caller-owned history shared by builds in one retry cascade. A fresh
     /// default isolates an independent request; cloning the handle deliberately
-    /// shares the most recent measurement across components and retry rungs.
-    ///
-    /// Under a wall-clock deadline, a build entered with no more time left than
-    /// the last build in this history took starts in its capped mode, so a
-    /// shared history makes one build's tree depend on the builds before it.
-    /// No build starts capped this way under a deterministic
-    /// [`ConstructionBudget`](crate::config::ConstructionBudget).
+    /// shares the most recent report across components and retry rungs. A
+    /// build only writes it, so it never changes a tree.
     pub build_history: PortfolioBuildHistory,
 
     /// Seed for the goatd candidate (the FlowCutter candidates seed
@@ -322,10 +317,9 @@ fn parse_skip_names(raw: &str) -> Result<Vec<&'static str>, crate::error::VitriE
     Ok(names)
 }
 
-/// Real-wall history for portfolio builds that belong to one caller-owned
-/// cascade. Keeping this in the request removes process-order dependence: two
-/// independent callers no longer cap one another because they happen to share
-/// a process.
+/// What the portfolio builds of one caller-owned cascade report: the last
+/// build's wall, winner and scores, and the learned tree's time. Builds share
+/// it only when the caller clones it into their requests.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PortfolioBuildHistory {
     last_build_ms: std::rc::Rc<std::cell::Cell<u64>>,

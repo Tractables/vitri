@@ -412,16 +412,3 @@ pub(crate) fn work_ms_since(start: std::time::Instant) -> u64 {
         .saturating_duration_since(start)
         .as_millis() as u64
 }
-
-/// This build has less room than the last portfolio build in its caller-owned
-/// history actually took.
-///
-/// `was` is a measurement, not a forecast, and `None` before the first build in
-/// the history finishes. A build with more room than the measurement is not
-/// gated, so nothing changes on a run whose builds fit the room left. Without a
-/// deadline `remaining_ms` is `None` and the gate cannot fire at all.
-pub(crate) fn outspent(remaining_ms: Option<i64>, was: Option<u64>) -> bool {
-    remaining_ms
-        .zip(was)
-        .is_some_and(|(left, was)| left > 0 && (left as u64) <= was)
-}

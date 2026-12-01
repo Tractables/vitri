@@ -38,7 +38,7 @@ use std::sync::Arc;
 use super::catalog::{
     Build, CatalogEntry, Gate, Incumbent, Inputs, PORTFOLIO_HEAVY_MAX_VARS, RunState,
     ScoredCandidate, TraceRow, build_flowcutter, build_force, build_goatd, build_minfill,
-    candidate_spec, gate_force, gate_goatd, outspent, work_ms_since,
+    candidate_spec, gate_force, gate_goatd, work_ms_since,
 };
 
 /// Where a component counts as large for the portfolio's FlowCutter spend: above
@@ -397,7 +397,6 @@ pub(crate) fn vtree_from_portfolio(
     // deadline. The wall report at the end compares the spent wall against it.
     let entry_budget_ms = inp.remaining_ms();
     let catalog = walk_order(catalog_with_knobs(&ctx.portfolio.skip), formula);
-    arm_behind_schedule_from_history(&inp, history, &mut run);
     let skipped = walk_catalog(&inp, &mut run, &catalog);
 
     if ctx.portfolio.trace == TraceLevel::All && num_vars <= PORTFOLIO_HEAVY_MAX_VARS {
@@ -489,50 +488,6 @@ fn rank_metric_for(objective: &SelectionObjective) -> crate::candidates::Candida
         SelectionObjective::PeakWidthAll => {
             crate::candidates::CandidateRankMetric::PeakContextWidthAll
         }
-    }
-}
-
-/// A build with less room than the preceding one in this caller-owned history
-/// enters the capped regime at once, rather than discovering it one candidate
-/// too late. The behind-schedule latch trips only after some candidate has
-/// already overspent, so on a build that is short from the start it arms too
-/// late to bound the candidate that spends the room.
-///
-/// Both values are read once, here, and the message below prints those same
-/// locals: a message that re-read the clock would report a state the condition
-/// was never evaluated on.
-///
-/// THE GATE STANDS DOWN under a deterministic construction budget, rather than
-/// being converted to work units, for three reasons:
-///
-///  - What it consults is a wall measurement from a DIFFERENT build in the
-///    caller's explicitly shared cascade. It is reproducible in ownership and
-///    order, but it still cannot honestly be converted into work units.
-///  - The question it answers is already answered better. It exists because a
-///    build cannot otherwise tell how much room it has until a candidate has
-///    overspent; under a unit budget the room IS the budget and is known
-///    exactly at entry, and the fair-share and behind-schedule machinery below
-///    already reads it on the construction clock.
-///  - Standing down costs nothing it was buying: the entry it would have
-///    tightened is bounded by its fair share either way.
-fn arm_behind_schedule_from_history(
-    inp: &Inputs<'_>,
-    history: &super::PortfolioBuildHistory,
-    run: &mut RunState,
-) {
-    let left_ms = inp.remaining_ms();
-    let measured = history.last_build_ms();
-    if !crate::decompose::meter::is_armed() && outspent(left_ms, measured) {
-        // What the uncapped policy would have spent is kept beside the two
-        // numbers that decided: capping is a choice about the tree's quality,
-        // and the counterfactual is what a reader needs to weigh it.
-        diag!(
-            "[portfolio] capped by the last build here ({measured}ms measured, {left}ms left),              uncapped policy wanted {wanted}ms",
-            measured = measured.unwrap_or(0),
-            left = left_ms.unwrap_or(0),
-            wanted = crate::budget::vtree_budget_ms(left_ms.unwrap_or(0).max(0) as u64),
-        );
-        run.behind_schedule = true;
     }
 }
 

@@ -138,8 +138,7 @@ and the timed FlowCutter search stop on a clock even without `--budget-ms`, so
 on a large formula the tree can depend on the machine and its load. `force`,
 the baselines and FlowCutter's step-budgeted spelling (`budget=<N>steps`) read
 no clock. `--budget-ms` also puts the portfolio and the timed FlowCutter search
-on a deadline. Under one, a portfolio build can start capped because an earlier
-build sharing its `PortfolioKnobs::build_history` took longer than it has left.
+on a deadline.
 
 `RunConfig::construction_budget` says what share of the run construction gets.
 `ConstructionBudget::Deterministic` bounds construction by work instead and

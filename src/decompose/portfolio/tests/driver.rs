@@ -551,40 +551,6 @@ fn a_formula_just_below_the_threshold_keeps_the_catalog_order() {
     );
 }
 
-/// A build entered with less room than the last one in its shared history took is
-/// gated on that measurement.
-///
-/// The behind-schedule latch cannot reach this case: it trips only after some
-/// candidate has already overspent, so on a build that is short from the start
-/// it arms too late to bound the candidate that spends the room.
-#[test]
-fn a_build_with_less_room_than_the_last_one_measured_is_gated() {
-    use crate::decompose::portfolio::catalog::outspent;
-    let was = Some(226_751);
-    assert!(outspent(Some(150_000), was));
-    // The boundary is "more room than", so equal room is not more room.
-    assert!(outspent(Some(226_751), was));
-    assert!(!outspent(Some(226_752), was));
-}
-
-/// A build with more room than the measurement is left alone, which is what
-/// keeps a run whose builds fit the room left unchanged.
-#[test]
-fn a_build_with_more_room_than_the_last_one_measured_is_not_gated() {
-    use crate::decompose::portfolio::catalog::outspent;
-    assert!(!outspent(Some(3_500_000), Some(226_751)));
-}
-
-/// Without a measurement or without a deadline there is nothing to gate on.
-#[test]
-fn a_build_with_no_measurement_or_no_deadline_is_not_gated() {
-    use crate::decompose::portfolio::catalog::outspent;
-    assert!(!outspent(Some(150_000), None));
-    assert!(!outspent(None, Some(226_751)));
-    assert!(!outspent(Some(0), Some(226_751)));
-    assert!(!outspent(Some(-5), Some(226_751)));
-}
-
 /// The truncation flag is the skip list, said the other way round: a build that
 /// left a candidate unstarted is the truncated one. Asked of the rule rather
 /// than of a build, so nothing here depends on how fast the machine is.

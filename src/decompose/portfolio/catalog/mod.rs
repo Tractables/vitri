@@ -21,4 +21,4 @@ pub(super) use entry::{
     build_goatd, build_minfill, candidate_spec, gate_force, gate_goatd,
 };
 pub(super) use inputs::Inputs;
-pub(super) use run::{Incumbent, RunState, ScoredCandidate, outspent, work_ms_since};
+pub(super) use run::{Incumbent, RunState, ScoredCandidate, work_ms_since};
