@@ -718,7 +718,9 @@ fn prepare_component_view(
     (sub_formula, comp_show, local_to_outer)
 }
 
-fn graft_with_free_vars(
+/// The vtrees of `comp_vtrees` grafted into one over `num_vars`, with every
+/// variable `in_component` does not mark hung on above them.
+pub(crate) fn graft_with_free_vars(
     comp_vtrees: &[ComponentVtree],
     in_component: &[bool],
     num_vars: u32,

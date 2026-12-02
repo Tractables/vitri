@@ -204,19 +204,12 @@ struct CutTables {
 const CUTRANK_CAP: usize = 4096;
 
 impl CutTables {
-    fn build(
-        vtree: &Vtree,
-        formula: &CnfFormula,
-        layout: &Layout,
-        subtree: &SubtreeTables,
-        clause_at: &[u32],
-        split: bool,
-        cut: bool,
-    ) -> CutTables {
-        let nodes = vtree.num_nodes();
+    /// Every column zero at every one of `nodes` nodes, before either pass
+    /// fills its half.
+    fn zeros(nodes: usize) -> CutTables {
         let zeros = || vec![0u32; nodes];
         let reals = || vec![0f64; nodes];
-        let mut tables = CutTables {
+        CutTables {
             density_subtree: reals(),
             density_total: reals(),
             signed_distinct: zeros(),
@@ -227,14 +220,7 @@ impl CutTables {
             twin_out: zeros(),
             below: zeros(),
             has_cut: vec![false; nodes],
-        };
-        if split {
-            tables.fill_split(vtree, formula, layout, &subtree.clauses, clause_at);
         }
-        if cut {
-            tables.fill_cut(vtree, formula, layout, &subtree.leaves);
-        }
-        tables
     }
 
     /// The clauses bucketed at each node, split across its two children.
@@ -307,12 +293,19 @@ impl CutTables {
     ///
     /// The root has no outside, so it has no cut. The fit saw no row for it and
     /// read zeros there, and these tables leave zeros there too.
+    ///
+    /// The pass reads every variable inside a node at each node above it, and
+    /// its elimination grows with the square of the cut, so it charges the
+    /// construction meter one unit per variable read and per row word written
+    /// or combined: a deterministic budget pays for it as it pays for a graph
+    /// kernel's touches.
     fn fill_cut(
         &mut self,
         vtree: &Vtree,
         formula: &CnfFormula,
         layout: &Layout,
         subtree_leaves: &[u32],
+        cross: &[u32],
     ) {
         let (entry, exit) = layout.intervals();
         let space = (formula.num_vars() as usize).max(vtree.num_vars() as usize);
@@ -320,23 +313,40 @@ impl CutTables {
             return;
         }
         let (leaves, adjacency) = primal_position_graph(vtree, formula, entry, space);
+        // Only a variable that shares a clause can have an edge across a cut,
+        // so the rows are read from these positions alone.
+        let linked: Vec<u32> = (0..leaves.len() as u32)
+            .filter(|&at| !adjacency[at as usize].is_empty())
+            .collect();
 
         let mut rows: FxHashSet<(&[u32], &[u32])> = FxHashSet::default();
-        let mut columns: FxHashSet<&[u32]> = FxHashSet::default();
+        let mut columns: FxHashMap<&[u32], u32> = FxHashMap::default();
         let mut reached: Vec<u32> = Vec::new();
-        let mut seen = vec![false; space];
+        // The column each outside neighbour reached at this node stands in, or
+        // `u32::MAX` when it is not reached.
+        let mut column = vec![u32::MAX; space];
         let mut scratch = RankScratch::default();
+        let mut read: u64 = 0;
         for (node, _left, _right) in vtree.internal_bottomup() {
             if node == vtree.root() {
                 continue;
             }
             let t = node.idx();
+            self.below[t] = subtree_leaves[t];
+            self.has_cut[t] = true;
+            // An edge across the cut is a clause with a variable on each side,
+            // so a node no clause crosses has no row, no column and rank zero.
+            if cross[t] == 0 {
+                continue;
+            }
             // `entry`/`exit` number every node of the subtree, not its leaves,
             // so the positions inside come from where its interval falls in
             // the leaf order.
             let (lo, hi) = (entry[t], exit[t]);
             let first = leaves.partition_point(|&(at, _)| at < lo) as u32;
             let last = leaves.partition_point(|&(at, _)| at < hi) as u32;
+            let inside = &linked
+                [linked.partition_point(|&at| at < first)..linked.partition_point(|&at| at < last)];
             // Only a variable with an edge across the cut has a row or a column,
             // so each node is read from the variables inside it and from the
             // outside neighbours those reach, rather than from the whole space:
@@ -350,7 +360,7 @@ impl CutTables {
             // and the pair stands for the row without copying it.
             rows.clear();
             reached.clear();
-            for v in first..last {
+            for &v in inside {
                 let neighbours = adjacency[v as usize].as_slice();
                 let (from, to) = cut_interval_run(neighbours, first, last);
                 let row = (&neighbours[..from], &neighbours[to..]);
@@ -361,29 +371,38 @@ impl CutTables {
                 // neighbours, so only a row met for the first time adds any.
                 if rows.insert(row) {
                     for &n in row.0.iter().chain(row.1) {
-                        if !seen[n as usize] {
-                            seen[n as usize] = true;
+                        if column[n as usize] == u32::MAX {
+                            column[n as usize] = 0;
                             reached.push(n);
                         }
                     }
                 }
             }
+            // Outside neighbours with the same inside neighbourhood are equal
+            // columns of the adjacency, and the rank counts each such class
+            // once, so the elimination runs over the classes rather than over
+            // the whole variable space.
             columns.clear();
             for &u in &reached {
-                seen[u as usize] = false;
                 let neighbours = adjacency[u as usize].as_slice();
                 let (from, to) = cut_interval_run(neighbours, first, last);
-                columns.insert(&neighbours[from..to]);
+                let next = columns.len() as u32;
+                column[u as usize] = *columns.entry(&neighbours[from..to]).or_insert(next);
             }
-            self.below[t] = subtree_leaves[t];
             self.twin_in[t] = rows.len() as u32;
             self.twin_out[t] = columns.len() as u32;
             self.cutrank[t] = scratch.rank(
-                rows.iter().map(|&(low, high)| low.iter().chain(high)),
-                space,
+                rows.iter().map(|&(low, high)| {
+                    low.iter().chain(high).map(|&n| column[n as usize])
+                }),
+                columns.len(),
             );
-            self.has_cut[t] = true;
+            for &u in &reached {
+                column[u as usize] = u32::MAX;
+            }
+            read += (inside.len() + reached.len()) as u64;
         }
+        crate::decompose::meter::charge(read + scratch.words);
     }
 }
 
@@ -411,10 +430,9 @@ fn primal_position_graph(
     leaves.sort_unstable();
     // Each variable is renamed to its position in that list, and a
     // declared variable the tree has no leaf for to a position past every
-    // leaf, so it stays outside every node. The positions are the bit
-    // positions of the rank, over the declared space. Renaming the
-    // variables one to one changes no count of distinct sets and, being
-    // a reordering of the columns, no rank.
+    // leaf, so it stays outside every node. Renaming the variables one to
+    // one changes no count of distinct sets and, being a reordering of the
+    // columns, no rank.
     let mut position = vec![u32::MAX; space];
     for (at, &(_, var)) in leaves.iter().enumerate() {
         position[var as usize] = at as u32;
@@ -461,25 +479,29 @@ struct RankScratch {
     used: Vec<usize>,
     /// The row being reduced.
     row: Vec<u64>,
+    /// Row words written or combined so far, which is what the elimination
+    /// does per unit of the construction meter.
+    words: u64,
 }
 
 impl RankScratch {
     /// The GF(2) rank of `rows`, counted to [`CUTRANK_CAP`] and no further.
     ///
-    /// A row is a set of bit positions, which becomes a bit vector over the whole
-    /// variable space. Each row is reduced against the basis by its leading bit
+    /// A row is a set of bit positions below `space`, which becomes a bit
+    /// vector of that width. Each row is reduced against the basis by its leading bit
     /// until it either lands on a bit no basis vector leads with, and joins the
     /// basis, or reaches zero, and does not.
-    fn rank<'a, I, R>(&mut self, rows: I, space: usize) -> u32
+    fn rank<I, R>(&mut self, rows: I, space: usize) -> u32
     where
         I: Iterator<Item = R>,
-        R: IntoIterator<Item = &'a u32>,
+        R: IntoIterator<Item = u32>,
     {
         let RankScratch {
             at,
             basis,
             used,
             row,
+            words: work,
         } = self;
         let words = space.div_ceil(64);
         for &bit in used.iter() {
@@ -493,7 +515,8 @@ impl RankScratch {
         for members in rows {
             row.clear();
             row.resize(words, 0);
-            for &v in members {
+            *work += words as u64;
+            for v in members {
                 row[v as usize / 64] |= 1 << (v as usize % 64);
             }
             while let Some(pivot) = leading_bit(row) {
@@ -514,6 +537,7 @@ impl RankScratch {
                 for (word, other) in row.iter_mut().zip(&basis[slot as usize]) {
                     *word ^= other;
                 }
+                *work += words as u64;
             }
             if rank >= CUTRANK_CAP {
                 return CUTRANK_CAP as u32;
@@ -585,8 +609,16 @@ impl Tables {
         let subtree = subtree_tables(vtree, &clause_at);
         let boundaries =
             child_boundary_features(vtree, &tight, &outside.widths, &outside.sibling_overlap);
-        let cut = (split || cut)
-            .then(|| CutTables::build(vtree, formula, &layout, &subtree, &clause_at, split, cut));
+        let cut = (split || cut).then(|| {
+            let mut tables = CutTables::zeros(vtree.num_nodes());
+            if split {
+                tables.fill_split(vtree, formula, &layout, &subtree.clauses, &clause_at);
+            }
+            if cut {
+                tables.fill_cut(vtree, formula, &layout, &subtree.leaves, &cross);
+            }
+            tables
+        });
         Tables {
             layout,
             ctx_in,

@@ -209,7 +209,7 @@ fn cut_by_whole_space(vtree: &Vtree, formula: &CnfFormula) -> Vec<Option<(u32, u
                 columns.insert(restricted);
             }
         }
-        let rank = scratch.rank(rows.iter(), space);
+        let rank = scratch.rank(rows.iter().map(|row| row.iter().copied()), space);
         out[t] = Some((
             rank,
             rows.len() as u32,
