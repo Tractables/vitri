@@ -6,7 +6,6 @@
 use crate::candidates::CandidateRankMetric;
 use crate::cnf::CnfFormula;
 use crate::decompose::{ConversionMemo, ConversionRequest, Reading};
-use crate::score::agg::AggModel;
 
 use super::run::work_ms_since;
 
@@ -54,13 +53,6 @@ pub(crate) struct Inputs<'a> {
     /// What the conversions of this build's candidates keep between them, all
     /// of them over `formula`. `None` leaves each conversion a memo of its own.
     pub(crate) memo: Option<&'a ConversionMemo<'a>>,
-    /// The ranker this build selects on, or `None` when it selects on the
-    /// structural cost alone: `VITRI_SCORE_AGG=cost`, a caller that turned
-    /// [`super::super::PortfolioKnobs::ranker`] off, or projected selection. Set,
-    /// every candidate is scored by it as well as by the cost and the driver
-    /// takes its argmin once the catalog is in; unset, no aggregate is
-    /// computed at all.
-    pub(crate) score_agg: Option<&'a AggModel>,
 }
 
 impl<'a> Inputs<'a> {

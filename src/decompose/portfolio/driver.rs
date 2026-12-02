@@ -162,49 +162,61 @@ pub(super) fn greedy_index(values: impl IntoIterator<Item = f64>) -> Option<usiz
     choose(values.into_iter().enumerate(), Rule::Lowest).map(|(i, _)| i)
 }
 
-/// The ranker's pick, and the diagnostics line that reports it against the
-/// cost's, so a run under a trace is readable for moved picks.
-pub(super) fn select_agg(cands: &[ScoredCandidate], margin: Option<f64>) -> Option<usize> {
-    let agg_of = |c: &ScoredCandidate| {
-        c.agg
-            .as_ref()
-            .and_then(crate::score::agg::AggScore::scalar)
-            .expect("the ranker scores every candidate or none of them, before selection")
-    };
+/// The cost pick, and for each candidate whether it is in the ranker's field:
+/// within `margin` of the cost pick's cost. A margin leaves the cost pick in
+/// the field whatever it does to the rest, so the field is never empty and the
+/// ranker can only move the pick to a tree the cost already rates close.
+/// `None` as the margin is the field unnarrowed; `None` returned means no
+/// candidates.
+fn ranker_field(cands: &[ScoredCandidate], margin: Option<f64>) -> Option<(usize, Vec<bool>)> {
     let at_cost = greedy_index(cands.iter().map(|c| c.stats.cost))?;
-    let by_cost = &cands[at_cost];
-    // A margin leaves the cost pick eligible whatever it does to the rest, so
-    // the field is never empty and the ranker can only move the pick to a tree
-    // the cost already rates close. `None` is the field unnarrowed.
-    let eligible = |i: usize, c: &ScoredCandidate| match margin {
-        None => true,
-        Some(m) => i == at_cost || c.stats.cost <= by_cost.stats.cost + m,
+    let floor = cands[at_cost].stats.cost;
+    let field = cands
+        .iter()
+        .enumerate()
+        .map(|(i, c)| match margin {
+            None => true,
+            Some(m) => i == at_cost || c.stats.cost <= floor + m,
+        })
+        .collect();
+    Some((at_cost, field))
+}
+
+/// The ranker's pick, and the diagnostics line that reports it against the
+/// cost's, so a run under a trace is readable for moved picks. A field of one
+/// is the cost pick, and the ranker has scored nothing.
+pub(super) fn select_agg(cands: &[ScoredCandidate], margin: Option<f64>) -> Option<usize> {
+    let agg_of = |c: &ScoredCandidate| c.agg.as_ref().and_then(crate::score::agg::AggScore::scalar);
+    let (at_cost, field) = ranker_field(cands, margin)?;
+    let k = field.iter().filter(|&&e| e).count();
+    let at = if k == 1 {
+        at_cost
+    } else {
+        // Outside the field a candidate scores NaN, which the greedy never
+        // picks: the same tie rule as an unnarrowed field, over a shorter list.
+        greedy_index(cands.iter().zip(&field).map(|(c, &e)| {
+            if e {
+                agg_of(c).expect("the ranker scores every candidate when the field holds two")
+            } else {
+                f64::NAN
+            }
+        }))?
     };
-    // An ineligible candidate scores NaN, which the greedy never picks: the same
-    // tie rule as an unnarrowed field, over a shorter list.
-    let at = greedy_index(
-        cands
-            .iter()
-            .enumerate()
-            .map(|(i, c)| if eligible(i, c) { agg_of(c) } else { f64::NAN }),
-    )?;
+    let shown =
+        |c: &ScoredCandidate| agg_of(c).map_or_else(|| "-".to_string(), |a| format!("{a:.6}"));
     let picked = &cands[at];
+    let by_cost = &cands[at_cost];
     crate::diagnostics::diag!(
-        "[agg-pick] {component} picked {pspec} agg={pagg:.6} cost={pcost:.6} \
-         margin={margin} eligible={k}/{n} ; cost pick {cspec} agg={cagg:.6} cost={ccost:.6}",
+        "[agg-pick] {component} picked {pspec} agg={pagg} cost={pcost:.6} \
+         margin={margin} eligible={k}/{n} ; cost pick {cspec} agg={cagg} cost={ccost:.6}",
         component = component_label(),
         pspec = candidate_spec(picked.name, picked.param),
-        pagg = agg_of(picked),
+        pagg = shown(picked),
         pcost = picked.stats.cost,
         margin = margin.map_or_else(|| "-".to_string(), |m| format!("{m:.6}")),
-        k = cands
-            .iter()
-            .enumerate()
-            .filter(|&(i, c)| eligible(i, c))
-            .count(),
         n = cands.len(),
         cspec = candidate_spec(by_cost.name, by_cost.param),
-        cagg = agg_of(by_cost),
+        cagg = shown(by_cost),
         ccost = by_cost.stats.cost,
     );
     Some(at)
@@ -403,15 +415,7 @@ pub(crate) fn vtree_from_portfolio(
     // Every candidate converts a decomposition of this one formula, and their
     // readings meet many of the same trees and bags.
     let memo = crate::decompose::ConversionMemo::new(formula);
-    let inp = build_portfolio_inputs(
-        formula,
-        reading,
-        ctx,
-        limits,
-        effort_scale,
-        &memo,
-        score_agg,
-    );
+    let inp = build_portfolio_inputs(formula, reading, ctx, limits, effort_scale, &memo);
 
     let mut run = RunState::new(reduced_steps, iters);
 
@@ -427,13 +431,14 @@ pub(crate) fn vtree_from_portfolio(
         trace_hg_bisect_family(formula, effort_scale, limits.deadline)?;
     }
 
-    // The boosted ranker scores candidates against each other, so each one
-    // carried its inputs through the walk and gets its score here, once every
-    // sibling is built.
+    // The ranker scores once every sibling is built, because the boosted kind
+    // scores candidates against each other, and only when the cost margin
+    // leaves it two or more to choose from.
     if let Some(model) = score_agg
-        && model.is_pairwise()
+        && let Selection::Ranked { margin } = rule
+        && ranker_field(&cands, margin).is_some_and(|(_, f)| f.iter().filter(|&&e| e).count() > 1)
     {
-        score_pairwise_candidates(model, &mut cands, ctx.portfolio.pairwise_weighting);
+        score_ranked_candidates(model, &inp, &mut cands, ctx.portfolio.pairwise_weighting);
     }
     let winner = with_preference(&cands, select(&cands, rule), ctx.portfolio.prefer.as_ref())?;
 
@@ -477,7 +482,6 @@ fn build_portfolio_inputs<'a>(
     limits: &BuildLimits,
     effort_scale: f64,
     memo: &'a crate::decompose::ConversionMemo,
-    score_agg: Option<&'a crate::score::agg::AggModel>,
 ) -> Inputs<'a> {
     let t_build = crate::decompose::meter::now();
     let peak_mode = ctx.objective.is_peak();
@@ -503,7 +507,6 @@ fn build_portfolio_inputs<'a>(
         reading,
         conversion_trace: ctx.conversion.trace,
         memo: Some(memo),
-        score_agg,
     }
 }
 
@@ -753,16 +756,34 @@ fn with_preference(
     Ok(selected)
 }
 
-fn score_pairwise_candidates(
+/// Every candidate's ranker score: the linear kind's own, or the boosted
+/// kind's mean over a round robin against every other built candidate.
+fn score_ranked_candidates(
     model: &crate::score::agg::AggModel,
+    inp: &Inputs<'_>,
     cands: &mut [ScoredCandidate],
     weighting: super::PairwiseWeighting,
 ) {
-    let inputs: Vec<&[f64]> = cands
+    use crate::score::agg::AggScore;
+    let scores: Vec<AggScore> = cands
         .iter()
-        .map(|c| match &c.agg {
-            Some(crate::score::agg::AggScore::Inputs(v)) => v.as_slice(),
-            _ => unreachable!("the boosted ranker leaves its inputs on every candidate"),
+        .map(|c| {
+            crate::score::agg::agg_score(&c.vtree, inp.formula, model, inp.show_mask)
+                .expect(crate::score::BUILT_FROM_THIS_FORMULA)
+                .1
+        })
+        .collect();
+    if !model.is_pairwise() {
+        for (c, s) in cands.iter_mut().zip(scores) {
+            c.agg = Some(s);
+        }
+        return;
+    }
+    let inputs: Vec<&[f64]> = scores
+        .iter()
+        .map(|s| match s {
+            AggScore::Inputs(v) => v.as_slice(),
+            AggScore::Scalar(_) => unreachable!("the boosted ranker returns its inputs"),
         })
         .collect();
     let families = match weighting {
@@ -771,7 +792,7 @@ fn score_pairwise_candidates(
     };
     let scores = crate::score::agg::round_robin(model, &inputs, families.as_deref());
     for (c, s) in cands.iter_mut().zip(scores) {
-        c.agg = Some(crate::score::agg::AggScore::Scalar(s));
+        c.agg = Some(AggScore::Scalar(s));
     }
 }
 

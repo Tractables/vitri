@@ -38,6 +38,5 @@ fn inputs<'a>(
         effort_scale: crate::budget::vtree_effort_scale(limits.budget_ms),
         reading: Reading::default(),
         conversion_trace: false,
-        score_agg: None,
     }
 }

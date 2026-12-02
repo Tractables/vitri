@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::decompose::goatd::candidate_param;
 use crate::decompose::{BagMetadata, FcBudget, TdConversion, WallCapMode};
 use crate::score::VtreeScores;
-use crate::score::agg::{AggScore, agg_score};
+use crate::score::agg::AggScore;
 use crate::vtree::Vtree;
 
 use super::entry::CatalogEntry;
@@ -25,9 +25,9 @@ pub(crate) struct ScoredCandidate {
     /// selection needs, so the retained candidate set can report the same five numbers
     /// the selector saw without recomputing any of them.
     pub(crate) stats: VtreeScores,
-    /// The ranker's score for this candidate — or, for the boosted kind, its
-    /// inputs until the component's candidates are all known; `None` when the
-    /// build selects on the cost alone.
+    /// The ranker's score for this candidate, set at selection once the
+    /// component's candidates are all known; `None` when the build selects on
+    /// the cost alone or the cost margin leaves one candidate to pick.
     pub(crate) agg: Option<AggScore>,
     pub(crate) name: &'static str,
     /// The parameter this candidate was built at, carried beside the name so
@@ -259,22 +259,12 @@ fn score_candidate(
     built: TdConversion,
 ) -> ScoredCandidate {
     let TdConversion { vtree, td } = built;
-    let formula = inp.formula;
-    let (stats, agg) = if let Some(model) = inp.score_agg {
-        let (stats, score) = agg_score(&vtree, formula, model, inp.show_mask)
-            .expect(crate::score::BUILT_FROM_THIS_FORMULA);
-        (stats, Some(score))
-    } else {
-        (
-            VtreeScores::compute(&vtree, formula, inp.show_mask)
-                .expect(crate::score::BUILT_FROM_THIS_FORMULA),
-            None,
-        )
-    };
+    let stats = VtreeScores::compute(&vtree, inp.formula, inp.show_mask)
+        .expect(crate::score::BUILT_FROM_THIS_FORMULA);
     ScoredCandidate {
         sel_metric: inp.rank_metric.value(&stats),
         stats,
-        agg,
+        agg: None,
         name: entry.name,
         param: candidate_param(index),
         vtree,
