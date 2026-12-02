@@ -392,9 +392,8 @@ impl CutTables {
             self.twin_in[t] = rows.len() as u32;
             self.twin_out[t] = columns.len() as u32;
             self.cutrank[t] = scratch.rank(
-                rows.iter().map(|&(low, high)| {
-                    low.iter().chain(high).map(|&n| column[n as usize])
-                }),
+                rows.iter()
+                    .map(|&(low, high)| low.iter().chain(high).map(|&n| column[n as usize])),
                 columns.len(),
             );
             for &u in &reached {
