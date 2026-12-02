@@ -11,7 +11,7 @@
 //! budget every gate here reads the clock that construction work drives
 //! ([`crate::decompose::meter`]) rather than the wall: which entries are
 //! attempted, what each is scheduled, whether one overran, and whether the
-//! projected large-component cap has been spent. The same formula at the same
+//! projected FlowCutter cap has been spent. The same formula at the same
 //! unit budget therefore considers the same candidates in the same order and
 //! selects the same vtree on every machine.
 //!
@@ -41,18 +41,11 @@ use super::catalog::{
     gate_goatd, work_ms_since,
 };
 
-/// FlowCutter's step budget for each decomposition entry of a component of at
-/// most [`LARGE_COMPONENT_VARS`] variables, before the effort scale.
+/// FlowCutter's step budget for each decomposition entry, before the effort
+/// scale.
 pub(super) const PORTFOLIO_STEPS: i64 = 150_000;
-/// The step budget above [`LARGE_COMPONENT_VARS`] variables.
-const LARGE_COMPONENT_STEPS: i64 = 50_000;
 /// FlowCutter iterations for each decomposition entry, before the effort scale.
 pub(super) const PORTFOLIO_ITERS: i32 = 15;
-
-/// Where a component counts as large for the portfolio's FlowCutter spend: above
-/// it every candidate's step budget drops, and under projected selection
-/// `flowcutter-primal` also takes the caller's wall cap.
-const LARGE_COMPONENT_VARS: u32 = 2000;
 
 /// The wall one catalog entry gets when the construction deadline is already
 /// spent and nothing has been built: [`crate::budget::LAST_ATTEMPT_MS`], which
@@ -327,20 +320,14 @@ pub(super) fn walk_order(
 }
 
 /// The FlowCutter search this build runs its decomposition entries at: the
-/// steps a component of `num_vars` variables is allowed, and the iterations
-/// over them, both scaled by `effort_scale`.
+/// steps and the iterations over them, both scaled by `effort_scale`.
 ///
 /// Each scales by the square root of the multiplier, so the work the pair
 /// stands for grows with it rather than with its square.
-fn flowcutter_effort(num_vars: u32, effort_scale: f64) -> (i64, i32) {
+fn flowcutter_effort(effort_scale: f64) -> (i64, i32) {
     let root = effort_scale.sqrt();
-    let steps = if num_vars <= LARGE_COMPONENT_VARS {
-        PORTFOLIO_STEPS
-    } else {
-        LARGE_COMPONENT_STEPS
-    };
     (
-        (steps as f64 * root) as i64,
+        (PORTFOLIO_STEPS as f64 * root) as i64,
         (f64::from(PORTFOLIO_ITERS) * root).round().max(1.0) as i32,
     )
 }
@@ -391,11 +378,11 @@ pub(crate) fn vtree_from_portfolio(
     let num_vars = validate_portfolio_entry(formula, ctx)?;
 
     let effort_scale = crate::budget::vtree_effort_scale(limits.budget_ms);
-    let (reduced_steps, iters) = flowcutter_effort(num_vars, effort_scale);
+    let (reduced_steps, iters) = flowcutter_effort(effort_scale);
 
     // Two readings of one moment. The real one is a MEASUREMENT, and backs the
     // wall this build reports when it is done. The construction clock's is what
-    // the projected large-component cap is measured against, because that cap
+    // the projected FlowCutter cap is measured against, because that cap
     // decides which entries are attempted at all — and a decision about which
     // tree comes out has to be reproducible.
     let t_build_real = std::time::Instant::now();
@@ -494,11 +481,9 @@ fn build_portfolio_inputs<'a>(
 ) -> Inputs<'a> {
     let t_build = crate::decompose::meter::now();
     let peak_mode = ctx.objective.is_peak();
-    let num_vars = formula.num_vars();
     // Bounds `flowcutter-primal` (see `RunState::fc_time_cap_ms`) only under
-    // projected selection on a large component, where the step budget has
-    // already dropped; uncapped everywhere else.
-    let flowcutter_cap_ms = if peak_mode && num_vars > LARGE_COMPONENT_VARS {
+    // projected selection; uncapped everywhere else.
+    let flowcutter_cap_ms = if peak_mode {
         ctx.portfolio.flowcutter_cap_ms
     } else {
         None

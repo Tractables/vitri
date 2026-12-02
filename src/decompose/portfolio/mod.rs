@@ -40,9 +40,8 @@ pub struct PortfolioKnobs {
     pub trace: TraceLevel,
 
     /// Wall-clock cap in milliseconds on the FlowCutter primal candidate under
-    /// projected selection, applied only to components above two thousand
-    /// variables. `None` (the default) leaves the candidate fully deterministic
-    /// and step-budgeted. A cap makes it anytime, which lets a dense projected
+    /// projected selection. `None` (the default) leaves the candidate fully
+    /// deterministic and step-budgeted. A cap makes it anytime, which lets a dense projected
     /// component hand its remaining budget to later work instead of spending
     /// all of it here — at the price of a candidate whose output depends on
     /// machine speed.

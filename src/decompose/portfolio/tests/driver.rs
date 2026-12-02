@@ -371,7 +371,7 @@ fn a_build_behind_schedule_is_capped_at_its_share_and_searches_tight() {
     assert_eq!(run.fc_cap_mode(&inp), crate::decompose::WallCapMode::Tight);
 }
 
-/// The projected large-component cap composes with the rest and, like the
+/// The projected FlowCutter cap composes with the rest and, like the
 /// behind-schedule share, means the wall is expected to bite.
 #[test]
 fn the_projected_component_cap_tightens_the_search_it_bounds() {

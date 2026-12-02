@@ -157,7 +157,7 @@ impl RunState {
     /// - `cand_cap_ms`, this entry's fair share, once `behind_schedule` has
     ///   latched. That is the scheduling tightening the latch has always
     ///   applied; it no longer decides whether a cap exists at all.
-    /// - the caller's projected large-component cap;
+    /// - the caller's projected FlowCutter cap;
     /// - under a deadline, for every FlowCutter build after the first, the
     ///   time the first one's decomposition took, or
     ///   [`LATER_FLOWCUTTER_MIN_MS`] when that is more. The views decompose
@@ -189,7 +189,7 @@ impl RunState {
     /// build is already in the regime where finishing beats searching:
     /// - `behind_schedule` — some entry has already overrun its fair share, or
     ///   this is the one attempt a spent deadline allows;
-    /// - `flowcutter_cap_ms` — the projected large-component cap, whose whole
+    /// - `flowcutter_cap_ms` — the projected FlowCutter cap, whose whole
     ///   purpose is to cut a grinding `flowcutter-primal` short.
     ///
     /// Any other wall gets a search identical to the unbounded one, and stops it
@@ -290,7 +290,7 @@ fn score_candidate(
 /// expressed through this function is a bound on what the build DOES; without
 /// one it is `start.elapsed()` and the bound is the wall it always was. Every
 /// portfolio bound that decides how hard the search tries — the projected
-/// large-component cap, the behind-schedule latch — is measured with it, so all
+/// FlowCutter cap, the behind-schedule latch — is measured with it, so all
 /// of them change currency together and none can be left reading the other
 /// clock.
 pub(crate) fn work_ms_since(start: std::time::Instant) -> u64 {
