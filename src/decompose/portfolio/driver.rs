@@ -261,10 +261,10 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
 
 /// What a build gets when its budget is spent before any entry has built a
 /// tree: FlowCutter declines a graph whose setup alone costs more than its
-/// budget, and min-fill does not. Past a deterministic build's wall backstop
-/// nothing stands in, since building and scoring min-fill on a large formula
-/// takes longer than any run has left. Outside the catalog, so no walk reaches
-/// it any other way.
+/// budget, and min-fill does not. It runs past a deterministic build's wall
+/// backstop too, because a construction that answers with no tree fails the
+/// run, and a tree built late does not. Outside the catalog, so no walk
+/// reaches it any other way.
 pub(super) const LAST_RESORT: CatalogEntry = CatalogEntry {
     name: crate::decompose::MINFILL_SPEC,
     view: Some(GraphKind::Primal),
@@ -621,7 +621,7 @@ fn walk_catalog(
     for (i, c) in catalog.iter().enumerate() {
         if inp.out_of_time() {
             skipped.extend(catalog[i..].iter().map(|c| c.name));
-            if !run.holds_a_candidate() && !crate::decompose::meter::past_backstop() {
+            if !run.holds_a_candidate() {
                 diag!(
                     "[portfolio] deadline spent with nothing built; falling back to {}",
                     LAST_RESORT.name,
