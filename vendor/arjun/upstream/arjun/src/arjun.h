@@ -1840,10 +1840,9 @@ public:
      * count-preserving result: between the steps of standalone_elim_to_file,
      * at the top of the backward/extend per-variable loops (both of which
      * already re-derive their sampling set on exit), and — through
-     * SATSolver::set_deadline — at the existing budget-exhausted abort paths
-     * of the sspp oracle, the cadiback backbone, long-clause distillation
-     * and the fast backward search (which keeps every candidate it has not
-     * proven defined, as when it runs out of conflicts). Finalization work
+     * SATSolver::set_deadline — at the existing budget-exhausted exits of
+     * the CryptoMiniSat and cadiback steps that PROVENANCE.md (at the top of
+     * the vendored tree) lists. Finalization work
      * (renumbering, sampling-set cleanup, the CNF read-back) is NEVER gated,
      * so the returned SimplifiedCNF is always internally consistent.
      *

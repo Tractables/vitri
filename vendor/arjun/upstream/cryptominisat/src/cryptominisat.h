@@ -127,14 +127,12 @@ namespace CMSat {
          */
         void set_max_confl(uint64_t max_confl);
         /**
-         * Wall-clock deadline for the four components that no other limit
-         * reaches: the sspp oracle (oracle-vivif / oracle-sparsify), the
-         * cadiback backbone, the fast backward search (find_fast_backw) and
-         * long-clause distillation (distill-cls and its variants). All four
-         * are bounded today only by an OPERATION budget (mems / conflicts /
-         * propagations) whose wall-per-operation rate varies by orders of
-         * magnitude across instances, so none can be given a wall bound
-         * through set_max_time / set_timeout_all_calls.
+         * Wall-clock deadline for the steps that no other limit reaches in
+         * wall time (PROVENANCE.md at the top of the vendored tree lists
+         * them). Each is bounded only by an OPERATION budget (mems /
+         * conflicts / propagations) whose wall-per-operation rate varies by
+         * orders of magnitude across instances, so none can be given a wall
+         * bound through set_max_time / set_timeout_all_calls.
          *
          * `abs_deadline` is ABSOLUTE CLOCK_MONOTONIC seconds, i.e. a value
          * comparable to real_time_sec(); pass
@@ -142,11 +140,11 @@ namespace CMSat {
          *
          * Unlike set_max_time() this is sticky: it is never reset by
          * solve()/simplify(), so it survives the ~10 simplify() calls a
-         * preprocessing pipeline issues. When it trips, the oracle, the
-         * backbone, the fast backward search and distillation take their
-         * EXISTING budget-exhausted abort paths, which yield a sound partial
-         * result (fewer clauses vivified/sparsified/distilled, fewer backbone
-         * literals, fewer candidates proven defined) — never a wrong one.
+         * preprocessing pipeline issues. When it trips, each of those steps
+         * takes its EXISTING budget-exhausted exit, which yields a sound
+         * partial result (fewer clauses simplified, fewer variables
+         * eliminated, fewer backbone literals, fewer candidates proven
+         * defined) — never a wrong one.
          */
         void set_deadline(double abs_deadline);
         /**

@@ -69,6 +69,17 @@ The differences are the trimming listed below plus these changes:
   ten seconds or more in one call: past the deadline it stops as it does when
   its propagation budget runs out, leaving the clauses not yet tried as they
   are. It reads the clock at its first clause and then once every 64.
+  Bounded variable elimination (`OccSimplifier::eliminate_vars`, `occ-bve`)
+  and in-tree probing (`InTree::tree_look`, `intree-probe`) stop the same
+  way, leaving the variables not yet tried and the literals not yet probed,
+  and read the clock at their first step and then once every 64. The
+  backbone (`Solver::backbone_simpl`) is not started past the deadline, and
+  CadiBack is not called once the backbone's local search has run into it;
+  that search (`OracleLS::local_search`) and the one in Arjun's extend step
+  (`ls_solver::local_search`, from `SLS::run_alter`) read the clock every
+  4096 flips and stop without a solution, and no further round starts.
+  `Arjun::standalone_elim_to_file` skips its optional steps, extend among
+  them, once the deadline has passed.
   CryptoMiniSat's inprocessing token loops (`Solver::execute_inprocess_strategy`
   and `OccSimplifier::execute_simplifier_strategy`) also stop at the deadline,
   between two tokens, while `SATSolver::set_deadline_ends_simplify` is on

@@ -15,10 +15,9 @@
 //!    preprocessing clock, on a count of propagation work (`clock`),
 //!    checked between the steps of
 //!    `elim_to_file`, at the top of the independent-support and extend loops,
-//!    and at four places otherwise bounded only by *operations*, not time:
-//!    the one CMS solve that walks the independent-support candidates, and
-//!    the existing budget-exhausted abort paths of the CMS oracle, CMS's
-//!    long-clause distillation and the CadiBack backbone. A stage now returns at the deadline with a sound
+//!    and inside the CMS and CadiBack steps otherwise bounded only by
+//!    *operations*, not time, at their existing budget-exhausted exits
+//!    (`vendor/arjun/upstream/PROVENANCE.md` lists them). A stage now returns at the deadline with a sound
 //!    partial reduction instead of overrunning, landing a hair past it (the
 //!    next poll site, plus read-back) — its own outcome class,
 //!    [`BudgetClass::DeadlineCut`], kept, distinct from the uncontrolled

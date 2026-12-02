@@ -308,9 +308,8 @@ class DLL_PUBLIC SolverConf
          * loop — where a trip would suppress the mandatory `must-renumber`
          * token and corrupt a caller that reads the renumbered CNF back out.
          * `deadline` is sticky (never reset) and is polled ONLY inside the
-         * four unbounded-in-wall components, the sspp oracle, the cadiback
-         * backbone, the fast backward search and long-clause distillation,
-         * all of which already have exercised partial-result abort paths.
+         * steps unbounded in wall time that PROVENANCE.md (at the top of the
+         * vendored tree) lists, at their existing partial-result exits.
          */
         double   deadline;
         /**

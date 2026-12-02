@@ -101,12 +101,11 @@ void arjun_shim_set_oracle_mult(ArjunShim *s, double mult);
  * elim_to_file (each step is a count-preserving rewrite, so every boundary is
  * a checkpoint), at the top of the independent-support and extend loops (both
  * re-derive their sampling set on exit, so the support comes back
- * larger-but-valid), and at the existing budget-exhausted abort paths of the
- * CryptoMiniSat oracle, CryptoMiniSat's long-clause distillation, the
- * CadiBack backbone and the CryptoMiniSat search that walks the
- * independent-support candidates (fewer clauses proven redundant or
- * distilled, fewer backbone literals proven, fewer candidates proven defined
- * — never a wrong one). Arjun's finalization (sampling-set cleanup, renumbering,
+ * larger-but-valid), and at the existing budget-exhausted exits of the
+ * CryptoMiniSat and CadiBack steps that upstream/PROVENANCE.md lists (fewer
+ * clauses proven redundant or simplified, fewer variables eliminated, fewer
+ * backbone literals proven, fewer candidates proven defined — never a wrong
+ * one). Arjun's finalization (sampling-set cleanup, renumbering,
  * the CNF read-back) is never gated, so the (clauses, sampl_vars, multiplier)
  * triple this shim reads back is internally consistent whether or not the
  * deadline fired. */
