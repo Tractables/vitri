@@ -8,7 +8,6 @@
 use std::time::{Duration, Instant};
 
 use super::shim::ArjunLib;
-use crate::preprocess::meter::RUNAWAY_FACTOR;
 
 /// Work units per millisecond of a reduction's budget on the work clock: what
 /// an otherwise idle machine counts in a millisecond of the reduction.
@@ -62,15 +61,15 @@ pub(super) const WORK: [(&str, f64); WORK_KINDS] = [
 pub(crate) enum ArjunDeadline {
     /// At this wall instant.
     Wall(Instant),
-    /// After `budget` on the work clock, or at the wall instant `wall`,
-    /// whichever comes first. The stages read only the work clock until the
-    /// wall instant passes, so a reduction that ends before it makes the same
-    /// decisions on any machine.
+    /// After `budget` on the work clock, or at the wall instant `wall` if
+    /// there is one, whichever comes first. The stages read only the work
+    /// clock until the wall instant passes, so a reduction that ends before it
+    /// makes the same decisions on any machine.
     Work {
         /// The budget, in milliseconds of work at [`UNITS_PER_MS`].
         budget: Duration,
-        /// The wall stop: a runaway reduction ends here with work left.
-        wall: Instant,
+        /// The run's deadline: the reduction ends here with work left.
+        wall: Option<Instant>,
     },
 }
 
@@ -94,22 +93,20 @@ pub(super) struct WorkClockReading {
 }
 
 impl ArjunDeadline {
-    /// The work clock deadline for a reduction starting now with `budget`,
-    /// stopped in wall time at the deterministic preprocessing phases'
-    /// runaway multiple of the budget or at `backstop`, whichever comes first.
+    /// The work clock deadline for a reduction with `budget`, stopped in wall
+    /// time at `backstop`, the run's deadline, if there is one.
     pub(crate) fn work(budget: Duration, backstop: Option<Instant>) -> Self {
-        let wall = Instant::now() + budget.saturating_mul(RUNAWAY_FACTOR);
         ArjunDeadline::Work {
             budget,
-            wall: crate::budget::earliest(Some(wall), backstop).unwrap_or(wall),
+            wall: backstop,
         }
     }
 
     /// The wall instant the reduction is stopped at however much work it has
-    /// left.
-    pub(crate) fn wall(self) -> Instant {
+    /// left, if any.
+    pub(crate) fn wall(self) -> Option<Instant> {
         match self {
-            ArjunDeadline::Wall(deadline) => deadline,
+            ArjunDeadline::Wall(deadline) => Some(deadline),
             ArjunDeadline::Work { wall, .. } => wall,
         }
     }
@@ -117,12 +114,9 @@ impl ArjunDeadline {
     /// Put `a`'s deadlines on this clock. Call before setting any of them; the
     /// work clock starts at `started`, the reduction's start.
     pub(super) fn arm(self, a: &mut ArjunLib, started: Instant) {
-        if let ArjunDeadline::Work { budget, wall } = self {
-            // The shim's wall stop is a multiple of the budget; this one ends
-            // the stages at `wall`.
-            let runaway = wall.saturating_duration_since(started).as_secs_f64()
-                / budget.as_secs_f64().max(1e-3);
-            a.start_work_clock(UNITS_PER_MS, runaway, &WORK.map(|(_, charge)| charge));
+        if let ArjunDeadline::Work { wall, .. } = self {
+            let wall_stop = wall.map(|w| w.saturating_duration_since(started));
+            a.start_work_clock(UNITS_PER_MS, wall_stop, &WORK.map(|(_, charge)| charge));
         }
     }
 

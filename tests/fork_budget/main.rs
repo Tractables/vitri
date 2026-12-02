@@ -56,7 +56,7 @@ fn main() {
     use std::time::Instant;
 
     assert_eq!(
-        run_forked_with_deadline(Instant::now(), || Some(Payload::new(8))),
+        run_forked_with_deadline(Some(Instant::now()), || Some(Payload::new(8))),
         ForkOutcome::Completed(Some(Payload::new(8)))
     );
 }

@@ -221,10 +221,10 @@ pub struct PreprocessPhaseTrace {
     pub spent_units: u64,
     /// Solver outcomes observed inside the phase.
     pub probes: ProbeDecisionCounts,
-    /// Whether the phase took three times `budget_ms` of wall time before its
-    /// charged work reached `budget_units`, so the wall rather than its work
-    /// may have ended it. Only a phase without it makes the same decisions on
-    /// every run of the same input and configuration.
+    /// Whether the run's deadline had passed when the phase finished, so the
+    /// wall rather than its work may have ended it. Only a phase without it
+    /// makes the same decisions on every run of the same input and
+    /// configuration.
     pub wall_capped: bool,
 }
 

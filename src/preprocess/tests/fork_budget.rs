@@ -160,7 +160,7 @@ fn a_process_with_another_thread_runs_the_closure_inline() {
     );
 
     let ran_here = Arc::new(AtomicBool::new(false));
-    let out = run_forked_with_deadline(Instant::now() + Duration::from_secs(30), {
+    let out = run_forked_with_deadline(Some(Instant::now() + Duration::from_secs(30)), {
         let ran_here = Arc::clone(&ran_here);
         move || {
             ran_here.store(true, Ordering::SeqCst);

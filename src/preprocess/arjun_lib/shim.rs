@@ -89,7 +89,7 @@ mod ffi {
         pub(super) fn arjun_shim_stopped_no_progress(s: *mut ArjunShim) -> c_int;
         pub(super) fn arjun_shim_start_work_clock(
             units_per_ms: f64,
-            runaway: f64,
+            wall_stop_ms: f64,
             charge: *const f64,
             n: usize,
         ) -> c_int;
@@ -152,18 +152,24 @@ impl ArjunLib {
     /// Put every deadline and checkpoint set after this call on the work
     /// clock until this handle is dropped: a millisecond is `units_per_ms`
     /// units, a unit of each kind of work is charged its entry of `charge`,
-    /// and a deadline also passes once the wall time since this call is
-    /// `runaway` times the deadline.
+    /// and every deadline also passes once the wall time since this call
+    /// reaches `wall_stop`, if any.
     pub(in crate::preprocess) fn start_work_clock(
         &mut self,
         units_per_ms: f64,
-        runaway: f64,
+        wall_stop: Option<Duration>,
         charge: &[f64; WORK_KINDS],
     ) {
+        let wall_stop_ms = wall_stop.map_or(f64::INFINITY, |w| w.as_secs_f64() * 1000.0);
         // SAFETY: plain values and a live array of `WORK_KINDS` entries the
         // shim only reads; the clock is the shim's own thread state.
         let ok = unsafe {
-            ffi::arjun_shim_start_work_clock(units_per_ms, runaway, charge.as_ptr(), WORK_KINDS)
+            ffi::arjun_shim_start_work_clock(
+                units_per_ms,
+                wall_stop_ms,
+                charge.as_ptr(),
+                WORK_KINDS,
+            )
         };
         assert!(
             ok != 0,

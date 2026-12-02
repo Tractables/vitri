@@ -193,19 +193,18 @@ fn finish_forked<T>(
     label: &str,
     outcome: ForkOutcome<Option<T>>,
     started: Instant,
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> Option<T> {
     match outcome {
         ForkOutcome::Completed(r) => r,
         ForkOutcome::Killed { .. } => {
-            giveup(
-                label,
-                format_args!("hard-killed at deadline"),
-                Spent::ElapsedOfBudget(
-                    started.elapsed(),
-                    deadline.saturating_duration_since(started),
-                ),
-            );
+            let spent = match deadline {
+                Some(d) => {
+                    Spent::ElapsedOfBudget(started.elapsed(), d.saturating_duration_since(started))
+                }
+                None => Spent::Elapsed(started.elapsed()),
+            };
+            giveup(label, format_args!("hard-killed at deadline"), spent);
             None
         }
         ForkOutcome::Failed(why) => {

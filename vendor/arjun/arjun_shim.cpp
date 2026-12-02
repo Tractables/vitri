@@ -181,10 +181,10 @@ int arjun_shim_stopped_no_progress(ArjunShim *s) {
     return s->arjun->stopped_no_progress() ? 1 : 0;
 }
 
-int arjun_shim_start_work_clock(double units_per_ms, double runaway, const double *charge,
+int arjun_shim_start_work_clock(double units_per_ms, double wall_stop_ms, const double *charge,
                                 size_t n) {
     if (n != (size_t)CMSat::work_kinds) return 0;
-    CMSat::start_work_clock(units_per_ms * 1000.0, runaway, charge);
+    CMSat::start_work_clock(units_per_ms * 1000.0, wall_stop_ms / 1000.0, charge);
     return 1;
 }
 

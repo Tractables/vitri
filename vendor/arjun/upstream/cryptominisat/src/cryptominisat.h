@@ -375,8 +375,8 @@ namespace CMSat {
      * start_work_clock(); from then on, work seconds since that call: each
      * kind of work counted (work_clock.h, WorkKind) times its entry in
      * `charge` (work_kinds entries), summed and divided by `units_per_sec`. A
-     * deadline then also passes once the wall time since the call reaches
-     * `runaway` times the deadline. The clock is one per thread.
+     * deadline then also passes once the wall seconds since the call reach
+     * `wall_stop` (infinity for none). The clock is one per thread.
      */
     static constexpr int work_kinds = 29;
     struct WorkClockReading {
@@ -385,7 +385,7 @@ namespace CMSat {
         uint64_t counts[work_kinds] = {};
         bool wall_stopped = false;
     };
-    void start_work_clock(double units_per_sec, double runaway, const double* charge);
+    void start_work_clock(double units_per_sec, double wall_stop, const double* charge);
     void stop_work_clock();
     // Now, on that clock.
     double deadline_clock_now();

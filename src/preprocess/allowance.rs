@@ -55,12 +55,9 @@ impl Allowance {
     }
 
     /// The wall instant work begun at `started` within the allowance stops at.
-    /// Under the wall clock that is the end of the allowance. Charged work is
-    /// only an estimate of wall time: on a formula whose solver calls each run
-    /// to their conflict cap, a call costs far more wall than its propagations
-    /// are charged. So under charged work it stops at the phases' runaway wall
-    /// ([`PreprocessMeter::phase_stop`]) or at the deadline, whichever comes
-    /// first. Work the stop never reached is the same on every machine.
+    /// Under the wall clock that is the end of the allowance; under charged
+    /// work it is the run's deadline ([`PreprocessMeter::phase_stop`]). Work
+    /// the deadline never reached is the same on every machine.
     pub(crate) fn wall_stop(&self, started: Instant) -> Option<Instant> {
         PreprocessMeter::new(self.clock)
             .with_backstop(self.deadline)

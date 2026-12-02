@@ -38,11 +38,10 @@ fn work_clock_reductions_repeat_and_keep_the_count() {
     let expected = brute_force_mc(&f);
     for budget in [Duration::from_millis(1), Duration::from_secs(5)] {
         let run = || {
-            // A wall stop far off, so only the work decides.
-            let wall = Instant::now() + Duration::from_secs(60);
+            // No wall stop, so only the work decides.
             reduce_anytime(
                 &f,
-                ArjunDeadline::Work { budget, wall },
+                ArjunDeadline::Work { budget, wall: None },
                 ArjunOptions::default(),
                 /*force_no_sbva=*/ false,
             )
@@ -216,7 +215,7 @@ fn a_far_budget_reduces_the_same_on_the_work_clock_and_the_wall_clock() {
         &formula,
         ArjunDeadline::Work {
             budget,
-            wall: Instant::now() + budget,
+            wall: Some(Instant::now() + budget),
         },
         ArjunOptions::default(),
         /*no_sbva_call=*/ false,
