@@ -157,47 +157,44 @@ pub(super) fn clause_occurrences(formula: &CnfFormula) -> Vec<Vec<u32>> {
     occurrences
 }
 
-/// Greedy-gain bisection of `members`, which index a symmetric weight table
-/// `weight` reads.
+/// Greedy-gain bisection of `members`, which index `weights`: for each member,
+/// the other members it shares weight with and how much (a symmetric table,
+/// absent pairs weighing nothing).
 ///
 /// Everything starts on the left; the member whose move most reduces the cut
 /// weight moves right, repeatedly, until the right side holds half of them. The
-/// scan keeps the lowest position on a tie, so the split is a function of the
-/// weights alone and two runs over the same table agree.
+/// lowest position wins a tie, so the split is a function of the weights alone
+/// and two runs over the same table agree. Only the pairs with weight are
+/// visited, so a set of members that share little costs little.
 ///
 /// Returns one flag per position of `members`: `true` means right.
-fn greedy_gain_bisect(members: &[usize], weight: impl Fn(usize, usize) -> u32) -> Vec<bool> {
+fn greedy_gain_bisect(members: &[usize], weights: &[Vec<(usize, u32)>]) -> Vec<bool> {
     let n = members.len();
-    let target_right = n / 2;
-    // gain[p] over positions p in `members`; start all-left.
+    let position: rustc_hash::FxHashMap<usize, usize> =
+        members.iter().enumerate().map(|(p, &i)| (i, p)).collect();
+    let position = &position;
+    // The positions sharing weight with position `p`, and how much.
+    let partners = move |p: usize| {
+        weights[members[p]]
+            .iter()
+            .filter_map(move |&(q, w)| position.get(&q).map(|&at| (at, i64::from(w))))
+    };
+    // gain[p] over positions p in `members`; start all-left. The left side is
+    // ordered by highest gain, then lowest position.
     let mut gain: Vec<i64> = (0..n)
-        .map(|p| {
-            let i = members[p];
-            let w: i64 = members
-                .iter()
-                .filter(|&&q| q != i)
-                .map(|&q| weight(i, q) as i64)
-                .sum();
-            -w
-        })
+        .map(|p| -partners(p).map(|(_, w)| w).sum::<i64>())
         .collect();
+    let mut left: std::collections::BTreeSet<(i64, usize)> =
+        (0..n).map(|p| (-gain[p], p)).collect();
     let mut in_right = vec![false; n];
-    let mut right_count = 0;
-    while right_count < target_right {
-        let mut best = usize::MAX;
-        let mut best_gain = i64::MIN;
-        for p in 0..n {
-            if !in_right[p] && gain[p] > best_gain {
-                best_gain = gain[p];
-                best = p;
-            }
-        }
+    for _ in 0..n / 2 {
+        let (_, best) = left.pop_first().expect("half the members are still left");
         in_right[best] = true;
-        right_count += 1;
-        let bi = members[best];
-        for p in 0..n {
+        for (p, w) in partners(best) {
             if !in_right[p] {
-                gain[p] += 2 * weight(members[p], bi) as i64;
+                left.remove(&(-gain[p], p));
+                gain[p] += 2 * w;
+                left.insert((-gain[p], p));
             }
         }
     }
@@ -303,14 +300,24 @@ pub(super) fn combine_edge_aligned(
     let (using, aff) = leaf_child_usage_and_affinity(child_sets, leaf_vars, primal_adj);
 
     // Pairwise "shared local variable" weight between children — the objective
-    // the edge-aligned bisection minimises across each cut.
-    let mut shared = vec![0u32; k * k];
+    // the edge-aligned bisection minimises across each cut — listed per child
+    // for the pairs that share any, so a bag with many children that share
+    // nothing costs nothing here.
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
     for u in &using {
         for a in 0..u.len() {
             for b in (a + 1)..u.len() {
-                shared[u[a] * k + u[b]] += 1;
-                shared[u[b] * k + u[a]] += 1;
+                pairs.push((u[a], u[b]));
+                pairs.push((u[b], u[a]));
             }
+        }
+    }
+    pairs.sort_unstable();
+    let mut shared: Vec<Vec<(usize, u32)>> = vec![Vec::new(); k];
+    for &(a, b) in &pairs {
+        match shared[a].last_mut() {
+            Some((last, w)) if *last == b => *w += 1,
+            _ => shared[a].push((b, 1)),
         }
     }
 
@@ -319,11 +326,9 @@ pub(super) fn combine_edge_aligned(
     let ctx = EdgeAlignCtx {
         child_items,
         leaf_items,
-        child_sets,
-        leaf_vars,
+        using: &using,
         aff: &aff,
         shared: &shared,
-        k,
     };
     build_edge_aligned(&all_children, &all_leaves, &ctx, nodes)
 }
@@ -365,8 +370,8 @@ fn combine_leaf_set(sel: &[usize], leaf_items: &[VtreeIdx], nodes: &mut VtreeAre
 /// Bisect a child subset into `(left, right)` minimising shared-variable cut
 /// weight. Falls back to a balanced index split when the subset has no shared
 /// structure.
-fn bisect_children(subset: &[usize], shared: &[u32], k: usize) -> (Vec<usize>, Vec<usize>) {
-    let in_right = greedy_gain_bisect(subset, |a, b| shared[a * k + b]);
+fn bisect_children(subset: &[usize], shared: &[Vec<(usize, u32)>]) -> (Vec<usize>, Vec<usize>) {
+    let in_right = greedy_gain_bisect(subset, shared);
     let (left, right) = split_by(subset, |p| in_right[p]);
     // Degenerate guard: never return an empty side (would drop a subtree).
     if left.is_empty() || right.is_empty() {
@@ -377,17 +382,15 @@ fn bisect_children(subset: &[usize], shared: &[u32], k: usize) -> (Vec<usize>, V
 }
 
 /// Everything the edge-aligned recursion reads but never varies: the subtrees
-/// it draws from, which variables each child covers, and the two weight tables
-/// that route leaves and cut children. Only the two subsets and the node arena
-/// change from call to call.
+/// it draws from, which children use each leaf's variable, and the two weight
+/// tables that route leaves and cut children. Only the two subsets and the node
+/// arena change from call to call.
 struct EdgeAlignCtx<'a> {
     child_items: &'a [VtreeIdx],
     leaf_items: &'a [VtreeIdx],
-    child_sets: &'a [FxHashSet<u32>],
-    leaf_vars: &'a [u32],
+    using: &'a [Vec<usize>],
     aff: &'a [Vec<u32>],
-    shared: &'a [u32],
-    k: usize,
+    shared: &'a [Vec<(usize, u32)>],
 }
 
 /// Recursive edge-aligned build over a subset of children + the local leaves
@@ -413,15 +416,16 @@ fn build_edge_aligned(
         return nodes.internal(leaves, ctx.child_items[c]);
     }
 
-    let (left_c, right_c) = bisect_children(child_subset, ctx.shared, ctx.k);
+    let (left_c, right_c) = bisect_children(child_subset, ctx.shared);
 
     let mut left_leaves = Vec::new();
     let mut right_leaves = Vec::new();
     let mut boundary = Vec::new();
     for &j in leaf_subset {
-        let v = ctx.leaf_vars[j];
-        let uses_left = left_c.iter().any(|&i| ctx.child_sets[i].contains(&v));
-        let uses_right = right_c.iter().any(|&i| ctx.child_sets[i].contains(&v));
+        // Both sides keep the ascending order of `child_subset`.
+        let uses = |side: &[usize]| ctx.using[j].iter().any(|i| side.binary_search(i).is_ok());
+        let uses_left = uses(&left_c);
+        let uses_right = uses(&right_c);
         if uses_left && uses_right {
             // Straddles the cut — lift to this (lowest shared) ancestor.
             boundary.push(j);
