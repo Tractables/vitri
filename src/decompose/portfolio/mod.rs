@@ -23,12 +23,6 @@ const DEFAULT_PEAK_TOLERANCE: f64 = 0.10;
 /// a caller varying them is varying one thing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PortfolioKnobs {
-    /// Caller-owned history shared by builds in one retry cascade. A fresh
-    /// default isolates an independent request; cloning the handle deliberately
-    /// shares the most recent report across components and retry rungs. A
-    /// build only writes it, so it never changes a tree.
-    pub build_history: PortfolioBuildHistory,
-
     /// Seed for the goatd candidate (the FlowCutter candidates seed
     /// themselves). `0` is the production setting; a different seed is a cheap
     /// vtree-diversity axis for retry experiments.
@@ -74,7 +68,6 @@ impl Default for PortfolioKnobs {
     /// band, the whole catalog and the ranker on.
     fn default() -> Self {
         PortfolioKnobs {
-            build_history: PortfolioBuildHistory::default(),
             seed: 0,
             trace: TraceLevel::Off,
             peak_tolerance: DEFAULT_PEAK_TOLERANCE,
@@ -106,7 +99,6 @@ impl PortfolioKnobs {
     pub(super) fn with_env_defaults(self) -> Result<Self, crate::error::VitriError> {
         use crate::env::{env_raw, parse};
         let PortfolioKnobs {
-            build_history,
             seed,
             trace,
             peak_tolerance,
@@ -124,7 +116,6 @@ impl PortfolioKnobs {
         };
         let margin = crate::score::agg::margin_over(margin, ranker != Ranker::Off)?;
         Ok(PortfolioKnobs {
-            build_history,
             seed: parse(
                 "VITRI_PORTFOLIO_SEED",
                 seed,
@@ -193,70 +184,4 @@ fn parse_skip_names(raw: &str) -> Result<Vec<&'static str>, crate::error::VitriE
         ));
     }
     Ok(names)
-}
-
-/// What the portfolio builds of one caller-owned cascade report: the last
-/// build's wall, winner and scores, and the learned tree's time. Builds share
-/// it only when the caller clones it into their requests.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PortfolioBuildHistory {
-    last_build_ms: std::rc::Rc<std::cell::Cell<u64>>,
-    last_winning_spec: std::rc::Rc<std::cell::RefCell<Option<String>>>,
-    last_scores: std::rc::Rc<std::cell::Cell<Option<crate::score::VtreeScores>>>,
-    last_learned_ms: std::rc::Rc<std::cell::Cell<Option<u64>>>,
-}
-
-impl PortfolioBuildHistory {
-    /// Real milliseconds spent by the most recent build in this history, or
-    /// `None` before one completes.
-    pub fn last_build_ms(&self) -> Option<u64> {
-        match self.last_build_ms.get() {
-            0 => None,
-            elapsed_ms => Some(elapsed_ms),
-        }
-    }
-
-    /// The candidate selected by the most recent successful portfolio build in
-    /// this history, or `None` before one succeeds. It is `model-order` when
-    /// the learned tree ([`RunConfig::model_order_percent`]) replaced that
-    /// build's tree, or the tree of any of its components.
-    ///
-    /// [`RunConfig::model_order_percent`]: crate::RunConfig::model_order_percent
-    pub fn last_winning_spec(&self) -> Option<String> {
-        self.last_winning_spec.borrow().clone()
-    }
-
-    /// Scores of the most recent successful portfolio winner in this history,
-    /// or `None` when the learned tree replaced it.
-    pub fn last_scores(&self) -> Option<crate::score::VtreeScores> {
-        self.last_scores.get()
-    }
-
-    /// Real milliseconds spent building the learned tree after the most
-    /// recent successful portfolio build in this history, whether or not it
-    /// replaced the portfolio's tree, or `None` when none was built for it.
-    /// Not part of [`Self::last_build_ms`].
-    pub fn last_learned_ms(&self) -> Option<u64> {
-        self.last_learned_ms.get()
-    }
-
-    fn record(&self, elapsed_ms: u64) {
-        self.last_build_ms.set(elapsed_ms);
-    }
-
-    fn record_winner(&self, winning_spec: &str, scores: crate::score::VtreeScores) {
-        *self.last_winning_spec.borrow_mut() = Some(winning_spec.to_owned());
-        self.last_scores.set(Some(scores));
-        self.last_learned_ms.set(None);
-    }
-
-    /// The learned tree was built in `elapsed_ms` for the last winner, and
-    /// replaced it under the name `taken` when it did.
-    pub(crate) fn record_learned(&self, elapsed_ms: u64, taken: Option<&str>) {
-        self.last_learned_ms.set(Some(elapsed_ms));
-        if let Some(spec) = taken {
-            *self.last_winning_spec.borrow_mut() = Some(spec.to_owned());
-            self.last_scores.set(None);
-        }
-    }
 }

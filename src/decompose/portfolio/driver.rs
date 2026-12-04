@@ -60,29 +60,6 @@ pub(super) fn limits_report(
     }
 }
 
-/// Records the build's wall on every exit, including an unwind: a build that
-/// died partway still measured what a build here costs.
-struct MeasureBuild<'a> {
-    started: std::time::Instant,
-    history: &'a super::PortfolioBuildHistory,
-}
-
-impl<'a> MeasureBuild<'a> {
-    fn new(history: &'a super::PortfolioBuildHistory) -> Self {
-        Self {
-            started: std::time::Instant::now(),
-            history,
-        }
-    }
-}
-
-impl Drop for MeasureBuild<'_> {
-    fn drop(&mut self) {
-        self.history
-            .record(self.started.elapsed().as_millis() as u64);
-    }
-}
-
 /// How one build compares its candidates, fixed before anything is built.
 /// Every rule takes the first of equals, so the walk order breaks ties.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -348,8 +325,6 @@ pub(crate) fn vtree_from_portfolio(
     ctx: &SelectionCtx,
     limits: &BuildLimits,
 ) -> Result<VtreeArtifacts, VitriError> {
-    let history = &ctx.portfolio.build_history;
-    let _measured = MeasureBuild::new(history);
     let num_vars = formula.num_vars();
     if num_vars == 0 {
         return Err(VitriError::construction(
@@ -403,7 +378,7 @@ pub(crate) fn vtree_from_portfolio(
     }
     let winner = select(&cands, rule);
 
-    let built = finish_portfolio_run(
+    finish_portfolio_run(
         cands,
         winner,
         rule,
@@ -411,11 +386,7 @@ pub(crate) fn vtree_from_portfolio(
         &inp,
         entry_budget_ms,
         t_build_real.elapsed(),
-    )?;
-    if let (Some(spec), Some(scores)) = (&built.selection.winning_spec, built.selection.scores) {
-        history.record_winner(spec, scores);
-    }
-    Ok(built)
+    )
 }
 
 fn build_portfolio_inputs<'a>(

@@ -913,7 +913,7 @@ fn windowed(seed: u64, n: usize, m: usize, width: usize) -> CnfFormula {
 }
 
 #[test]
-fn the_build_history_names_the_learned_tree_where_it_is_taken() {
+fn the_build_names_the_learned_tree_where_it_is_taken() {
     let config = RunConfig {
         budget_ms: Some(60_000),
         model_order_percent: Some(50),
@@ -921,14 +921,12 @@ fn the_build_history_names_the_learned_tree_where_it_is_taken() {
     };
     for seed in [0, 1] {
         let formula = windowed(seed, 120, 400, 20);
-        let ctx = SelectionCtx::plain();
-        let built = build_vtree(&formula, &config, &ctx).expect("the vtree must build");
-        let history = &ctx.portfolio.build_history;
+        let built =
+            build_vtree(&formula, &config, &SelectionCtx::plain()).expect("the vtree must build");
         let winner = built.selections[0].winning_spec.clone();
-        assert_eq!(history.last_winning_spec(), winner, "seed {seed}");
-        assert!(history.last_learned_ms().is_some(), "seed {seed}");
+        assert!(built.learned_ms.is_some(), "seed {seed}");
         if winner.as_deref() == Some("model-order") {
-            assert_eq!(history.last_scores(), None, "seed {seed}");
+            assert_eq!(built.selections[0].scores, None, "seed {seed}");
         }
         if seed == 0 {
             assert_eq!(
