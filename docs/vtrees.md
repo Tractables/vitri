@@ -192,8 +192,6 @@ heat and label in place of these.
 
 ## Structure measurements
 
-`decompose::conditioned_primal_width_ub` bounds the width left in the primal
-graph once a set of variables is conditioned away, and
 `score::StructureProfile::measure` reports clause-width and occurrence
 dispersion; the full pipeline measures its input and returns it as
 `VitriRun::source_profile`.

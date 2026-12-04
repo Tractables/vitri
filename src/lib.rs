@@ -112,9 +112,7 @@
 //!   after the main preprocessing run.
 //! - [`sat`]: the CaDiCaL handle this crate links, published because a process
 //!   holds exactly one CaDiCaL.
-//! - [`decompose`]: vtree construction, and
-//!   [`conditioned_primal_width_ub`](decompose::conditioned_primal_width_ub),
-//!   a bound on the primal graph's width after a conditioning choice.
+//! - [`decompose`]: vtree construction.
 //!   **goatd**, named throughout this crate and in the `goatd-*` vtree specs,
 //!   is the `goatd` crate: a tree-decomposition solver — elimination orders,
 //!   FlowCutter and multilevel bisection — with a refinement pass.
