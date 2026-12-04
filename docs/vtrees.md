@@ -90,9 +90,7 @@ Every base, with the parameters it takes:
 | `flowcutter-incidence` | the same on the incidence graph (variables and clauses as vertices) | as `flowcutter-primal` |
 | `goatd-primal` | goatd's scheduled elimination with safe reductions and a refinement pass, primal graph | `seed` `refine` `candidate` `root` `place` `binarize` |
 | `goatd-incidence` | the same on the incidence graph | as `goatd-primal` |
-| `guided-bisect` | recursive primal bisection with the incidence decomposition offered at every level; a construction rather than a reading, so it takes no conversion key | `budget` `iters` `patience` |
 | `hypergraph-bisect` | multilevel bisection of the clause hypergraph, recursive rather than decomposition-derived | `imbalance` |
-| `primal-bisect` | the same multilevel core on the primal graph | `imbalance` |
 | `minfill-primal`, `minfill-incidence` | min-fill elimination order | `seed` `ties` `root` `place` `binarize` |
 | `mindegree-primal`, `mindegree-incidence` | min-degree elimination order | `seed` `ties` `root` `place` `binarize` |
 | `nested-dissection-primal`, `nested-dissection-incidence` | nested-dissection order | `seed` `root` `place` `binarize` |

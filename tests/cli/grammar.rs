@@ -279,11 +279,8 @@ fn the_force_spec_is_reachable_and_reproducible() {
     }
 }
 
-/// Every construction the portfolio can build is also reachable by name, which
-/// includes the guided bisection that takes a FlowCutter incidence
-/// decomposition and binarizes its own bisections. Asking for it by name writes an
-/// ordinary bundle with an ordinary vtree in it. A reading named in full is
-/// here too, spelled out of the three conversion keys.
+/// A reading named in full, spelled out of the three conversion keys, writes an
+/// ordinary bundle with an ordinary vtree in it.
 ///
 /// Reproducibility is deliberately not asserted — these run the same
 /// wall-clock-bounded decomposition search as the rest of the
@@ -293,22 +290,12 @@ fn the_force_spec_is_reachable_and_reproducible() {
 fn the_portfolio_combiner_specs_are_reachable_by_name() {
     let t = Scratch::new("combiners");
     let input = t.file("in.cnf", &wide_component_dimacs(None));
-    for (tag, spec) in [
-        ("guided", "guided-bisect"),
-        // The step-budgeted effort shape, which is what reproduces the
-        // portfolio candidate of the same name.
-        ("guided-steps", "guided-bisect:budget=150000steps,iters=15"),
-        (
-            "reading",
-            "flowcutter-incidence:binarize=edge,place=shallow,root=centroid",
-        ),
-    ] {
-        let out = t.out(tag);
-        run_unpreprocessed_spec(&input, &out, spec).assert_stdout(spec);
-        // Against the formula the vtree was actually built over, read back off
-        // the bundle, so the check cannot drift from what the run reduced to.
-        assert_bundle_has_well_formed_vtree(&out);
-    }
+    let spec = "flowcutter-incidence:binarize=edge,place=shallow,root=centroid";
+    let out = t.out("reading");
+    run_unpreprocessed_spec(&input, &out, spec).assert_stdout(spec);
+    // Against the formula the vtree was actually built over, read back off
+    // the bundle, so the check cannot drift from what the run reduced to.
+    assert_bundle_has_well_formed_vtree(&out);
 }
 
 /// A conversion reports what it searched, and naming all three keys is a search

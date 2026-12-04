@@ -10,12 +10,10 @@ use std::sync::Arc;
 use crate::vtree::Vtree;
 
 mod best;
-mod multilevel_bisect;
 mod multilevel_hg_bisect;
 pub(crate) use multilevel_hg_bisect::{BisectionMemo, IMBALANCE_BALANCED};
 mod force;
 mod goatd;
-mod hybrid;
 pub(crate) mod meter;
 pub(crate) mod model_order;
 mod portfolio;
@@ -41,10 +39,6 @@ pub(crate) use goatd::{
     INTERNAL_ELIMINATION_SEED, MINFILL_SPEC, VIEW_SUFFIXES, elimination_order_samples,
     elimination_spec, elimination_spec_names, vtree_from_elimination, vtree_from_minfill,
 };
-// The guided bisection: a recursive primal bisection with a decomposition
-// offered at every level.
-pub(crate) use hybrid::guided_bisect_from_incidence_td;
-pub(crate) use multilevel_bisect::vtree_from_primal_bisect;
 pub(crate) use multilevel_hg_bisect::vtree_from_hg_bisect;
 
 pub(crate) use portfolio::vtree_from_portfolio;
@@ -382,7 +376,7 @@ mod flowcutter;
 // decomposer's, and the grammar reads them from here.
 pub(crate) use flowcutter::{
     FC_BARE_TIMEOUT_MS, FC_DEFAULT_ITERS, FC_DEFAULT_STEPS_ITERS, FC_PATIENCE_MS_BARE,
-    FC_PATIENCE_MS_PARAMETRIZED, FcBudget, WallCapMode, flowcutter_td, flowcutter_vtree,
+    FC_PATIENCE_MS_PARAMETRIZED, FcBudget, WallCapMode, flowcutter_vtree,
 };
 
 mod td_to_vtree;

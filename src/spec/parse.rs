@@ -436,15 +436,8 @@ fn parse_known_family_param(
             budget
         }
 
-        // `guided-bisect`: a FlowCutter incidence decomposition guiding a
-        // recursive bisection. It builds its own edges rather than binarizing the
-        // decomposition's bags, so it takes the search budget and none of the
-        // conversion parameters.
-        VtreeBase::GuidedBisect => parse_fc_budget(params, spec)?,
-
-        // Multilevel bisection, hypergraph or primal: one knob, one default,
-        // one validator arm.
-        VtreeBase::HypergraphBisect | VtreeBase::PrimalBisect => {
+        // Multilevel hypergraph bisection: one knob, one default.
+        VtreeBase::HypergraphBisect => {
             let v: f64 = params
                 .number("imbalance", "a fraction in 0.0..=0.5")?
                 .unwrap_or(crate::decompose::IMBALANCE_BALANCED);
