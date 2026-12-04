@@ -39,14 +39,6 @@ pub struct PortfolioKnobs {
     /// [`crate::diagnostics::set_verbose`]; the knob alone prints nothing.
     pub trace: TraceLevel,
 
-    /// Wall-clock cap in milliseconds on the FlowCutter primal candidate under
-    /// projected selection. `None` (the default) leaves the candidate fully
-    /// deterministic and step-budgeted. A cap makes it anytime, which lets a dense projected
-    /// component hand its remaining budget to later work instead of spending
-    /// all of it here — at the price of a candidate whose output depends on
-    /// machine speed.
-    pub flowcutter_cap_ms: Option<i64>,
-
     /// Relative tolerance band for projected selection. Candidates whose peak
     /// context width is within this fraction of the narrowest are
     /// treated as a tie and decided on clause-load balance instead, because a
@@ -150,14 +142,13 @@ impl CandidatePreference {
 }
 
 impl Default for PortfolioKnobs {
-    /// The production configuration: the fixed seed, no trace, no cap, the
-    /// tuned tie band, the whole catalog and the ranker on.
+    /// The production configuration: the fixed seed, no trace, the tuned tie
+    /// band, the whole catalog and the ranker on.
     fn default() -> Self {
         PortfolioKnobs {
             build_history: PortfolioBuildHistory::default(),
             seed: 0,
             trace: TraceLevel::Off,
-            flowcutter_cap_ms: None,
             peak_tolerance: DEFAULT_PEAK_TOLERANCE,
             prefer: None,
             skip: Vec::new(),
@@ -215,7 +206,6 @@ impl PortfolioKnobs {
             build_history,
             seed,
             trace,
-            flowcutter_cap_ms,
             peak_tolerance,
             prefer,
             skip,
@@ -240,12 +230,6 @@ impl PortfolioKnobs {
                 "a non-negative integer seed for the portfolio's goatd-incidence candidate",
             )?,
             trace: trace_from_env(trace)?,
-            flowcutter_cap_ms: positive_ms(parse(
-                "VITRI_PMC_FLOWCUTTER_CAP_MS",
-                flowcutter_cap_ms.unwrap_or(0),
-                "a wall-clock cap in milliseconds for the projected FlowCutter \
-                 candidates (0 = no cap)",
-            )?),
             peak_tolerance,
             // A preference is a per-call decision by the caller that is
             // retrying, not a machine-wide setting, so no variable names it.
@@ -380,10 +364,4 @@ impl PortfolioBuildHistory {
             self.last_scores.set(None);
         }
     }
-}
-
-/// A millisecond cap read from the environment, where the accepted spelling of
-/// "no cap" is `0` and anything that is not a positive duration is no cap.
-fn positive_ms(ms: i64) -> Option<i64> {
-    (ms > 0).then_some(ms)
 }

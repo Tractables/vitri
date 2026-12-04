@@ -35,7 +35,6 @@ const RESEARCH_KNOBS: &[&str] = &[
     "VITRI_PORTFOLIO_SEED",
     "VITRI_PORTFOLIO_TRACE",
     "VITRI_PORTFOLIO_SKIP",
-    "VITRI_PMC_FLOWCUTTER_CAP_MS",
     "VITRI_GOATD_REFINE_BUDGET_MS",
     "VITRI_GOATD_CANDIDATES",
     "VITRI_SCORE_AGG",
@@ -79,7 +78,6 @@ fn env_defaults_keep_the_knobs_the_caller_set() {
     let mut ctx = SelectionCtx::plain();
     ctx.portfolio.seed = 7;
     ctx.portfolio.trace = TraceLevel::All;
-    ctx.portfolio.flowcutter_cap_ms = Some(250);
     ctx.goatd.refine_budget_ms = Some(1_500);
     ctx.goatd.candidates = 3;
 
@@ -88,7 +86,6 @@ fn env_defaults_keep_the_knobs_the_caller_set() {
         .expect("no knob is set, so nothing can be malformed");
     assert_eq!(filled.portfolio.seed, 7);
     assert_eq!(filled.portfolio.trace, TraceLevel::All);
-    assert_eq!(filled.portfolio.flowcutter_cap_ms, Some(250));
     assert_eq!(filled.goatd.refine_budget_ms, Some(1_500));
     assert_eq!(filled.goatd.candidates, 3);
 }

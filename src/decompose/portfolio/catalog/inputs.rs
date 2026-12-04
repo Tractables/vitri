@@ -7,8 +7,6 @@ use crate::candidates::CandidateRankMetric;
 use crate::cnf::CnfFormula;
 use crate::decompose::{ConversionMemo, ConversionRequest, Reading};
 
-use super::run::work_ms_since;
-
 /// What one portfolio build was asked for.
 pub(crate) struct Inputs<'a> {
     pub(crate) formula: &'a CnfFormula,
@@ -17,17 +15,6 @@ pub(crate) struct Inputs<'a> {
     /// = all-var peak (or plain MC).
     pub(crate) show_mask: Option<&'a crate::cnf::ShowMask>,
     pub(crate) trace: bool,
-    pub(crate) flowcutter_cap_ms: Option<i64>,
-    /// When this build started, read on the construction clock
-    /// ([`crate::decompose::meter::now`]) — the reading the one bound measured
-    /// from the build's start rather than from its deadline compares against
-    /// ([`Inputs::cap_tripped`]). Without a deterministic budget it is the real
-    /// start, and that bound is the wall it has always been.
-    ///
-    /// The wall the driver REPORTS when the build finishes is measured from a
-    /// real reading of the same moment, kept in the driver: a report of elapsed
-    /// time has to stay one whatever budget the build ran under.
-    pub(crate) t_build: std::time::Instant,
     /// Absolute wall-clock deadline for this whole portfolio build. `None` = no
     /// deadline, so every entry runs to completion.
     pub(crate) deadline: Option<std::time::Instant>,
@@ -75,14 +62,6 @@ impl Inputs<'_> {
     /// How many variables the formula this build was handed has.
     pub(crate) fn num_vars(&self) -> u32 {
         self.formula.num_vars()
-    }
-
-    /// Whether the projected FlowCutter cap has been spent. A DECISION —
-    /// it decides whether the goatd entry is attempted at all — so it is
-    /// measured in construction work rather than in elapsed time.
-    pub(super) fn cap_tripped(&self) -> bool {
-        self.flowcutter_cap_ms
-            .is_some_and(|cap| (work_ms_since(self.t_build) as i64) > cap)
     }
 
     /// Milliseconds left before the construction deadline. `None` = no deadline.

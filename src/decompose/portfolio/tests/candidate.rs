@@ -2,7 +2,7 @@
 //! metadata, its name and its scores, together.
 
 use crate::cnf::CnfFormula;
-use crate::decompose::portfolio::catalog::{CatalogEntry, Gate, Inputs, RunState};
+use crate::decompose::portfolio::catalog::{CatalogEntry, Inputs, RunState};
 use crate::decompose::portfolio::driver::{PORTFOLIO_ITERS, PORTFOLIO_STEPS};
 use crate::decompose::{
     ConversionRequest, Reading, SelectionCtx, TdConversion, TreeDecomposition, convert_td,
@@ -44,7 +44,6 @@ fn inputs(formula: &CnfFormula) -> Inputs<'_> {
         formula,
         &SelectionCtx::plain(),
         &crate::decompose::BuildLimits::default(),
-        None,
     )
 }
 
@@ -59,7 +58,6 @@ fn entry() -> CatalogEntry {
         name: "challenger",
         view: None,
         offers: 1,
-        gate: Gate::Always,
         build: builder_not_reached,
     }
 }

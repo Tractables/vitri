@@ -60,12 +60,6 @@ const KNOBS: &[Knob] = &[
         mode: "mc",
     },
     Knob {
-        var: "VITRI_PMC_FLOWCUTTER_CAP_MS",
-        good: "1000",
-        bad: Some("not-a-value"),
-        mode: "mc",
-    },
-    Knob {
         var: "VITRI_ARJUN_SBVA",
         good: "auto",
         bad: Some("not-a-value"),
@@ -207,23 +201,19 @@ fn the_empty_string_counts_as_set_for_every_strict_knob() {
     }
 }
 
-/// `0` is how both millisecond knobs spell "no cap" — a legal value that leaves
+/// `0` is how the millisecond knob spells "no cap" — a legal value that leaves
 /// the run as it was, not a cap of nothing.
 #[test]
-fn zero_is_the_spelling_of_no_cap_on_both_millisecond_knobs() {
+fn zero_is_the_spelling_of_no_cap_on_the_millisecond_knob() {
     let t = Scratch::new("knobzero");
-    for var in [
-        "VITRI_GOATD_REFINE_BUDGET_MS",
-        "VITRI_PMC_FLOWCUTTER_CAP_MS",
-    ] {
-        let input = t.file(&format!("{var}.cnf"), IRREDUCIBLE_5);
-        let out = t.out(var);
-        run_with_env(&[s(&input), "-o", s(&out)], &[(var, "0")]).exit(0);
-        assert!(
-            out.join(VTREE_NAME).exists(),
-            "{var}=0 must leave construction its time, not cap it to nothing",
-        );
-    }
+    let var = "VITRI_GOATD_REFINE_BUDGET_MS";
+    let input = t.file(&format!("{var}.cnf"), IRREDUCIBLE_5);
+    let out = t.out(var);
+    run_with_env(&[s(&input), "-o", s(&out)], &[(var, "0")]).exit(0);
+    assert!(
+        out.join(VTREE_NAME).exists(),
+        "{var}=0 must leave construction its time, not cap it to nothing",
+    );
 }
 
 /// A presence-only switch turns its pass off by BEING SET, whatever it is set

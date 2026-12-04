@@ -9,9 +9,9 @@
 //! [`ConstructionBudget::Deterministic`](crate::config::ConstructionBudget)
 //! budget every gate here reads the clock that construction work drives
 //! ([`crate::decompose::meter`]) rather than the wall: which entries are
-//! attempted, what each is scheduled, whether one overran, and whether the
-//! projected FlowCutter cap has been spent. The same formula at the same
-//! unit budget therefore considers the same candidates in the same order and
+//! attempted, what each is scheduled, and whether one overran. The same
+//! formula at the same unit budget therefore considers the same candidates in
+//! the same order and
 //! selects the same vtree on every machine.
 //!
 //! Under a wall-clock budget (`BuildLimits::deadline`) those same gates read
@@ -35,9 +35,8 @@ use crate::spec::{SelectionRecord, VtreeArtifacts};
 use std::sync::Arc;
 
 use super::catalog::{
-    CatalogEntry, Gate, Inputs, PORTFOLIO_HEAVY_MAX_VARS, RunState, ScoredCandidate,
-    build_flowcutter, build_force, build_goatd, build_minfill, candidate_spec, gate_force,
-    gate_goatd, work_ms_since,
+    CatalogEntry, Inputs, PORTFOLIO_HEAVY_MAX_VARS, RunState, ScoredCandidate, build_flowcutter,
+    build_force, build_goatd, build_minfill, candidate_spec, work_ms_since,
 };
 
 /// FlowCutter's step budget for each decomposition entry, before the effort
@@ -230,21 +229,18 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         name: "flowcutter-incidence",
         view: Some(GraphKind::Incidence),
         offers: 1,
-        gate: Gate::Always,
         build: build_flowcutter,
     },
     CatalogEntry {
         name: "flowcutter-primal",
         view: Some(GraphKind::Primal),
         offers: 1,
-        gate: Gate::Always,
         build: build_flowcutter,
     },
     CatalogEntry {
         name: "goatd-incidence",
         view: Some(GraphKind::Incidence),
         offers: MAX_GOATD_CANDIDATES,
-        gate: Gate::FromInputs(gate_goatd),
         build: build_goatd,
     },
     // Not a decomposition: a FORCE embedding tree-ified by MST. It is here
@@ -254,7 +250,6 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
         name: "force",
         view: None,
         offers: 1,
-        gate: Gate::FromInputs(gate_force),
         build: build_force,
     },
 ];
@@ -269,7 +264,6 @@ pub(super) const LAST_RESORT: CatalogEntry = CatalogEntry {
     name: crate::decompose::MINFILL_SPEC,
     view: Some(GraphKind::Primal),
     offers: 1,
-    gate: Gate::Always,
     build: build_minfill,
 };
 
@@ -384,11 +378,7 @@ pub(crate) fn vtree_from_portfolio(
     let effort_scale = crate::budget::vtree_effort_scale(limits.budget_ms);
     let (reduced_steps, iters) = flowcutter_effort(effort_scale);
 
-    // Two readings of one moment. The real one is a MEASUREMENT, and backs the
-    // wall this build reports when it is done. The construction clock's is what
-    // the projected FlowCutter cap is measured against, because that cap
-    // decides which entries are attempted at all — and a decision about which
-    // tree comes out has to be reproducible.
+    // A MEASUREMENT: it backs the wall this build reports when it is done.
     let t_build_real = std::time::Instant::now();
     let peak_mode = ctx.objective.is_peak();
 
@@ -475,22 +465,11 @@ fn build_portfolio_inputs<'a>(
     effort_scale: f64,
     memo: &'a crate::decompose::ConversionMemo,
 ) -> Inputs<'a> {
-    let t_build = crate::decompose::meter::now();
-    let peak_mode = ctx.objective.is_peak();
-    // Bounds `flowcutter-primal` (see `RunState::fc_time_cap_ms`) only under
-    // projected selection; uncapped everywhere else.
-    let flowcutter_cap_ms = if peak_mode {
-        ctx.portfolio.flowcutter_cap_ms
-    } else {
-        None
-    };
     Inputs {
         formula,
         seed: ctx.portfolio.seed,
         show_mask: ctx.objective.show_mask(),
         trace: ctx.portfolio.trace != TraceLevel::Off,
-        flowcutter_cap_ms,
-        t_build,
         deadline: limits.deadline,
         candidate_capacity: limits.candidates,
         goatd: ctx.goatd,
@@ -603,7 +582,7 @@ pub(super) fn view_fits(c: &CatalogEntry, primal_edges: u64) -> bool {
     fits
 }
 
-/// Walk the catalog in order: gate each entry, build what opens, add what it
+/// Walk the catalog in order: build each entry whose view fits, add what it
 /// offered to `run`. Returns the entries never started, in catalog order.
 ///
 /// A deadline already passed on entry — common once a multi-component build has
@@ -638,12 +617,7 @@ fn walk_catalog(
         // patiently — is a decision about which tree comes out, so it is
         // measured in the work the entry does rather than in the time it took.
         let slice_start = crate::decompose::meter::now();
-        let open = view_fits(c, primal_edges)
-            && match c.gate {
-                Gate::Always => true,
-                Gate::FromInputs(gate) => gate(inp),
-            };
-        if open {
+        if view_fits(c, primal_edges) {
             let wall_start = std::time::Instant::now();
             for (index, built) in c.offer(inp, run).into_iter().enumerate() {
                 // Scoring a candidate takes seconds on a large formula, so once

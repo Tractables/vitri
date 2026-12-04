@@ -12,24 +12,16 @@ use crate::decompose::portfolio::catalog::Inputs;
 use crate::decompose::{BuildLimits, Reading, SelectionCtx};
 
 /// What one portfolio build is handed: the formula, the knobs the run was
-/// configured with, and the limits it runs under. `flowcutter_cap_ms` is the
-/// one field neither of those carries, so a test gating on the cap passes it.
+/// configured with, and the limits it runs under.
 ///
 /// The driver assembles the same struct from the same three sources, so a test
 /// that built its own would be pinning a build no run performs.
-fn inputs<'a>(
-    formula: &'a CnfFormula,
-    ctx: &SelectionCtx,
-    limits: &BuildLimits,
-    flowcutter_cap_ms: Option<i64>,
-) -> Inputs<'a> {
+fn inputs<'a>(formula: &'a CnfFormula, ctx: &SelectionCtx, limits: &BuildLimits) -> Inputs<'a> {
     Inputs {
         formula,
         seed: ctx.portfolio.seed,
         show_mask: None,
         trace: false,
-        flowcutter_cap_ms,
-        t_build: std::time::Instant::now(),
         deadline: None,
         candidate_capacity: limits.candidates,
         goatd: ctx.goatd,

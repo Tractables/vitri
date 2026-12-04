@@ -59,14 +59,6 @@ Read by `SelectionCtx::with_env_defaults`.
 | `VITRI_SCORE_AGG` | `PortfolioKnobs::ranker`: the whole-tree ranker a `portfolio` build selects on, or `cost` to select on `score::vtree_cost` alone | `cost`, or the path of an exported ranker in JSON | unset — the ranker shipped in the crate |
 | `VITRI_SCORE_AGG_MARGIN` | `PortfolioKnobs::margin`; `none` ranks every candidate. Set under `VITRI_SCORE_AGG=cost` it is refused | a number, zero or more, or `none` | `10` |
 
-### Projected selection
-
-Read at the same place; only a projected (`pmc` / `pwmc`) run consults them.
-
-| variable | what it tunes | value | default |
-|---|---|---|---|
-| `VITRI_PMC_FLOWCUTTER_CAP_MS` | `PortfolioKnobs::flowcutter_cap_ms` | milliseconds; `0` = no cap | `0` |
-
 ## Preprocessing
 
 Each of these sets a field of `RunConfig::arjun`, read by
