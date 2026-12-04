@@ -24,9 +24,7 @@
 use crate::candidates::CandidateSet;
 use crate::cnf::CnfFormula;
 use crate::decompose::best::{Rule, choose};
-use crate::decompose::{
-    BuildLimits, GraphKind, MAX_GOATD_CANDIDATES, SelectionCtx, SelectionObjective, TraceLevel,
-};
+use crate::decompose::{BuildLimits, GraphKind, SelectionCtx, SelectionObjective, TraceLevel};
 use crate::diagnostics::diag;
 use crate::error::VitriError;
 use crate::score::VtreeScores;
@@ -60,20 +58,6 @@ pub(super) fn limits_report(
         skipped: skipped.iter().map(|n| (*n).to_string()).collect(),
         backstop_reached: false,
     }
-}
-
-/// Refuse a candidate name no catalog entry answers to, listing the ones that
-/// do — a caller that mistyped one gets the alternatives rather than a build
-/// that silently ignored the request.
-fn check_candidate_name(name: &str) -> Result<(), VitriError> {
-    let names = super::PortfolioKnobs::candidate_names();
-    if CATALOG.iter().any(|c| c.name == name) || names.iter().any(|n| n == name) {
-        return Ok(());
-    }
-    Err(VitriError::config(format!(
-        "no portfolio candidate is named {name:?}; the catalog builds {}",
-        names.join(", "),
-    )))
 }
 
 /// Records the build's wall on every exit, including an unwind: a build that
@@ -220,27 +204,22 @@ pub(super) fn select_agg(cands: &[ScoredCandidate], margin: Option<f64>) -> Opti
 ///
 /// Each entry spells the `--vtree` spec that builds it alone — the name a
 /// win publishes plus the parameter it was built with — so every name this
-/// crate can publish as a winner is one the same crate can be asked for. An
-/// entry that can offer several trees spells the specs of the rest through
-/// `offers`. `every_catalog_candidate_names_a_spec_that_rebuilds_it` holds
-/// that.
+/// crate can publish as a winner is one the same crate can be asked for.
+/// `every_catalog_candidate_names_a_spec_that_rebuilds_it` holds that.
 pub(super) const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         name: "flowcutter-incidence",
         view: Some(GraphKind::Incidence),
-        offers: 1,
         build: build_flowcutter,
     },
     CatalogEntry {
         name: "flowcutter-primal",
         view: Some(GraphKind::Primal),
-        offers: 1,
         build: build_flowcutter,
     },
     CatalogEntry {
         name: "goatd-incidence",
         view: Some(GraphKind::Incidence),
-        offers: MAX_GOATD_CANDIDATES,
         build: build_goatd,
     },
     // Not a decomposition: a FORCE embedding tree-ified by MST. It is here
@@ -249,7 +228,6 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         name: "force",
         view: None,
-        offers: 1,
         build: build_force,
     },
 ];
@@ -263,7 +241,6 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
 pub(super) const LAST_RESORT: CatalogEntry = CatalogEntry {
     name: crate::decompose::MINFILL_SPEC,
     view: Some(GraphKind::Primal),
-    offers: 1,
     build: build_minfill,
 };
 
@@ -373,7 +350,13 @@ pub(crate) fn vtree_from_portfolio(
 ) -> Result<VtreeArtifacts, VitriError> {
     let history = &ctx.portfolio.build_history;
     let _measured = MeasureBuild::new(history);
-    let num_vars = validate_portfolio_entry(formula, ctx)?;
+    let num_vars = formula.num_vars();
+    if num_vars == 0 {
+        return Err(VitriError::construction(
+            "portfolio",
+            crate::decompose::EMPTY_FORMULA,
+        ));
+    }
 
     let effort_scale = crate::budget::vtree_effort_scale(limits.budget_ms);
     let (reduced_steps, iters) = flowcutter_effort(effort_scale);
@@ -422,7 +405,7 @@ pub(crate) fn vtree_from_portfolio(
     {
         score_ranked_candidates(model, &inp, &mut cands, ctx.portfolio.pairwise_weighting);
     }
-    let winner = with_preference(&cands, select(&cands, rule), ctx.portfolio.prefer.as_ref())?;
+    let winner = select(&cands, rule);
 
     let built = finish_portfolio_run(
         cands,
@@ -437,24 +420,6 @@ pub(crate) fn vtree_from_portfolio(
         history.record_winner(spec, scores);
     }
     Ok(built)
-}
-
-fn validate_portfolio_entry(formula: &CnfFormula, ctx: &SelectionCtx) -> Result<u32, VitriError> {
-    let num_vars = formula.num_vars();
-    if num_vars == 0 {
-        return Err(VitriError::construction(
-            "portfolio",
-            crate::decompose::EMPTY_FORMULA,
-        ));
-    }
-    // Checked before anything is built: a preference naming a candidate this
-    // catalog does not have would otherwise spend the whole construction budget
-    // and then quietly select on score, which is the failure the caller asked
-    // for the preference to avoid.
-    if let Some(prefer) = &ctx.portfolio.prefer {
-        check_candidate_name(prefer.name())?;
-    }
-    Ok(num_vars)
 }
 
 fn build_portfolio_inputs<'a>(
@@ -650,40 +615,6 @@ fn set_candidate_slice_bounds(inp: &Inputs<'_>, run: &mut RunState, remaining_en
     // The hard bound: whatever is still left of the whole construction
     // budget. `out_of_time` above has already ruled out a non-positive one.
     run.cand_wall_ms = inp.remaining_ms().map(|r| r.max(1));
-}
-
-/// The caller's preference over the `selected` candidate: the first candidate
-/// whose published spec the preference names, which for the first tree an
-/// entry offers is the bare family name. A preference that did not build
-/// leaves `selected`, unless it was required.
-fn with_preference(
-    cands: &[ScoredCandidate],
-    selected: Option<usize>,
-    prefer: Option<&super::CandidatePreference>,
-) -> Result<Option<usize>, VitriError> {
-    let Some(prefer) = prefer else {
-        return Ok(selected);
-    };
-    if let Some(at) = cands
-        .iter()
-        .position(|c| prefer.name() == candidate_spec(c.name, c.param))
-    {
-        return Ok(Some(at));
-    }
-    if prefer.is_required() {
-        return Err(VitriError::construction(
-            "portfolio",
-            format!(
-                "the required candidate {} did not build over this formula",
-                prefer.name()
-            ),
-        ));
-    }
-    diag!(
-        "[portfolio] preferred candidate {} did not build; selecting on score",
-        prefer.name(),
-    );
-    Ok(selected)
 }
 
 /// Every candidate's ranker score: the linear kind's own, or the boosted

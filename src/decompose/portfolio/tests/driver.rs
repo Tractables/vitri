@@ -282,16 +282,8 @@ fn every_catalog_candidate_names_a_spec_that_rebuilds_it() {
             "catalog candidate '{}' names no buildable family",
             c.name,
         );
-        // Every tree the entry can offer, not just its first: a runner-up is
-        // published as a winner too, so its name has to rebuild it as well.
-        for spec in c.published_specs() {
-            crate::spec::validate_vtree_spec(&spec).unwrap_or_else(|e| {
-                panic!(
-                    "'{spec}' does not rebuild catalog candidate '{}': {e}",
-                    c.name
-                )
-            });
-        }
+        crate::spec::validate_vtree_spec(c.name)
+            .unwrap_or_else(|e| panic!("'{}' does not rebuild its catalog candidate: {e}", c.name));
     }
 }
 

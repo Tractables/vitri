@@ -57,7 +57,6 @@ fn entry() -> CatalogEntry {
     CatalogEntry {
         name: "challenger",
         view: None,
-        offers: 1,
         build: builder_not_reached,
     }
 }

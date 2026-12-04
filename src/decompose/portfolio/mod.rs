@@ -46,21 +46,6 @@ pub struct PortfolioKnobs {
     /// Must be finite and nonnegative. `0.0` makes peak width an exact argmin.
     pub peak_tolerance: f64,
 
-    /// Bias selection toward a named candidate. `None` (the default) selects on
-    /// score alone.
-    ///
-    /// The portfolio still builds and scores its whole catalog, still splits the
-    /// formula into components, and still falls back the same way; the
-    /// preference decides only what happens at the end. A caller retrying a
-    /// piece it compiled badly wants exactly that — a DIFFERENT tree from the
-    /// same construction, not a different construction.
-    ///
-    /// The accepted names are [`PortfolioKnobs::candidate_names`]; one the
-    /// catalog does not have is refused before anything is built, rather than
-    /// spending a construction budget and then selecting on score as if nothing
-    /// had been asked for.
-    pub prefer: Option<CandidatePreference>,
-
     /// Built-in catalog entries left out of this build, by base name, read
     /// once and parsed from `VITRI_PORTFOLIO_SKIP`. A name the catalog does
     /// not have is refused, and so is a list that leaves nothing to build.
@@ -110,37 +95,6 @@ pub enum PairwiseWeighting {
     Family,
 }
 
-/// How strongly a caller's candidate preference binds. See
-/// [`PortfolioKnobs::prefer`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum CandidatePreference {
-    /// Select this candidate when it was built; otherwise select on score as
-    /// usual. For a caller retrying a piece with a different tree that would
-    /// rather have the ordinary answer than none.
-    Preferred(String),
-    /// Select this candidate or fail with
-    /// [`VitriError::Construction`](crate::error::VitriError::Construction).
-    /// For a caller that needs THIS tree and would rather know than silently be
-    /// given another.
-    Required(String),
-}
-
-impl CandidatePreference {
-    /// The candidate this preference names.
-    pub fn name(&self) -> &str {
-        match self {
-            CandidatePreference::Preferred(name) | CandidatePreference::Required(name) => name,
-        }
-    }
-
-    /// Whether a candidate that did not build is an error rather than a
-    /// fallback to score.
-    pub fn is_required(&self) -> bool {
-        matches!(self, CandidatePreference::Required(_))
-    }
-}
-
 impl Default for PortfolioKnobs {
     /// The production configuration: the fixed seed, no trace, the tuned tie
     /// band, the whole catalog and the ranker on.
@@ -150,7 +104,6 @@ impl Default for PortfolioKnobs {
             seed: 0,
             trace: TraceLevel::Off,
             peak_tolerance: DEFAULT_PEAK_TOLERANCE,
-            prefer: None,
             skip: Vec::new(),
             ranker: Ranker::default(),
             margin: Some(crate::score::DEFAULT_MARGIN),
@@ -177,22 +130,6 @@ pub enum TraceLevel {
 }
 
 impl PortfolioKnobs {
-    /// Every candidate name [`prefer`](Self::prefer) accepts, in the order the
-    /// portfolio builds them.
-    ///
-    /// Each is also a vtree spec that builds that candidate alone, so a name
-    /// read out of a selection record can be handed straight back here. A
-    /// candidate built at a parameter is named with it; the bare family name is
-    /// accepted too, and names the first entry of that family. An entry that
-    /// offers several trees contributes one name per tree, so a runner-up can
-    /// be asked for by the name it was published under.
-    pub fn candidate_names() -> Vec<String> {
-        driver::CATALOG
-            .iter()
-            .flat_map(|c| c.published_specs())
-            .collect()
-    }
-
     /// Fill the knobs from the `VITRI_*` process environment: a variable that is
     /// set overrides the knob it names, an unset one leaves the caller's value.
     ///
@@ -207,7 +144,6 @@ impl PortfolioKnobs {
             seed,
             trace,
             peak_tolerance,
-            prefer,
             skip,
             ranker,
             margin,
@@ -231,9 +167,6 @@ impl PortfolioKnobs {
             )?,
             trace: trace_from_env(trace)?,
             peak_tolerance,
-            // A preference is a per-call decision by the caller that is
-            // retrying, not a machine-wide setting, so no variable names it.
-            prefer,
             skip: match env_raw(
                 "VITRI_PORTFOLIO_SKIP",
                 "built-in catalog entry names separated by `;`, left out of the portfolio; \

@@ -4,7 +4,6 @@
 //! A row names a construction and builds it.
 //! The table itself is in [`driver`](super::super::driver), which walks it.
 
-use crate::decompose::goatd::candidate_param;
 use crate::decompose::{GraphKind, TdConversion, convert_td};
 
 use super::inputs::Inputs;
@@ -22,18 +21,11 @@ pub(crate) struct CatalogEntry {
     pub(crate) name: &'static str,
     /// The graph this entry decomposes, `None` for one that decomposes none.
     pub(crate) view: Option<GraphKind>,
-    /// The most trees this entry's build can offer at once. A build may offer
-    /// fewer — the goatd entries offer as many as [`GoatdKnobs::candidates`]
-    /// asks for — but never more, so this is how many names the entry
-    /// contributes to [`PortfolioKnobs::candidate_names`]. The first tree is
-    /// published under the bare name, a tree past it under
-    /// [`candidate_param`] of its index.
-    ///
-    /// [`GoatdKnobs::candidates`]: crate::decompose::GoatdKnobs::candidates
-    /// [`PortfolioKnobs::candidate_names`]: super::super::PortfolioKnobs::candidate_names
-    pub(crate) offers: u32,
     /// The trees this entry offers, best first by its own reckoning; empty when
-    /// it produced none. Most entries offer one.
+    /// it produced none. Most entries offer one. The first tree is published
+    /// under the bare name, a tree past it under
+    /// [`candidate_param`](crate::decompose::goatd::candidate_param) of its
+    /// index.
     pub(crate) build: fn(&Inputs, &mut RunState, &CatalogEntry) -> Vec<TdConversion>,
 }
 
@@ -48,12 +40,6 @@ impl CatalogEntry {
     fn view(&self) -> GraphKind {
         self.view
             .expect("an entry built from a decomposition names its view")
-    }
-
-    /// Every `--vtree` spec this entry can publish as a winner, in the order it
-    /// offers them: its own, then one per tree past the first.
-    pub(crate) fn published_specs(&self) -> impl Iterator<Item = String> + '_ {
-        (0..self.offers as usize).map(|index| candidate_spec(self.name, candidate_param(index)))
     }
 }
 
