@@ -17,8 +17,7 @@ pub(super) mod inputs;
 pub(super) mod run;
 
 pub(super) use entry::{
-    CatalogEntry, PORTFOLIO_HEAVY_MAX_VARS, build_flowcutter, build_force, build_goatd,
-    build_minfill, candidate_spec,
+    CatalogEntry, build_flowcutter, build_force, build_goatd, build_minfill, candidate_spec,
 };
 pub(super) use inputs::Inputs;
 pub(super) use run::{RunState, ScoredCandidate, work_ms_since};

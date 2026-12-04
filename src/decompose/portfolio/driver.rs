@@ -33,8 +33,8 @@ use crate::spec::{SelectionRecord, VtreeArtifacts};
 use std::sync::Arc;
 
 use super::catalog::{
-    CatalogEntry, Inputs, PORTFOLIO_HEAVY_MAX_VARS, RunState, ScoredCandidate, build_flowcutter,
-    build_force, build_goatd, build_minfill, candidate_spec, work_ms_since,
+    CatalogEntry, Inputs, RunState, ScoredCandidate, build_flowcutter, build_force, build_goatd,
+    build_minfill, candidate_spec, work_ms_since,
 };
 
 /// FlowCutter's step budget for each decomposition entry, before the effort
@@ -392,10 +392,6 @@ pub(crate) fn vtree_from_portfolio(
     let skipped = walk_catalog(&inp, &mut run, &catalog);
     let mut cands = run.cands;
 
-    if ctx.portfolio.trace == TraceLevel::All && num_vars <= PORTFOLIO_HEAVY_MAX_VARS {
-        trace_hg_bisect_family(formula, effort_scale, limits.deadline)?;
-    }
-
     // The ranker scores once every sibling is built, because the boosted kind
     // scores candidates against each other, and only when the cost margin
     // leaves it two or more to choose from.
@@ -403,7 +399,7 @@ pub(crate) fn vtree_from_portfolio(
         && let Selection::Ranked { margin } = rule
         && ranker_field(&cands, margin).is_some_and(|(_, f)| f.iter().filter(|&&e| e).count() > 1)
     {
-        score_ranked_candidates(model, &inp, &mut cands, ctx.portfolio.pairwise_weighting);
+        score_ranked_candidates(model, &inp, &mut cands);
     }
     let winner = select(&cands, rule);
 
@@ -623,7 +619,6 @@ fn score_ranked_candidates(
     model: &crate::score::agg::AggModel,
     inp: &Inputs<'_>,
     cands: &mut [ScoredCandidate],
-    weighting: super::PairwiseWeighting,
 ) {
     use crate::score::agg::AggScore;
     let scores: Vec<AggScore> = cands
@@ -647,11 +642,7 @@ fn score_ranked_candidates(
             AggScore::Scalar(_) => unreachable!("the boosted ranker returns its inputs"),
         })
         .collect();
-    let families = match weighting {
-        super::PairwiseWeighting::Candidate => None,
-        super::PairwiseWeighting::Family => Some(cands.iter().map(|c| c.name).collect::<Vec<_>>()),
-    };
-    let scores = crate::score::agg::round_robin(model, &inputs, families.as_deref());
+    let scores = crate::score::agg::round_robin(model, &inputs);
     for (c, s) in cands.iter_mut().zip(scores) {
         c.agg = Some(AggScore::Scalar(s));
     }
@@ -682,41 +673,6 @@ fn candidate_set_for(
         })
         .collect();
     crate::candidates::from_scored(scored, winner, rank_metric, candidate_capacity)
-}
-
-/// Build and score the hypergraph-bisect family at five imbalance points, for
-/// the trace alone: these lines report what a recursive bisection would have
-/// scored beside the catalog's candidates, and nothing here can reach the
-/// selection.
-fn trace_hg_bisect_family(
-    formula: &CnfFormula,
-    effort_scale: f64,
-    deadline: Option<std::time::Instant>,
-) -> Result<(), VitriError> {
-    for &imb in &[0.03_f64, 0.10, 0.20, 0.30, 0.40] {
-        let dials = crate::decompose::BisectDials {
-            imbalance: imb,
-            base_seed: 0,
-            deadline,
-        };
-        if let Ok(v) = crate::decompose::multilevel_hg_bisect::vtree_from_hg_bisect(
-            formula,
-            dials,
-            effort_scale,
-        ) {
-            // Scored exactly as a realized candidate is, through the one owner:
-            // a trace line that disagreed with the selector would be reporting
-            // a different run than the one that happened. No show mask.
-            let scores = VtreeScores::compute(&v, formula, None)?;
-            let param = format!("imbalance={imb:.2}");
-            report_candidate(
-                &candidate_spec("hypergraph-bisect", Some(&param)),
-                &scores,
-                "-",
-            );
-        }
-    }
-    Ok(())
 }
 
 /// The trace's one line per candidate. `adopted` is `1` for the selected

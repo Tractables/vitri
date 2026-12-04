@@ -24,7 +24,7 @@ clears `VITRI_*` and `CADICAL_*`.
 Flags accept `1`, `on`, `true` and `0`, `off`, `false`.
 
 Whitespace around a value is not part of it, and a value that is a word — a
-flag's `on`, `VITRI_ARJUN_SBVA`'s `auto`, `VITRI_PORTFOLIO_TRACE`'s `all` — is
+flag's `on` or `VITRI_ARJUN_SBVA`'s `auto` — is
 read whatever its case.
 
 `VITRI_BUDGET_MS` is marked *tolerant* below: a value it cannot parse leaves
@@ -50,7 +50,7 @@ Read by `SelectionCtx::with_env_defaults`.
 | variable | what it tunes | value | default |
 |---|---|---|---|
 | `VITRI_PORTFOLIO_SEED` | `PortfolioKnobs::seed` | non-negative integer | `0` |
-| `VITRI_PORTFOLIO_TRACE` | `PortfolioKnobs::trace`: one stderr line per scored candidate; `all` also builds and scores the hypergraph-bisect family for comparison | any value, or `all` | unset — no trace |
+| `VITRI_PORTFOLIO_TRACE` | `PortfolioKnobs::trace`: one stderr line per scored candidate | any value | unset — no trace |
 | `VITRI_PORTFOLIO_SKIP` | `PortfolioKnobs::skip`: catalog entries left out; a name the catalog does not have is refused, and so is a list naming every entry | entry names separated by `;`; empty leaves none out | unset — none |
 | `VITRI_CONVERSION_TRACE` | `ConversionKnobs::trace` | any value | unset — no trace |
 | `VITRI_GOATD_REFINE_BUDGET_MS` | `GoatdKnobs::refine_budget_ms` | milliseconds; `0` = take the share | `0` |

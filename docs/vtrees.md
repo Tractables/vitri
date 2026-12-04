@@ -167,8 +167,7 @@ matches its bottleneck: `peak_context_width_all` (or `peak_context_width_show`
 when projected) for the widest context, which is often *not* the metric entry 0
 was chosen by, and `max_clause_load` for the largest single node.
 
-`PortfolioKnobs::pairwise_weighting` sets the opponent weights the pairwise
-ranker uses. `FrontendSession::retry` takes Arjun and vtree overrides
+`FrontendSession::retry` takes Arjun and vtree overrides
 for further attempts, through `FrontendRetryConfig`.
 
 ## Drawing a vtree

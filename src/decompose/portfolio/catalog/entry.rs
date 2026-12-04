@@ -9,8 +9,8 @@ use crate::decompose::{GraphKind, TdConversion, convert_td};
 use super::inputs::Inputs;
 use super::run::{RunState, work_ms_since};
 
-/// Above this var count, skip `force` and the trace's bisection family.
-pub(crate) const PORTFOLIO_HEAVY_MAX_VARS: u32 = 500_000;
+/// Above this var count, skip `force`.
+const PORTFOLIO_HEAVY_MAX_VARS: u32 = 500_000;
 
 /// One entry of the portfolio catalog as data. The one driver loop runs
 /// `build → fold` over the ordered catalog, so extending the portfolio

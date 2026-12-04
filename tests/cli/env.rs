@@ -31,7 +31,7 @@ const KNOBS: &[Knob] = &[
     },
     Knob {
         var: "VITRI_PORTFOLIO_TRACE",
-        good: "all",
+        good: "1",
         bad: None,
         mode: "mc",
     },

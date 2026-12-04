@@ -77,7 +77,7 @@ fn env_defaults_keep_the_knobs_the_caller_set() {
     }
     let mut ctx = SelectionCtx::plain();
     ctx.portfolio.seed = 7;
-    ctx.portfolio.trace = TraceLevel::All;
+    ctx.portfolio.trace = TraceLevel::Scored;
     ctx.goatd.refine_budget_ms = Some(1_500);
     ctx.goatd.candidates = 3;
 
@@ -85,7 +85,7 @@ fn env_defaults_keep_the_knobs_the_caller_set() {
         .with_env_defaults()
         .expect("no knob is set, so nothing can be malformed");
     assert_eq!(filled.portfolio.seed, 7);
-    assert_eq!(filled.portfolio.trace, TraceLevel::All);
+    assert_eq!(filled.portfolio.trace, TraceLevel::Scored);
     assert_eq!(filled.goatd.refine_budget_ms, Some(1_500));
     assert_eq!(filled.goatd.candidates, 3);
 }

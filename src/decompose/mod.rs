@@ -50,7 +50,7 @@ pub(crate) use multilevel_hg_bisect::vtree_from_hg_bisect;
 pub(crate) use portfolio::vtree_from_portfolio;
 
 pub use goatd::{GoatdKnobs, GoatdLift, GoatdPolishing};
-pub use portfolio::{PairwiseWeighting, PortfolioBuildHistory, PortfolioKnobs, TraceLevel};
+pub use portfolio::{PortfolioBuildHistory, PortfolioKnobs, TraceLevel};
 
 // The force-directed EMBEDDING, which is not a backend: a caller asking where
 // the variables sit is asking about the formula, not asking for a vtree, and

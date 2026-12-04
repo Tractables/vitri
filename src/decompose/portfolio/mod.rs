@@ -67,32 +67,6 @@ pub struct PortfolioKnobs {
     /// this. `VITRI_SCORE_AGG_MARGIN` fills it in
     /// [`SelectionCtx::with_env_defaults`](crate::decompose::SelectionCtx::with_env_defaults).
     pub margin: Option<f64>,
-
-    /// Opponent weights used by the pairwise aggregate ranker.
-    ///
-    /// This affects selection among already constructed candidates. It does
-    /// not change construction budgets, the cost margin, or candidate
-    /// preferences. It has no effect with a linear ranker, structural-cost
-    /// selection, or projected peak selection. No environment variable sets it.
-    pub pairwise_weighting: PairwiseWeighting,
-}
-
-/// How opponents contribute to a candidate's pairwise ranking score.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum PairwiseWeighting {
-    /// Every other candidate contributes equally, including candidates from
-    /// the same construction family. This is the default.
-    #[default]
-    Candidate,
-    /// Every represented opponent family contributes equally in total.
-    ///
-    /// A family is a catalog entry's base name, such as `goatd-incidence` or
-    /// `flowcutter-primal`. Remove the candidate being scored, then divide
-    /// each family's weight equally among its remaining candidates. All
-    /// constructed opponents contribute, including identical trees and trees
-    /// outside the selection cost margin. A lone candidate scores zero.
-    Family,
 }
 
 impl Default for PortfolioKnobs {
@@ -107,17 +81,11 @@ impl Default for PortfolioKnobs {
             skip: Vec::new(),
             ranker: Ranker::default(),
             margin: Some(crate::score::DEFAULT_MARGIN),
-            pairwise_weighting: PairwiseWeighting::default(),
         }
     }
 }
 
 /// How much of a portfolio build to narrate.
-///
-/// [`TraceLevel::All`] costs builds: it BUILDS and scores the
-/// multilevel-hypergraph family at five imbalance points, which the catalog
-/// does not build, purely so the trace shows them. Those extra candidates are
-/// discarded — selection never sees them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TraceLevel {
     /// Print nothing.
@@ -125,8 +93,6 @@ pub enum TraceLevel {
     Off,
     /// One line per scored candidate.
     Scored,
-    /// Also the hypergraph-bisect family, for comparison.
-    All,
 }
 
 impl PortfolioKnobs {
@@ -147,7 +113,6 @@ impl PortfolioKnobs {
             skip,
             ranker,
             margin,
-            pairwise_weighting,
         } = self;
         // The ranker and its margin are read together: the margin is refused
         // under a ranker that is off, so the choice has to be resolved first.
@@ -177,20 +142,17 @@ impl PortfolioKnobs {
             },
             ranker,
             margin,
-            pairwise_weighting,
         })
     }
 }
 
 /// The one place a trace level is spelled as text: any value at all turns the
-/// trace on, and `all` is the one word that means more.
+/// trace on.
 fn trace_from_env(default: TraceLevel) -> Result<TraceLevel, crate::error::VitriError> {
     match crate::env::env_raw(
         "VITRI_PORTFOLIO_TRACE",
-        "any value to trace every scored candidate, or `all` to also \
-         build and score the hypergraph-bisect family for comparison",
+        "any value to trace every scored candidate",
     )? {
-        Some(raw) if crate::env::is_form(&raw, "all") => Ok(TraceLevel::All),
         Some(_) => Ok(TraceLevel::Scored),
         None => Ok(default),
     }
