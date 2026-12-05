@@ -187,7 +187,7 @@ pub(super) fn strengthen_projected_hidden(
     let Some(determined) = collect_show_equiv_folds(show_set, &frozen, &res.fates) else {
         return (bcp.formula, Vec::new());
     };
-    (res.formula, determined)
+    (res.formula.into_owned(), determined)
 }
 
 /// Multiplier soundness. A show var CONSTRAINED in the BCP'd formula can become

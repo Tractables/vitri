@@ -16,7 +16,7 @@ use super::*;
 /// elimination silently lost a weight-correction factor (and could eliminate an
 /// unequal-weight var freeze was protecting) — wrong weighted counts (MCC AMC
 /// instance 163 was ~3.9x too large until this fix).
-fn make_strengthen_scenario() -> crate::preprocess::dve::types::DveResult {
+fn make_strengthen_scenario() -> crate::preprocess::dve::types::DveResult<'static> {
     use crate::preprocess::dve::types::{DveFate, DveResult};
     // Simulate a first DVE pass over 5 original vars that eliminated original
     // vars 1,2 (as free) and renumbered survivors {3,4,5} -> local {1,2,3}.
@@ -32,7 +32,7 @@ fn make_strengthen_scenario() -> crate::preprocess::dve::types::DveResult {
         ],
     );
     DveResult {
-        formula,
+        formula: std::borrow::Cow::Owned(formula),
         // local -> original
         renumbering: Some(crate::preprocess::renumber::Renumber::of_kept(
             5,
@@ -51,6 +51,7 @@ fn make_strengthen_scenario() -> crate::preprocess::dve::types::DveResult {
             DveFate::Kept,
         ],
         elapsed_ms: 0,
+        equivalence_free: false,
     }
 }
 
@@ -60,6 +61,7 @@ fn post_dve_strengthen_keeps_provenance_consistent() {
     crate::preprocess::dve::post_dve_strengthen_with_meter(
         &mut dve,
         &rustc_hash::FxHashSet::default(),
+        None,
         &mut wall_meter(),
     );
     // The inner pass must have fired (gate output eliminated) — otherwise this
@@ -96,7 +98,12 @@ fn post_dve_strengthen_respects_frozen() {
     let mut frozen: rustc_hash::FxHashSet<VarId> = rustc_hash::FxHashSet::default();
     frozen.insert(VarId::from_dimacs(5));
     let mut dve = make_strengthen_scenario();
-    crate::preprocess::dve::post_dve_strengthen_with_meter(&mut dve, &frozen, &mut wall_meter());
+    crate::preprocess::dve::post_dve_strengthen_with_meter(
+        &mut dve,
+        &frozen,
+        None,
+        &mut wall_meter(),
+    );
     assert!(
         !dve.fates[4].eliminated(),
         "frozen original variable 5 was eliminated by the post-DVE strengthen pass"

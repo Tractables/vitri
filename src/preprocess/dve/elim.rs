@@ -1,5 +1,7 @@
 //! Variable elimination via resolution, BCP, clause utilities, and the per-round DVE step.
 
+use std::borrow::Cow;
+
 use crate::cnf::VarId;
 use crate::cnf::{Clause, Literal};
 
@@ -452,7 +454,7 @@ pub(super) fn apply_elimination(
 ///
 /// `fates` has one entry per variable of the formula.
 pub(super) fn dve_round(
-    clauses: &mut Vec<Clause>,
+    clauses: &mut Cow<'_, [Clause]>,
     fates: &mut [DveFate],
     time_limit_ms: u64,
     known_defined: &rustc_hash::FxHashSet<VarId>,
@@ -462,6 +464,12 @@ pub(super) fn dve_round(
 ) -> DveRoundOutcome {
     let num_vars = fates.len();
     let mut outcome = DveRoundOutcome::default();
+    // Too large for the probe and no gate left to resolve: nothing to do.
+    if clauses.len() > MAX_DUAL_CNF_CLAUSES
+        && known_defined.iter().all(|v| fates[v.idx()].eliminated())
+    {
+        return outcome;
+    }
     let (preknown, mut sat_candidates) =
         collect_round_candidates(clauses, num_vars, fates, known_defined, frozen);
     if preknown.is_empty() && sat_candidates.is_empty() {
@@ -480,7 +488,8 @@ pub(super) fn dve_round(
     // outside the gates and a later elimination of a gate stays sound.
     if !preknown.is_empty() {
         let max_clauses = clauses.len();
-        outcome.eliminated += apply_elimination(clauses, &preknown, fates, max_clauses, frozen);
+        outcome.eliminated +=
+            apply_elimination(clauses.to_mut(), &preknown, fates, max_clauses, frozen);
     }
 
     if !probe_beside_gates && known_defined.iter().any(|v| !fates[v.idx()].eliminated()) {
@@ -512,7 +521,7 @@ pub(super) fn dve_round(
             if !sat_defined.is_empty() {
                 let max_clauses = clauses.len();
                 outcome.eliminated +=
-                    apply_elimination(clauses, &sat_defined, fates, max_clauses, frozen);
+                    apply_elimination(clauses.to_mut(), &sat_defined, fates, max_clauses, frozen);
             }
         }
     }

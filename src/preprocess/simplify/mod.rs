@@ -233,7 +233,12 @@ fn run_dve(
         },
         meter,
     );
-    super::dve::post_dve_strengthen_with_meter(&mut dve, &frozen_local, meter);
+    super::dve::post_dve_strengthen_with_meter(
+        &mut dve,
+        &frozen_local,
+        config.stages.gates.then_some(&known_defined),
+        meter,
+    );
     let elapsed_ms = dve.elapsed_ms;
     let total_elim = dve.total_eliminated();
     let meaningful = total_elim >= DVE_KEEP_MIN_VARS
@@ -259,7 +264,7 @@ fn run_dve(
     );
     DveAttempt {
         reduction: Some((
-            dve.formula,
+            dve.formula.into_owned(),
             DveReduction {
                 pre_dve: None,
                 renumbering,

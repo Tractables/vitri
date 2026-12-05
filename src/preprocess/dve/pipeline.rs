@@ -1,5 +1,8 @@
 //! Main DVE preprocessing pipeline.
 
+use std::borrow::Cow;
+use std::ops::ControlFlow;
+
 use crate::cnf::{Clause, CnfFormula, VarId};
 use crate::diagnostics::diag;
 
@@ -42,18 +45,30 @@ pub(crate) struct DveConfig<'a> {
 /// Entry point for the pipeline described in the module doc, for a caller with
 /// no meter of its own: the pass is metered on a fresh wall clock and the
 /// readings are dropped with it.
-pub(crate) fn preprocess_dve(formula: &CnfFormula, config: DveConfig<'_>) -> DveResult {
+pub(crate) fn preprocess_dve<'f>(formula: &'f CnfFormula, config: DveConfig<'_>) -> DveResult<'f> {
     let mut meter =
         crate::preprocess::meter::PreprocessMeter::new(crate::config::PreprocessClock::WallClock);
     preprocess_dve_with_meter(formula, config, &mut meter)
 }
 
 /// [`preprocess_dve`] charging its work to the caller's meter.
-pub(crate) fn preprocess_dve_with_meter(
-    formula: &CnfFormula,
+pub(crate) fn preprocess_dve_with_meter<'f>(
+    formula: &'f CnfFormula,
     config: DveConfig<'_>,
     meter: &mut crate::preprocess::meter::PreprocessMeter,
-) -> DveResult {
+) -> DveResult<'f> {
+    preprocess_dve_equivalence_free(formula, config, false, meter)
+}
+
+/// [`preprocess_dve_with_meter`] told whether `formula` is already known to
+/// have no two equivalent literals through its binary clauses (see
+/// [`DveResult::equivalence_free`]), so its first round need not look.
+pub(super) fn preprocess_dve_equivalence_free<'f>(
+    formula: &'f CnfFormula,
+    config: DveConfig<'_>,
+    equivalence_free: bool,
+    meter: &mut crate::preprocess::meter::PreprocessMeter,
+) -> DveResult<'f> {
     let DveConfig {
         max_rounds,
         time_limit_ms,
@@ -82,6 +97,7 @@ pub(crate) fn preprocess_dve_with_meter(
     );
 
     let mut run = DveRun::new(formula, time_limit_ms, frozen, mark, meter);
+    run.input_equivalence_free = equivalence_free;
     if !formula.clauses().is_empty() && num_vars > 0 {
         run.rounds(max_rounds, known_defined, frozen_equiv);
         run.aggressive_cascade();
@@ -95,7 +111,8 @@ pub(crate) fn preprocess_dve_with_meter(
 /// into the [`DveResult`] the caller sees.
 struct DveRun<'a> {
     num_vars: usize,
-    clauses: Vec<Clause>,
+    /// The input's clauses until a step changes them.
+    clauses: Cow<'a, [Clause]>,
     fates: Vec<DveFate>,
     total_dve_eliminated: usize,
     total_equiv_eliminated: usize,
@@ -109,11 +126,16 @@ struct DveRun<'a> {
     decisions: crate::preprocess::meter::DvePassDecisions,
     /// Whether the probe runs beside refused gates (see `run_one_round`).
     probe_beside_gates: bool,
+    /// How many clauses the pass was given.
+    input_clauses: usize,
+    /// Whether the input has no two equivalent literals through its binary
+    /// clauses: the caller said so, or the first round's merge found none.
+    input_equivalence_free: bool,
 }
 
 impl<'a> DveRun<'a> {
     fn new(
-        formula: &CnfFormula,
+        formula: &'a CnfFormula,
         time_limit_ms: u64,
         frozen: &'a rustc_hash::FxHashSet<VarId>,
         mark: crate::preprocess::meter::PhaseMark,
@@ -122,7 +144,7 @@ impl<'a> DveRun<'a> {
         let num_vars = formula.num_vars() as usize;
         DveRun {
             num_vars,
-            clauses: formula.clauses().to_vec(),
+            clauses: Cow::Borrowed(formula.clauses()),
             fates: vec![DveFate::Kept; num_vars],
             total_dve_eliminated: 0,
             total_equiv_eliminated: 0,
@@ -133,6 +155,8 @@ impl<'a> DveRun<'a> {
             meter,
             decisions: crate::preprocess::meter::DvePassDecisions::default(),
             probe_beside_gates: false,
+            input_clauses: formula.clauses().len(),
+            input_equivalence_free: false,
         }
     }
 
@@ -175,7 +199,6 @@ impl<'a> DveRun<'a> {
         known_defined: &rustc_hash::FxHashSet<VarId>,
         frozen_equiv: FrozenEquiv,
     ) {
-        let orig_clause_count = self.clauses.len();
         let mut round1_dve_elim = 0usize;
 
         // SOUNDNESS: caller-supplied `known_defined` reflects gates detected on the
@@ -188,48 +211,66 @@ impl<'a> DveRun<'a> {
         let mut current_known_defined: rustc_hash::FxHashSet<VarId> = known_defined.clone();
         current_known_defined.retain(|v| !self.frozen.contains(v));
 
+        // Nothing changes the clauses between two rounds, so one round's count
+        // after is the next one's count before.
+        let mut active_vars = None;
         for round in 0..max_rounds {
             let remaining_ms = self.remaining_ms();
             if remaining_ms == 0 {
                 self.note_budget_hit();
                 break;
             }
-            if self.run_one_round(
+            match self.run_one_round(
                 round,
                 remaining_ms,
-                orig_clause_count,
                 &mut round1_dve_elim,
                 &mut current_known_defined,
                 frozen_equiv,
+                active_vars,
             ) {
-                break;
+                ControlFlow::Break(()) => break,
+                ControlFlow::Continue(vars_after) => active_vars = Some(vars_after),
             }
         }
     }
 
+    /// One round. It breaks when the pass should end, and otherwise continues
+    /// with the number of variables the clauses mention after it.
+    /// `active_vars` is that number before it, if known.
     fn run_one_round(
         &mut self,
         round: usize,
         remaining_ms: u64,
-        orig_clause_count: usize,
         round1_dve_elim: &mut usize,
         current_known_defined: &mut rustc_hash::FxHashSet<VarId>,
         frozen_equiv: FrozenEquiv,
-    ) -> bool {
+        active_vars: Option<usize>,
+    ) -> ControlFlow<(), usize> {
         self.decisions.rounds += 1;
 
-        let vars_before = count_active_vars(&self.clauses, self.num_vars);
+        let vars_before =
+            active_vars.unwrap_or_else(|| count_active_vars(&self.clauses, self.num_vars));
         let clauses_before = self.clauses.len();
         self.charge_clause_scan();
 
         // --- Step 1: Equivalence merging (GPMC: MergeAdjEquivs) ---
-        let equiv_elim = merge_equivalences(
-            &mut self.clauses,
-            self.num_vars,
-            &mut self.fates,
-            self.frozen,
-            frozen_equiv,
-        );
+        // The first round reads the input, so a merge known to find nothing
+        // there is skipped.
+        let equiv_elim = if round == 0 && self.input_equivalence_free {
+            0
+        } else {
+            let merged = merge_equivalences(
+                &mut self.clauses,
+                self.num_vars,
+                &mut self.fates,
+                self.frozen,
+                frozen_equiv,
+            );
+            if round == 0 {
+                self.input_equivalence_free = merged.is_none();
+            }
+            merged.unwrap_or(0)
+        };
         self.total_equiv_eliminated += equiv_elim;
         if equiv_elim > 0 {
             *current_known_defined =
@@ -293,7 +334,7 @@ impl<'a> DveRun<'a> {
         let strengthened = if (dve_elim >= 1 || equiv_elim >= 1) && self.clauses.len() >= 50 {
             let stage_deadline = self.stage_deadline();
             strengthen_clauses_with_meter(
-                &mut self.clauses,
+                self.clauses.to_mut(),
                 self.num_vars,
                 stage_deadline,
                 self.meter,
@@ -317,8 +358,15 @@ impl<'a> DveRun<'a> {
             *round1_dve_elim = dve_elim;
         }
 
-        let vars_after = count_active_vars(&self.clauses, self.num_vars);
-        should_terminate_dve(&RoundStats {
+        // A round without progress ends the pass whatever the count after it,
+        // so it is not counted.
+        let progress = equiv_elim > 0 || dve_elim > 0 || strengthened;
+        let vars_after = if progress {
+            count_active_vars(&self.clauses, self.num_vars)
+        } else {
+            vars_before
+        };
+        let stop = should_terminate_dve(&RoundStats {
             round,
             dve_elim,
             equiv_elim,
@@ -327,9 +375,14 @@ impl<'a> DveRun<'a> {
             vars_after,
             clauses_before,
             clauses_after: self.clauses.len(),
-            orig_clause_count,
-            progress: equiv_elim > 0 || dve_elim > 0 || strengthened,
-        })
+            orig_clause_count: self.input_clauses,
+            progress,
+        });
+        if stop {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(vars_after)
+        }
     }
 
     fn active_unfrozen_candidates(&self) -> Vec<u32> {
@@ -372,11 +425,11 @@ impl<'a> DveRun<'a> {
         self.decisions.aggressive_passes += 1;
         self.charge_clause_scan();
 
+        if self.clauses.len() > AGGRESSIVE_MAX_CLAUSES {
+            return false;
+        }
         let all_candidates = self.active_unfrozen_candidates();
-        if all_candidates.is_empty()
-            || all_candidates.len() > AGGRESSIVE_MAX_VARS
-            || self.clauses.len() > AGGRESSIVE_MAX_CLAUSES
-        {
+        if all_candidates.is_empty() || all_candidates.len() > AGGRESSIVE_MAX_VARS {
             return false;
         }
 
@@ -394,7 +447,7 @@ impl<'a> DveRun<'a> {
         let n_defined = defined.len();
         let max_clauses = self.clauses.len();
         let elim_count = apply_elimination(
-            &mut self.clauses,
+            self.clauses.to_mut(),
             &defined,
             &mut self.fates,
             max_clauses,
@@ -419,7 +472,7 @@ impl<'a> DveRun<'a> {
         if elim_count < n_defined {
             let stage_deadline = self.stage_deadline();
             strengthen_clauses_with_meter(
-                &mut self.clauses,
+                self.clauses.to_mut(),
                 self.num_vars,
                 stage_deadline,
                 self.meter,
@@ -431,7 +484,7 @@ impl<'a> DveRun<'a> {
     /// Name the variables no surviving clause mentions as free, renumber the
     /// residual as the caller asked, and report. `formula` is the pass's own
     /// input, handed back untouched when nothing was eliminated.
-    fn finish(self, formula: &CnfFormula, keep_original_vars: bool) -> DveResult {
+    fn finish<'f>(self, formula: &'f CnfFormula, keep_original_vars: bool) -> DveResult<'f> {
         let DveRun {
             num_vars,
             clauses,
@@ -442,6 +495,7 @@ impl<'a> DveRun<'a> {
             mark,
             meter,
             mut decisions,
+            input_equivalence_free,
             ..
         } = self;
 
@@ -449,12 +503,15 @@ impl<'a> DveRun<'a> {
         decisions.defined_eliminated = total_dve_eliminated;
         decisions.equivalence_eliminated = total_equiv_eliminated;
         if total_eliminated == 0 {
-            let result = DveResult::unchanged(formula, fates, start.elapsed().as_millis() as u64);
+            let mut result =
+                DveResult::unchanged(formula, fates, start.elapsed().as_millis() as u64);
+            result.equivalence_free = input_equivalence_free;
             meter.record_dve(decisions);
             meter.finish_phase(mark);
             return result;
         }
 
+        let clauses = clauses.into_owned();
         let appears = occ::appearance_mask(&clauses, num_vars);
         let mut num_free = 0;
         for v in 0..num_vars {
@@ -492,10 +549,11 @@ impl<'a> DveRun<'a> {
         );
 
         let result = DveResult {
-            formula: result_formula,
+            formula: Cow::Owned(result_formula),
             renumbering: Some(renumbering),
             fates,
             elapsed_ms: start.elapsed().as_millis() as u64,
+            equivalence_free: false,
         };
         result.debug_validate();
         meter.record_dve(decisions);
