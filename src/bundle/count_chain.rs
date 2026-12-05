@@ -2,8 +2,14 @@
 
 use num_traits::One;
 
+use rustc_hash::FxHashMap;
+
 use super::stage::{ArjunOutcome, arjun_stage, simplify_outcome};
 use super::*;
+use crate::preprocess::GateMarks;
+use crate::preprocess::arjun::Settled;
+use crate::preprocess::marks::{GateSplit, Held, split_marked};
+use crate::preprocess::simplify::HeldFate;
 
 /// `mc` / `wmc`: this crate's own simplify chain, then Arjun on what it
 /// produced.
@@ -37,6 +43,8 @@ pub(super) fn count_preserving_bundle_with_stage1(
 /// report and telemetry values before Arjun updates them.
 pub(super) struct CountStage1 {
     simplified: SimplifiedFormula,
+    /// The marked gates' clauses, set apart before simplify (plain `mc` only).
+    split: Option<GateSplit>,
     stage1_weights: Weights<Reduced>,
     stage1_lift: BigRational,
     stages: StageReport,
@@ -74,7 +82,41 @@ pub(super) fn count_stage1(
     } else {
         SimplifyPurpose::Count
     };
-    let mut simplified = simplify(formula, &preprocess_config(config, purpose, &orig_w));
+    // Plain `mc` sets the marked gates apart first: simplify runs on the rest
+    // with every held variable frozen.
+    let split = (mode == Mode::Mc).then(|| split_marked(formula)).flatten();
+    let mut simplify_config = preprocess_config(config, purpose, &orig_w);
+    let input = match &split {
+        Some((f, s)) => {
+            diag!(
+                "[marks] {} gates marked, {} clauses set apart, {} held variables",
+                s.marked.len(),
+                s.clauses.len(),
+                s.held.len()
+            );
+            simplify_config.frozen_vars.extend(s.held.iter().copied());
+            f
+        }
+        None => formula,
+    };
+    let mut simplified = simplify(input, &simplify_config);
+    let split = split.map(|(_, s)| s);
+    if let Some(s) = &split {
+        let f = simplified.reduced_formula();
+        let mut occurs = vec![false; f.num_vars() as usize];
+        for c in f.clauses() {
+            for l in &c.literals {
+                occurs[l.var.idx()] = true;
+            }
+        }
+        diag!(
+            "[marks] stage 1 in {:.2} s: {} clauses, {} variables occur, of {} held",
+            started.elapsed().as_secs_f64(),
+            f.clauses().len(),
+            occurs.iter().filter(|&&o| o).count(),
+            s.held.len()
+        );
+    }
     let mut telemetry = PreprocessTelemetry::from_simplified(&simplified, config.stages.simplify);
 
     let folded = weighted_lift::folded_weights(&simplified, &orig_w);
@@ -122,6 +164,7 @@ pub(super) fn count_stage1(
     telemetry.total_ms = started.elapsed().as_millis() as u64;
     CountStage1 {
         simplified,
+        split,
         stage1_weights,
         stage1_lift,
         stages,
@@ -142,6 +185,9 @@ pub(super) fn finish_count_preserving_attempt(
     stage1: &CountStage1,
     config: &RunConfig,
 ) -> Result<PreprocessBundle, VitriError> {
+    if let Some(split) = &stage1.split {
+        return finish_marked(stage1, split, config);
+    }
     let weighted = stage1.mode.is_weighted();
     finish_count_preserving_attempt_using(stage1, config, |formula, weights, report, telemetry| {
         if weighted {
@@ -225,6 +271,276 @@ fn finish_count_preserving_attempt_using(
         decision_trace: simplified.decision_trace.clone(),
         arjun_input,
         independent_support_reduced,
+        gate_marks: None,
+    })
+}
+
+/// The finish of a plain count whose marked gates were set apart.
+///
+/// Stage 1's formula gets back every held variable stripping took as
+/// unconstrained (their factor of two comes out of the lift). Arjun runs only
+/// when stage 1 left a variable outside the held ones, on the variables that
+/// occur in a clause, holding the held ones as variables; a reduction that
+/// removes one anyway is discarded. Then the set-apart clauses are written
+/// over what is left, the marked gates numbered last.
+fn finish_marked(
+    stage1: &CountStage1,
+    split: &GateSplit,
+    config: &RunConfig,
+) -> Result<PreprocessBundle, VitriError> {
+    let simplified = &stage1.simplified;
+    let mut stages = stage1.stages.clone();
+    let mut telemetry = stage1.telemetry;
+    if let Some(bundle) = count_refuted(
+        simplified.reduced_formula().clauses(),
+        stage1,
+        &stages,
+        telemetry,
+    ) {
+        return Ok(bundle);
+    }
+    let fates = simplified
+        .held_fates(&split.held)
+        .unwrap_or_else(|v| panic!("DVE eliminated the held variable {}", v.to_dimacs()));
+    let base = simplified.reduced_formula();
+    let ns = base.num_vars();
+    let mut next = ns;
+    // A held variable stripped as unconstrained, or left free by DVE, comes
+    // back as a variable of its own (one per DVE variable).
+    let mut held: FxHashMap<VarId, Held> = FxHashMap::default();
+    let mut dve_free: FxHashMap<VarId, VarId> = FxHashMap::default();
+    let fresh = |next: &mut u32| {
+        *next += 1;
+        VarId::from_idx(*next as usize - 1)
+    };
+    for (&o, fate) in split.held.iter().zip(fates) {
+        let h = match fate {
+            HeldFate::At(h) => h,
+            HeldFate::Dead => Held::Lit(Literal::pos(fresh(&mut next))),
+            HeldFate::DveFree(l) => {
+                let v = *dve_free.entry(l.var).or_insert_with(|| fresh(&mut next));
+                Held::Lit(Literal::new(v, l.positive))
+            }
+        };
+        held.insert(o, h);
+    }
+    let resurrected = next - ns;
+    let stage1_formula = CnfFormula::from_parts(next, base.clauses().to_vec());
+
+    let n1 = next as usize;
+    let mut is_held = vec![false; n1];
+    for h in held.values() {
+        if let Held::Lit(l) = h {
+            is_held[l.var.idx()] = true;
+        }
+    }
+    let mut occurs = vec![false; n1];
+    for c in stage1_formula.clauses() {
+        for l in &c.literals {
+            occurs[l.var.idx()] = true;
+        }
+    }
+    // Stage 1 → the formula the marks are attached to, per stage-1 variable,
+    // with the variables that formula has and Arjun's exponent.
+    let mut to_final: Vec<Held> = (0..n1)
+        .map(|v| Held::Lit(Literal::pos(VarId::from_idx(v))))
+        .collect();
+    let mut kept: Option<ArjunResult> = None;
+    let mut final_base = stage1_formula.clone();
+    let mut arjun_pow2 = 0u32;
+    if (0..n1).any(|v| occurs[v] && !is_held[v]) {
+        let mut local = vec![None; n1];
+        let mut global: Vec<usize> = Vec::new();
+        for v in (0..n1).filter(|&v| occurs[v]) {
+            local[v] = Some(VarId::from_idx(global.len()));
+            global.push(v);
+        }
+        let rename = |l: Literal| Literal::new(local[l.var.idx()].expect("occurs"), l.positive);
+        let compact = CnfFormula::from_parts(
+            global.len() as u32,
+            stage1_formula
+                .clauses()
+                .iter()
+                .map(|c| Clause::new(c.literals.iter().map(|&l| rename(l)).collect()))
+                .collect(),
+        );
+        let hold: Vec<VarId> = global
+            .iter()
+            .filter(|&&v| is_held[v])
+            .map(|&v| local[v].expect("occurs"))
+            .collect();
+        let ar = arjun_stage(
+            &compact,
+            config,
+            Mode::Mc,
+            &mut stages,
+            &mut telemetry,
+            |deadline, no_sbva| {
+                run_arjun_anytime_holding(&compact, deadline, config.arjun, no_sbva, &hold)
+            },
+            |ar| {
+                grew_clause_count(
+                    config
+                        .arjun_clause_growth
+                        .clause_count_baseline(compact.clauses().len()),
+                    &ar.formula,
+                )
+            },
+        )?;
+        if let Some(ar) = ar {
+            let backbone: FxHashMap<VarId, bool> =
+                ar.backbone.iter().map(|l| (l.var, l.positive)).collect();
+            let at = |x: VarId| -> Option<Held> {
+                match ar.input_to_reduced_lit.get(x) {
+                    Some(d) => Some(Held::Lit(Literal::new(VarId::from_dimacs(d.abs()), d > 0))),
+                    None => backbone.get(&x).map(|&b| Held::Const(b)),
+                }
+            };
+            // A held variable the map leaves out was fixed, or made equal to
+            // a variable the map kept at that point; that one is followed in
+            // turn. Only a variable eliminated outright has no image.
+            let settled: FxHashMap<VarId, Settled> = ar.settled.iter().copied().collect();
+            let held_at = |x: VarId| -> Option<Held> {
+                let mut l = Literal::pos(x);
+                for _ in 0..=settled.len() {
+                    if let Some(h) = at(l.var) {
+                        return Some(match h {
+                            Held::Lit(y) => Held::Lit(if l.positive { y } else { y.negated() }),
+                            Held::Const(b) => Held::Const(b == l.positive),
+                        });
+                    }
+                    match settled.get(&l.var)? {
+                        Settled::Fixed(b) => return Some(Held::Const(*b == l.positive)),
+                        Settled::Equal(y) => l = if l.positive { *y } else { y.negated() },
+                    }
+                }
+                None
+            };
+            let lost = hold.iter().filter(|&&x| held_at(x).is_none()).count();
+            diag!(
+                "[marks] arjun: {} held variables, {} mapped, {} through a value or an equality, {} eliminated",
+                hold.len(),
+                hold.iter().filter(|&&x| at(x).is_some()).count(),
+                hold.iter()
+                    .filter(|&&x| at(x).is_none() && held_at(x).is_some())
+                    .count(),
+                lost
+            );
+            if lost == 0 {
+                let na = ar.formula.num_vars();
+                let mut appended = na;
+                for v in 0..n1 {
+                    to_final[v] = match local[v] {
+                        Some(x) if is_held[v] => {
+                            held_at(x).expect("every held variable has an image")
+                        }
+                        Some(x) => at(x).unwrap_or(Held::Const(false)),
+                        None if is_held[v] => {
+                            appended += 1;
+                            Held::Lit(Literal::pos(VarId::from_idx(appended as usize - 1)))
+                        }
+                        // Free in stage 1's formula: Arjun's exponent counts it.
+                        None => {
+                            arjun_pow2 += 1;
+                            Held::Const(false)
+                        }
+                    };
+                }
+                arjun_pow2 += ar.multiplier_exp;
+                final_base = CnfFormula::from_parts(appended, ar.formula.clauses().to_vec());
+                kept = Some(ar);
+            } else {
+                diag!("c note: discarding the arjun reduction (it removed a held variable)");
+                stages.arjun = Some(StageOutcome::Discarded(DiscardReason::LostHeldVariable));
+            }
+        }
+    } else {
+        diag!("[marks] every variable left is held: arjun not called");
+        stages.arjun = Some(StageOutcome::Skipped(SkipReason::NothingToDo));
+    }
+    if final_base.num_vars() == 0 {
+        // A formula needs a variable to build a tree over; a unit adds none to
+        // the count.
+        final_base =
+            CnfFormula::from_parts(1, vec![Clause::new(vec![Literal::pos(VarId::from_idx(0))])]);
+    }
+    let final_held: FxHashMap<VarId, Held> = held
+        .iter()
+        .map(|(&o, &h)| {
+            let f = match h {
+                Held::Const(b) => Held::Const(b),
+                Held::Lit(l) => match to_final[l.var.idx()] {
+                    Held::Const(b) => Held::Const(b == l.positive),
+                    Held::Lit(x) => Held::Lit(if l.positive { x } else { x.negated() }),
+                },
+            };
+            (o, f)
+        })
+        .collect();
+    let (reduced, gate_marks) = split.attach(&final_base, &final_held);
+    diag!(
+        "[marks] {} variables and {} clauses, {} of them marked gates",
+        reduced.num_vars(),
+        reduced.clauses().len(),
+        gate_marks.definitions.len()
+    );
+    let arjun_input = (config.retain_arjun_input && kept.is_some())
+        .then(|| split.attach(&stage1_formula, &held).0);
+    let count_lift = CountLift {
+        simplify_pow2: simplified.count_lift_pow2(0) - resurrected,
+        arjun_pow2,
+    };
+    // The record composes stage 1's map with one over stage 1's own variables.
+    let stage1_map: Vec<Option<i32>> = (0..ns as usize)
+        .map(|v| match to_final[v] {
+            Held::Lit(x) => Some(x.to_dimacs()),
+            Held::Const(_) => None,
+        })
+        .collect();
+    let independent_support = match &kept {
+        Some(ar) => {
+            let mut support: Vec<VarId> = ar.independent_support.iter_vars().collect();
+            support.extend(final_held.values().filter_map(|h| match h {
+                Held::Lit(x) => Some(x.var),
+                Held::Const(_) => None,
+            }));
+            support.sort_unstable();
+            support.dedup();
+            ShowSet::from_vars(support)
+        }
+        None => ShowSet::from_vars(Vec::new()),
+    };
+    let record_arjun = CountArjun::Plain(ArjunResult {
+        formula: reduced,
+        multiplier_exp: arjun_pow2,
+        backbone: Vec::new(),
+        equiv: Vec::new(),
+        learnt_clauses: kept
+            .as_ref()
+            .map(|ar| ar.learnt_clauses.clone())
+            .unwrap_or_default(),
+        independent_support,
+        input_to_reduced_lit: VarMap::from_entries(stage1_map),
+        settled: Vec::new(),
+    });
+    let mut record = count_preserving_record(stage1, &record_arjun, count_lift);
+    reattach_in_record(&mut record, split, &final_held, &gate_marks);
+    let (reduced, learnt_clauses_reduced_dimacs, independent_support_reduced) = unpack_count_arjun(
+        record_arjun,
+        simplified,
+        config.arjun.export_learned_clauses,
+    );
+    Ok(PreprocessBundle {
+        reduced,
+        record,
+        learnt_clauses_reduced_dimacs,
+        stages,
+        count_lift,
+        telemetry,
+        decision_trace: simplified.decision_trace.clone(),
+        arjun_input,
+        independent_support_reduced: independent_support_reduced.filter(|_| kept.is_some()),
+        gate_marks: Some(gate_marks),
     })
 }
 
@@ -462,3 +778,35 @@ pub(super) fn count_preserving_record(
 
 #[cfg(test)]
 mod tests;
+
+/// `record` with what stage 1 fixed or freed of the set-apart variables
+/// undone: each marked gate and each held variable stands for its original
+/// variable again, and none of them is forced or free.
+fn reattach_in_record(
+    record: &mut PreprocessRecord,
+    split: &GateSplit,
+    held: &FxHashMap<VarId, Held>,
+    marks: &GateMarks,
+) {
+    let num_vars = marks.unmarked as usize + marks.definitions.len();
+    let mut map: Vec<Option<i32>> = record.reduced_to_original_dimacs.iter().collect();
+    map.resize(num_vars, None);
+    for (&o, h) in held {
+        if let Held::Lit(x) = h {
+            let o = o.to_dimacs();
+            map[x.var.idx()] = Some(if x.positive { o } else { -o });
+        }
+    }
+    for (i, g) in split.marked.iter().enumerate() {
+        map[marks.unmarked as usize + i] = Some(g.to_dimacs());
+    }
+    record.reduced_to_original_dimacs = VarMap::from_entries(map);
+    let restored = |v: u32| {
+        let v = VarId::from_dimacs(v as i32);
+        split.marked.binary_search(&v).is_ok() || matches!(held.get(&v), Some(Held::Lit(_)))
+    };
+    record
+        .forced_literals_original_dimacs
+        .retain(|l| !restored(l.unsigned_abs()));
+    record.free_vars_original_dimacs.retain(|&v| !restored(v));
+}

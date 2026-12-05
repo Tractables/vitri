@@ -100,6 +100,7 @@ pub(super) fn unsat_bundle(
         decision_trace,
         arjun_input: None,
         independent_support_reduced: None,
+        gate_marks: None,
     }
 }
 

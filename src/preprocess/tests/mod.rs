@@ -102,6 +102,7 @@ mod equivalence;
 mod fork_budget;
 mod gates;
 mod implicates;
+mod inline;
 mod meter;
 mod models;
 mod pipelines;

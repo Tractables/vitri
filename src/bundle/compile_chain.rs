@@ -115,6 +115,7 @@ pub(super) fn compile_preserving_bundle(
         decision_trace: simplified.decision_trace.clone(),
         arjun_input: None,
         independent_support_reduced: None,
+        gate_marks: None,
     }
 }
 

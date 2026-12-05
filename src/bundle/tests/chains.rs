@@ -122,6 +122,7 @@ fn stage_candidate(map: VarMap<Reduced, Reduced>) -> ArjunResult {
         learnt_clauses: Vec::new(),
         independent_support: ShowSet::from_vars([VarId::from_dimacs(1), VarId::from_dimacs(3)]),
         input_to_reduced_lit: map,
+        settled: Vec::new(),
     }
 }
 

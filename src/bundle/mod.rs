@@ -75,8 +75,8 @@ use crate::diagnostics::diag;
 use crate::error::VitriError;
 use crate::preprocess::arjun::{
     ArjunDeadline, ArjunKeep, ArjunProjResult, ArjunResult, ArjunWeightedProjResult,
-    ArjunWeightedResult, arjun_keep_reduction, run_arjun_anytime, run_arjun_projected_anytime,
-    run_arjun_weighted_anytime, run_arjun_weighted_projected_anytime,
+    ArjunWeightedResult, arjun_keep_reduction, run_arjun_anytime, run_arjun_anytime_holding,
+    run_arjun_projected_anytime, run_arjun_weighted_anytime, run_arjun_weighted_projected_anytime,
 };
 use crate::preprocess::projected::{ProjectedReduction, strengthen_and_bve};
 use crate::preprocess::simplify::{
@@ -210,6 +210,13 @@ pub struct PreprocessBundle {
     /// clauses are a hint for the process holding this value, and a consumer
     /// that wants them on disk writes them itself.
     pub learnt_clauses_reduced_dimacs: Vec<Vec<i32>>,
+    /// The marked gates of [`Self::reduced`], when a plain count set them
+    /// apart: its variables above [`GateMarks::unmarked`](crate::preprocess::GateMarks::unmarked) are gates its
+    /// constraints read, each fixed by its definition, so the count over the
+    /// unmarked variables is the count. The vtree of a run with marks leaves
+    /// them below one node of their own, and a compiler that evaluates the
+    /// gates drops them. `None` when no gate was marked.
+    pub gate_marks: Option<crate::preprocess::GateMarks>,
 }
 
 /// Run the crate's preprocessing stages on `formula` and package the result for

@@ -6,6 +6,7 @@ use crate::cnf::VarId;
 use crate::cnf::Weights;
 use crate::preprocess::arjun::ArjunResult;
 use crate::preprocess::arjun::ArjunWeightedResult;
+use crate::preprocess::arjun::Settled;
 #[cfg(target_os = "linux")]
 use crate::preprocess::fork_budget::*;
 use crate::preprocess::fork_payload::*;
@@ -41,6 +42,12 @@ fn sample_result() -> ArjunResult {
         // an absent one — a codec that collapses `None` and a real literal,
         // or that drops the sign, is caught here.
         input_to_reduced_lit: VarMap::from_entries(vec![Some(2), None, Some(-5), Some(1)]),
+        // Both kinds, a negative value and a negated equality among them.
+        settled: vec![
+            (VarId::from_dimacs(2), Settled::Fixed(false)),
+            (VarId::from_dimacs(5), Settled::Fixed(true)),
+            (VarId::from_dimacs(6), Settled::Equal(lit(1, false))),
+        ],
     }
 }
 

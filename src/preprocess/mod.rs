@@ -45,6 +45,10 @@ mod fork_result;
 mod gates;
 /// Clauses a component implies, found over the vtree built for it.
 pub(crate) mod implicates;
+/// Gates no constraint needs as a variable.
+mod inline;
+/// Marked gates set apart from the clauses the plain count preprocesses.
+pub(crate) mod marks;
 mod meter;
 /// Models drawn with CaDiCaL, and minimal repairs of them.
 pub(crate) mod models;
@@ -61,11 +65,37 @@ mod var_map;
 pub(crate) mod weighted_lift;
 
 pub use arjun::{ArjunEffort, ArjunOptions, ArjunSbva, OracleCaps};
+#[doc(hidden)]
+pub use inline::{InlineMarks, inline_marks};
 pub use var_map::{OriginalMap, OriginalTarget, VarMap};
+
+/// `clauses` with every variable of a binary equivalence class replaced by the
+/// class's smallest variable; the number of variables stays the same.
+#[doc(hidden)]
+pub fn substitute_equivalences(
+    clauses: Vec<crate::cnf::Clause>,
+    num_vars: u32,
+) -> Vec<crate::cnf::Clause> {
+    let formula = crate::cnf::CnfFormula::from_parts(num_vars, clauses);
+    equivalence::extract_equivalences_with_mapping(&formula)
+        .0
+        .formula
+        .into_clauses()
+}
+
+/// Unit propagation of `clauses`: the clauses left and the literals forced.
+#[doc(hidden)]
+pub fn propagate_units(
+    clauses: &[crate::cnf::Clause],
+    num_vars: u32,
+) -> (Vec<crate::cnf::Clause>, Vec<crate::cnf::Literal>) {
+    unit_propagation::propagate(clauses, num_vars)
+}
 
 pub(crate) use arjun_lib::export_learned_clauses_enabled;
 pub(crate) use backbone_pipeline::BackboneStats;
 pub(crate) use dve::{DualCnf, build_dual_cnf_with_indicators};
+pub use marks::{GateDefinition, GateMarks};
 // What the pipeline above returns, beside it: a caller outside `pipelines` can
 // name the type it is handed rather than only the fields it reads off it.
 pub(crate) use pipelines::PipelineOutput;

@@ -187,6 +187,9 @@ pub(super) struct StageSpec<'a, S: Space> {
     pub(super) deadline: ArjunDeadline,
     /// What to do with a checkpoint that arrives past `deadline`.
     pub(super) past_deadline: PastDeadline,
+    /// Variables the heavy stage keeps although stage 1 may have found them
+    /// determined: constraints the reduction does not see read them.
+    pub(super) hold: &'a [VarId],
 }
 
 impl<S: Space> StageSpec<'_, S> {
@@ -303,6 +306,9 @@ pub(super) fn run_stages<T, S: Space>(
         return None;
     }
     let harvest = after_minimize(&a);
+    if !spec.hold.is_empty() {
+        a.add_sampl(spec.hold);
+    }
 
     // Stage 2 (heavy: the full `elim_to_file` pipeline) only if there is still
     // time. Failure leaves the stage-1 checkpoint intact, which is still a sound

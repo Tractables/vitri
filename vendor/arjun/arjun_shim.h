@@ -56,6 +56,11 @@ size_t arjun_shim_lit_weight(ArjunShim *s, int32_t lit, char *buf, size_t cap);
 void arjun_shim_new_vars(ArjunShim *s, uint32_t n);
 void arjun_shim_add_clause(ArjunShim *s, const int32_t *lits, size_t n);
 void arjun_shim_set_sampl(ArjunShim *s, const uint32_t *vars0, size_t n);
+/* Add 0-based variables to the sampling set (and the optional one), which the
+ * heavy stage's variable elimination spares; call between the two stages.
+ * With every variable counted the count is unchanged: a variable added is
+ * defined by the independent support the minimize stage left. */
+void arjun_shim_add_sampl(ArjunShim *s, const uint32_t *vars0, size_t n);
 void arjun_shim_set_verb(ArjunShim *s, uint32_t verb);
 /* Lite-config knob: cap the Puura backbone/probing effort inside the heavy
  * simplify stage to `max_confl` conflicts (SimpConf::backbone_max_confl).
@@ -241,6 +246,16 @@ size_t arjun_shim_red_clauses(ArjunShim *s, int32_t *buf, size_t cap);
  * None of that is gated on Arjun's AIG/synthesis mode, which this shim never
  * enables. */
 size_t arjun_shim_orig_to_new(ArjunShim *s, int32_t *buf, size_t cap);
+
+/* The INPUT variables the map above dropped because the reduction fixed them
+ * or found them equal to another input variable. Flat PAIRS [orig, lit]: `orig`
+ * is DIMACS and positive; `lit` is a DIMACS literal of an input variable, and
+ * `orig` equals it in every model. A literal of `orig` itself states its value.
+ * An equal variable's `lit` names the input variable the map kept at that
+ * point, which a later pass may itself have fixed or made equal to another, so
+ * a reader follows the pairs until it reaches a mapped variable or a value.
+ * Returns the total int count required. */
+size_t arjun_shim_orig_settled(ArjunShim *s, int32_t *buf, size_t cap);
 
 /* Multiplier as a NUL-terminated decimal string (exact, arbitrary precision):
  * original_count = reduced_count * multiplier. Returns strlen required (excl NUL). */

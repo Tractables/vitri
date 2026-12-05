@@ -987,6 +987,16 @@ DLL_PUBLIC SimplifiedCNF SimplifiedCNF::get_cnf(
 
     // Now we do the mapping. Otherwise, above will be complicated
     // This ALSO gets all the fixed values
+    if (!need_aig) {
+        scnf.orig_fixed = orig_fixed;
+        scnf.orig_equal = orig_equal;
+        map<uint32_t, bool> assigned;
+        for (const auto& l : solver->get_zero_assigned_lits()) assigned[l.var()] = !l.sign();
+        for (const auto& [o, n] : orig_to_new_var) {
+            const auto it = assigned.find(n.var());
+            if (it != assigned.end()) scnf.orig_fixed[o] = it->second ^ n.sign();
+        }
+    }
     scnf.orig_to_new_var = solver->update_var_mapping(orig_to_new_var);
     fix_mapping_after_renumber(scnf, verb);
     if (verb) cout << "c o solver orig num vars: " << solver->nVars() << " solver simp num vars: "
@@ -1036,6 +1046,7 @@ DLL_PUBLIC void SimplifiedCNF::fix_mapping_after_renumber(SimplifiedCNF& scnf, c
             const CMSat::Lit n = scnf.orig_to_new_var.at(o);
             const CMSat::Lit n_keep = scnf.orig_to_new_var.at(orig_to_keep);
             scnf.orig_to_new_var.erase(o);
+            if (!need_aig) scnf.orig_equal[o] = CMSat::Lit(orig_to_keep, n.sign() ^ n_keep.sign());
             if (need_aig) {
                 assert(scnf.defs[o] == nullptr);
                 scnf.defs[o] = AIG::new_lit(CMSat::Lit(orig_to_keep, n.sign() ^ n_keep.sign()));

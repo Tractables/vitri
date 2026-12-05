@@ -31,6 +31,7 @@ mod arjun;
 mod compile;
 mod components;
 mod harness;
+mod marks;
 mod mc;
 mod mode_selection;
 mod projected;

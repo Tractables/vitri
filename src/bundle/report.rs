@@ -86,6 +86,9 @@ pub enum DiscardReason {
     /// taken over the reduced formula could not be lifted back soundly. A
     /// refusal on correctness grounds rather than on quality.
     NonInjectiveMap,
+    /// The reduction did not keep as a variable one that constraints it was
+    /// not given read, so they could not be written over its result.
+    LostHeldVariable,
 }
 
 impl DiscardReason {
@@ -97,6 +100,7 @@ impl DiscardReason {
             DiscardReason::NoProjectionGain => "it did not minimize the projection",
             DiscardReason::WeightedUnusable => "lossy or inert",
             DiscardReason::NonInjectiveMap => "non-injective variable map",
+            DiscardReason::LostHeldVariable => "it removed a held variable",
         }
     }
 }

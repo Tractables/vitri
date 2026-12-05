@@ -1158,6 +1158,8 @@ public:
         backbone_done = other.backbone_done;
         weights = other.weights;
         orig_to_new_var = other.orig_to_new_var;
+        orig_fixed = other.orig_fixed;
+        orig_equal = other.orig_equal;
         if (!other.need_aig) {
             for(const auto& d: other.defs)
                 assert(d == nullptr);
@@ -1542,6 +1544,8 @@ public:
     [[nodiscard]] const auto& get_orig_to_new_var() const {
         return orig_to_new_var;
     }
+    [[nodiscard]] const auto& get_orig_fixed() const { return orig_fixed; }
+    [[nodiscard]] const auto& get_orig_equal() const { return orig_equal; }
 
     [[nodiscard]] CMSat::Lit orig_to_new_lit(const CMSat::Lit l) const {
         assert(l.var() < defs.size());
@@ -1616,6 +1620,11 @@ private:
     std::map<uint32_t, Weight> weights;
     std::map<uint32_t, CMSat::Lit> orig_to_new_var; // ONLY maps in the CNF
                                                     // does NOT map to vars NOT in the CNF
+    // Without need_aig, the original variables orig_to_new_var stopped mapping
+    // because the reduction fixed them (their value) or found them equal to
+    // another original variable (a literal of the one it kept).
+    std::map<uint32_t, bool> orig_fixed;
+    std::map<uint32_t, CMSat::Lit> orig_equal;
     AIGManager aig_mng; // only for const true/false
     std::vector<aig_ptr> defs; //Definition of variables in terms of AIG. ORIGINAL number space.
                                //Size is the original number of variables, ALWAYS

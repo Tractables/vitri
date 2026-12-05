@@ -15,6 +15,7 @@
 use rustc_hash::FxHashSet;
 
 use crate::cnf::Clause;
+use crate::cnf::Literal;
 use crate::cnf::VarId;
 use crate::cnf::occ;
 
@@ -452,4 +453,144 @@ fn check_ite_pattern(
     }
 
     found.iter().all(|&f| f)
+}
+
+/// An AND or OR definition found by [`and_or_definitions`]: the variables it
+/// reads, and the indices of its long clause and its binaries.
+#[derive(Clone, Debug)]
+pub(super) struct AndOrDefinition {
+    pub inputs: Vec<VarId>,
+    pub clauses: Vec<usize>,
+}
+
+/// For every variable, the first AND or OR definition found, or `None`; a
+/// definition that would close a cycle is dropped.
+///
+/// A clause `(g ∨ ¬x₁ ∨ … ∨ ¬xₖ)` of three or more literals, with each binary
+/// `(¬g ∨ xᵢ)` also in `clauses`, says `g = x₁ ∧ … ∧ xₖ` (an OR is the same
+/// pattern with `g` negated). Unlike [`detect_gates`], `g` may occur in any
+/// other clause.
+pub(super) fn and_or_definitions(
+    clauses: &[Clause],
+    num_vars: u32,
+) -> Vec<Option<AndOrDefinition>> {
+    let mut definitions = and_or_found(clauses, num_vars as usize);
+    let mut reads: Vec<Option<Vec<VarId>>> = definitions
+        .iter()
+        .map(|d| d.as_ref().map(|d| d.inputs.clone()))
+        .collect();
+    drop_cycles(&mut reads, &[]);
+    for (d, r) in definitions.iter_mut().zip(&reads) {
+        if r.is_none() {
+            *d = None;
+        }
+    }
+    definitions
+}
+
+/// The first AND or OR definition of each variable found, cycles not yet
+/// dropped.
+fn and_or_found(clauses: &[Clause], n: usize) -> Vec<Option<AndOrDefinition>> {
+    let code = |l: Literal| 2 * l.var.idx() + usize::from(!l.positive);
+    let pair = |a: Literal, b: Literal| {
+        let (a, b) = (code(a) as u64, code(b) as u64);
+        (a.min(b) << 32) | a.max(b)
+    };
+    let mut binaries: Vec<(u64, usize)> = Vec::new();
+    let mut binaries_of = vec![0u32; 2 * n];
+    for (ci, clause) in clauses.iter().enumerate() {
+        if let [a, b] = clause.literals[..] {
+            binaries.push((pair(a, b), ci));
+            binaries_of[code(a)] += 1;
+            binaries_of[code(b)] += 1;
+        }
+    }
+    binaries.sort_unstable();
+    let binary = |a: Literal, b: Literal| {
+        let key = pair(a, b);
+        binaries
+            .binary_search_by(|&(p, _)| p.cmp(&key).then(std::cmp::Ordering::Greater))
+            .err()
+            .and_then(|i| binaries.get(i))
+            .filter(|&&(p, _)| p == key)
+            .map(|&(_, ci)| ci)
+    };
+
+    let mut found: Vec<Option<AndOrDefinition>> = vec![None; n];
+    for (ci, clause) in clauses.iter().enumerate() {
+        let k = clause.literals.len();
+        if k < 3 {
+            continue;
+        }
+        for &g in &clause.literals {
+            if found[g.var.idx()].is_some() || (binaries_of[code(g.negated())] as usize) < k - 1 {
+                continue;
+            }
+            let mut definition = AndOrDefinition {
+                inputs: Vec::with_capacity(k - 1),
+                clauses: vec![ci],
+            };
+            let complete = clause.literals.iter().filter(|l| **l != g).all(|&l| {
+                let b = if l.var == g.var {
+                    None
+                } else {
+                    binary(g.negated(), l.negated())
+                };
+                if let Some(b) = b {
+                    definition.inputs.push(l.var);
+                    definition.clauses.push(b);
+                }
+                b.is_some()
+            });
+            if complete {
+                found[g.var.idx()] = Some(definition);
+            }
+        }
+    }
+    found
+}
+
+/// Drop definitions from `reads` until no defined variable reads itself,
+/// directly or through other definitions: depth first from the variables
+/// `first` and then from the rest in order, a definition with an edge back to
+/// a variable still on the stack is dropped. So a variable of `first` that
+/// no definition reads keeps its own.
+fn drop_cycles(reads: &mut [Option<Vec<VarId>>], first: &[VarId]) {
+    let n = reads.len();
+    const NEW: u8 = 0;
+    const OPEN: u8 = 1;
+    const DONE: u8 = 2;
+    let mut state = vec![NEW; n];
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    for root in first.iter().map(|v| v.idx()).chain(0..n) {
+        if reads[root].is_none() || state[root] != NEW {
+            continue;
+        }
+        state[root] = OPEN;
+        stack.push((root, 0));
+        while let Some((v, next)) = stack.last_mut() {
+            let v = *v;
+            let child = reads[v]
+                .as_ref()
+                .and_then(|r| r.get(*next))
+                .map(|w| w.idx());
+            *next += 1;
+            match child {
+                None => {
+                    state[v] = DONE;
+                    stack.pop();
+                }
+                Some(w) if reads[w].is_none() || state[w] == DONE => {}
+                Some(w) if state[w] == OPEN => {
+                    reads[v] = None;
+                    state[v] = DONE;
+                    stack.pop();
+                }
+                Some(w) => {
+                    state[w] = OPEN;
+                    stack.push((w, 0));
+                }
+            }
+        }
+    }
 }

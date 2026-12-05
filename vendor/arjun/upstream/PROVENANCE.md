@@ -136,6 +136,13 @@ The differences are the trimming listed below plus these changes:
   test before each of CadiBack's solver calls makes the same poll. A deadline
   then also passes once the wall time since the start reaches a caller-given
   wall stop, and the clock records that it did.
+- **The fixed and equal input variables** (`arjun`). Without AIG tracking,
+  `SimplifiedCNF::get_cnf` drops an input variable the solver fixed from
+  `orig_to_new_var`, and `fix_mapping_after_renumber` drops all but one of the
+  input variables that became the same variable, with nothing recording what
+  became of them. Two maps, `orig_fixed` and `orig_equal`, now record each
+  one's value or the literal of the input variable it equals; nothing in Arjun
+  reads them.
 - **`arjun/CMakeLists.txt`** — the `GIT_SHA1` block is wrapped in
   `if(NOT GIT_SHA1)`, so a value passed as `-DGIT_SHA1=` is honoured. Upstream
   derives it by running `git` in the source tree; a vendored tree has no `.git`,
