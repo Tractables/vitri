@@ -81,26 +81,21 @@ fn spec_dispatch_builds_the_force_specs() {
 }
 
 /// Cross-run identity is deliberately NOT asserted: like every other
-/// decomposition-based spec the bare form runs a wall-clock-bounded search,
-/// and that is a property of the search rather than of these specs.
+/// decomposition-based spec it runs a wall-clock-bounded search, and that is a
+/// property of the search rather than of this spec.
 #[test]
-fn spec_dispatch_builds_the_guided_bisect_specs() {
+fn spec_dispatch_builds_a_flowcutter_reading() {
     let formula = chain_components(&[40]);
-    for spec in [
-        "guided-bisect",
-        "guided-bisect:budget=20000steps,iters=4",
-        "flowcutter-incidence:binarize=edge,place=shallow,root=centroid",
-    ] {
-        let v = build_one_vtree_artifacts(BuildRequest {
-            formula: &formula,
-            spec: &parse_ok(spec),
-            ctx: &SelectionCtx::plain(),
-            limits: &BuildLimits::default(),
-        })
-        .unwrap_or_else(|e| panic!("{spec} must build: {e}"))
-        .vtree;
-        assert_covers_all_vars(&v, formula.num_vars(), spec);
-    }
+    let spec = "flowcutter-incidence:binarize=edge,place=shallow,root=centroid";
+    let v = build_one_vtree_artifacts(BuildRequest {
+        formula: &formula,
+        spec: &parse_ok(spec),
+        ctx: &SelectionCtx::plain(),
+        limits: &BuildLimits::default(),
+    })
+    .unwrap_or_else(|e| panic!("{spec} must build: {e}"))
+    .vtree;
+    assert_covers_all_vars(&v, formula.num_vars(), spec);
 }
 
 /// The internal parser preserves an unrecognized base for the builder's
@@ -295,49 +290,6 @@ fn the_minfill_spec_names_the_minfill_order() {
             incidence: false,
         },
     );
-}
-
-/// `primal-bisect` reaches the primal bisector and not its hypergraph sibling.
-///
-/// Held against the constructor called directly, because the two specs differ
-/// only in which object they cut: a dispatch arm that routed the primal spec to
-/// the hypergraph builder would still produce a leaf-complete tree, and only a
-/// comparison against the intended construction catches it. Both constructions
-/// are deterministic, which is what lets this compare trees at all.
-#[test]
-fn the_primal_bisect_spec_reaches_the_primal_bisector() {
-    let formula = chain_components(&[40]);
-    let build = |spec: &str| {
-        build_one_vtree_artifacts(BuildRequest {
-            formula: &formula,
-            spec: &parse_ok(spec),
-            ctx: &SelectionCtx::plain(),
-            limits: &BuildLimits::default(),
-        })
-        .unwrap_or_else(|e| panic!("{spec} must build: {e}"))
-        .vtree
-    };
-    for (spec, imbalance) in [
-        ("primal-bisect", crate::decompose::IMBALANCE_BALANCED),
-        ("primal-bisect:imbalance=0.4", 0.4),
-    ] {
-        let vt = build(spec);
-        assert_covers_all_vars(&vt, formula.num_vars(), spec);
-        let direct = crate::decompose::vtree_from_primal_bisect(
-            &formula,
-            crate::decompose::BisectDials {
-                imbalance,
-                base_seed: 0,
-                deadline: None,
-            },
-        )
-        .expect("the primal bisector must build");
-        assert_eq!(
-            vt.to_vtree_text(),
-            direct.to_vtree_text(),
-            "{spec} did not build what the primal bisector builds at that imbalance",
-        );
-    }
 }
 
 /// An elimination order is one decomposition, and the three conversion keys say

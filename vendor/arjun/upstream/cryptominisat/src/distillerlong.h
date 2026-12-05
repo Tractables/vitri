@@ -87,6 +87,9 @@ class DistillerLong {
         uint64_t oldBogoProps;
         int64_t maxNumProps;
         int64_t orig_maxNumProps;
+        // vitri: go_through_clauses reads the deadline once every
+        // DEADLINE_POLL_MASK+1 clauses.
+        static constexpr uint64_t DEADLINE_POLL_MASK = 63;
 
         //Global status
         Stats runStats;

@@ -112,8 +112,8 @@ fn a_component_centroid_ignores_other_components() {
     );
 
     assert_eq!(
-        crate::decompose::td_to_vtree::algo::find_centroid(&td, 0),
-        1,
+        crate::decompose::td_to_vtree::algo::centroids(&td),
+        vec![1, 3],
     );
 }
 

@@ -24,7 +24,7 @@ clears `VITRI_*` and `CADICAL_*`.
 Flags accept `1`, `on`, `true` and `0`, `off`, `false`.
 
 Whitespace around a value is not part of it, and a value that is a word — a
-flag's `on`, `VITRI_ARJUN_SBVA`'s `auto`, `VITRI_PORTFOLIO_TRACE`'s `all` — is
+flag's `on` or `VITRI_ARJUN_SBVA`'s `auto` — is
 read whatever its case.
 
 `VITRI_BUDGET_MS` is marked *tolerant* below: a value it cannot parse leaves
@@ -50,7 +50,7 @@ Read by `SelectionCtx::with_env_defaults`.
 | variable | what it tunes | value | default |
 |---|---|---|---|
 | `VITRI_PORTFOLIO_SEED` | `PortfolioKnobs::seed` | non-negative integer | `0` |
-| `VITRI_PORTFOLIO_TRACE` | `PortfolioKnobs::trace`: one stderr line per scored candidate; `all` also builds and scores the hypergraph-bisect family for comparison | any value, or `all` | unset — no trace |
+| `VITRI_PORTFOLIO_TRACE` | `PortfolioKnobs::trace`: one stderr line per scored candidate | any value | unset — no trace |
 | `VITRI_PORTFOLIO_SKIP` | `PortfolioKnobs::skip`: catalog entries left out; a name the catalog does not have is refused, and so is a list naming every entry | entry names separated by `;`; empty leaves none out | unset — none |
 | `VITRI_CONVERSION_TRACE` | `ConversionKnobs::trace` | any value | unset — no trace |
 | `VITRI_GOATD_REFINE_BUDGET_MS` | `GoatdKnobs::refine_budget_ms` | milliseconds; `0` = take the share | `0` |
@@ -58,14 +58,6 @@ Read by `SelectionCtx::with_env_defaults`.
 | `VITRI_GOATD_CANDIDATES` | `GoatdKnobs::candidates` | `1` to `8` | `4` |
 | `VITRI_SCORE_AGG` | `PortfolioKnobs::ranker`: the whole-tree ranker a `portfolio` build selects on, or `cost` to select on `score::vtree_cost` alone | `cost`, or the path of an exported ranker in JSON | unset — the ranker shipped in the crate |
 | `VITRI_SCORE_AGG_MARGIN` | `PortfolioKnobs::margin`; `none` ranks every candidate. Set under `VITRI_SCORE_AGG=cost` it is refused | a number, zero or more, or `none` | `10` |
-
-### Projected selection
-
-Read at the same place; only a projected (`pmc` / `pwmc`) run consults them.
-
-| variable | what it tunes | value | default |
-|---|---|---|---|
-| `VITRI_PMC_FLOWCUTTER_CAP_MS` | `PortfolioKnobs::flowcutter_cap_ms` | milliseconds; `0` = no cap | `0` |
 
 ## Preprocessing
 

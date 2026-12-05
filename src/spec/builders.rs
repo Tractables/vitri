@@ -127,22 +127,6 @@ pub(super) fn build_vtree_flowcutter(
     )
 }
 
-/// The `guided-bisect` spec: recursive primal-graph bisection with a FlowCutter
-/// incidence decomposition offered at every level.
-///
-/// The decomposition is built here and handed to the one construction the
-/// portfolio candidate of the same name also reaches, so the two cannot drift.
-pub(super) fn build_vtree_guided_bisect(
-    formula: &CnfFormula,
-    parsed: &ParsedSpec<'_>,
-    request: ConversionRequest<'_>,
-) -> Result<TdConversion, VitriError> {
-    let budget = parsed.param.fc_budget(parsed.base)?;
-    let built = crate::decompose::flowcutter_td(formula, GraphKind::Incidence, budget)
-        .and_then(|td| crate::decompose::guided_bisect_from_incidence_td(formula, &td, request));
-    from_construction(built, parsed)
-}
-
 /// The portfolio spec `portfolio`: the catalog of FlowCutter, goatd,
 /// force-embedding and bisection candidates, keeping the best-scoring one.
 pub(super) fn build_vtree_portfolio(

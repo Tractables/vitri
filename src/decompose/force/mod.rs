@@ -235,6 +235,32 @@ pub(crate) fn vtree_from_force(
     if n == 0 {
         return Err(EMPTY_FORMULA.to_string());
     }
+    // A variable no clause names feels no force and would only be scattered
+    // through the tree by where it started, so the layout is built over the
+    // variables the clauses name and the rest hang on above it, as the
+    // component path hangs them.
+    let mut named = vec![false; n];
+    for lit in formula.clauses().iter().flat_map(|c| &c.literals) {
+        named[lit.var.idx()] = true;
+    }
+    if named.contains(&false) {
+        let all_clauses: Vec<usize> = (0..formula.clauses().len()).collect();
+        let (bound, local_to_outer) = formula.extract_component(&all_clauses);
+        let components = if local_to_outer.is_empty() {
+            Vec::new()
+        } else {
+            vec![crate::component::ComponentVtree {
+                vtree: vtree_from_force(&bound, cfg)?,
+                clause_indices: all_clauses,
+                local_to_outer,
+            }]
+        };
+        return Ok(crate::component::graft_with_free_vars(
+            &components,
+            &named,
+            formula.num_vars(),
+        ));
+    }
     debug_assert!(
         (2..=MAX_DIM).contains(&cfg.dim),
         "force dim out of range: {}",

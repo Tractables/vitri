@@ -1,18 +1,17 @@
 //! The portfolio driver: run the catalog, select a winner, publish the result.
 //!
 //! A construction budget that leaves nothing built is a hard error. A budget
-//! already spent when the walk starts is not that case: the entry the walk
-//! stops at gets one attempt under a fixed short wall, and only a budget under
-//! which that attempt also produces nothing reaches
-//! `Err(VitriError::construction(..))`.
+//! already spent when the walk starts is not that case: min-fill builds a tree
+//! in place of the catalog, and only a budget under which that also produces
+//! nothing reaches `Err(VitriError::construction(..))`.
 //!
 //! **Determinism:** under a
 //! [`ConstructionBudget::Deterministic`](crate::config::ConstructionBudget)
 //! budget every gate here reads the clock that construction work drives
 //! ([`crate::decompose::meter`]) rather than the wall: which entries are
-//! attempted, what each is scheduled, whether one overran, and whether the
-//! projected FlowCutter cap has been spent. The same formula at the same
-//! unit budget therefore considers the same candidates in the same order and
+//! attempted, what each is scheduled, and whether one overran. The same
+//! formula at the same unit budget therefore considers the same candidates in
+//! the same order and
 //! selects the same vtree on every machine.
 //!
 //! Under a wall-clock budget (`BuildLimits::deadline`) those same gates read
@@ -25,9 +24,7 @@
 use crate::candidates::CandidateSet;
 use crate::cnf::CnfFormula;
 use crate::decompose::best::{Rule, choose};
-use crate::decompose::{
-    BuildLimits, GraphKind, MAX_GOATD_CANDIDATES, SelectionCtx, SelectionObjective, TraceLevel,
-};
+use crate::decompose::{BuildLimits, GraphKind, SelectionCtx, SelectionObjective, TraceLevel};
 use crate::diagnostics::diag;
 use crate::error::VitriError;
 use crate::score::VtreeScores;
@@ -36,9 +33,8 @@ use crate::spec::{SelectionRecord, VtreeArtifacts};
 use std::sync::Arc;
 
 use super::catalog::{
-    CatalogEntry, Gate, Inputs, PORTFOLIO_HEAVY_MAX_VARS, RunState, ScoredCandidate,
-    build_flowcutter, build_force, build_goatd, build_minfill, candidate_spec, gate_force,
-    gate_goatd, work_ms_since,
+    CatalogEntry, Inputs, RunState, ScoredCandidate, build_flowcutter, build_force, build_goatd,
+    build_minfill, candidate_spec, work_ms_since,
 };
 
 /// FlowCutter's step budget for each decomposition entry, before the effort
@@ -46,12 +42,6 @@ use super::catalog::{
 pub(super) const PORTFOLIO_STEPS: i64 = 150_000;
 /// FlowCutter iterations for each decomposition entry, before the effort scale.
 pub(super) const PORTFOLIO_ITERS: i32 = 15;
-
-/// The wall one catalog entry gets when the construction deadline is already
-/// spent and nothing has been built: [`crate::budget::LAST_ATTEMPT_MS`], which
-/// every construction under a spent deadline reads, long enough for the first
-/// entry, an anytime cutter under a timed budget, to return a decomposition.
-const LAST_ATTEMPT_MS: i64 = crate::budget::LAST_ATTEMPT_MS as i64;
 
 /// One build's wall report: a build that left candidates unstarted is the
 /// truncated one, and a build that walked the whole catalog is the complete
@@ -67,43 +57,6 @@ pub(super) fn limits_report(
         spent_ms: spent.as_millis() as u64,
         skipped: skipped.iter().map(|n| (*n).to_string()).collect(),
         backstop_reached: false,
-    }
-}
-
-/// Refuse a candidate name no catalog entry answers to, listing the ones that
-/// do — a caller that mistyped one gets the alternatives rather than a build
-/// that silently ignored the request.
-fn check_candidate_name(name: &str) -> Result<(), VitriError> {
-    let names = super::PortfolioKnobs::candidate_names();
-    if CATALOG.iter().any(|c| c.name == name) || names.iter().any(|n| n == name) {
-        return Ok(());
-    }
-    Err(VitriError::config(format!(
-        "no portfolio candidate is named {name:?}; the catalog builds {}",
-        names.join(", "),
-    )))
-}
-
-/// Records the build's wall on every exit, including an unwind: a build that
-/// died partway still measured what a build here costs.
-struct MeasureBuild<'a> {
-    started: std::time::Instant,
-    history: &'a super::PortfolioBuildHistory,
-}
-
-impl<'a> MeasureBuild<'a> {
-    fn new(history: &'a super::PortfolioBuildHistory) -> Self {
-        Self {
-            started: std::time::Instant::now(),
-            history,
-        }
-    }
-}
-
-impl Drop for MeasureBuild<'_> {
-    fn drop(&mut self) {
-        self.history
-            .record(self.started.elapsed().as_millis() as u64);
     }
 }
 
@@ -162,49 +115,61 @@ pub(super) fn greedy_index(values: impl IntoIterator<Item = f64>) -> Option<usiz
     choose(values.into_iter().enumerate(), Rule::Lowest).map(|(i, _)| i)
 }
 
-/// The ranker's pick, and the diagnostics line that reports it against the
-/// cost's, so a run under a trace is readable for moved picks.
-pub(super) fn select_agg(cands: &[ScoredCandidate], margin: Option<f64>) -> Option<usize> {
-    let agg_of = |c: &ScoredCandidate| {
-        c.agg
-            .as_ref()
-            .and_then(crate::score::agg::AggScore::scalar)
-            .expect("the ranker scores every candidate or none of them, before selection")
-    };
+/// The cost pick, and for each candidate whether it is in the ranker's field:
+/// within `margin` of the cost pick's cost. A margin leaves the cost pick in
+/// the field whatever it does to the rest, so the field is never empty and the
+/// ranker can only move the pick to a tree the cost already rates close.
+/// `None` as the margin is the field unnarrowed; `None` returned means no
+/// candidates.
+fn ranker_field(cands: &[ScoredCandidate], margin: Option<f64>) -> Option<(usize, Vec<bool>)> {
     let at_cost = greedy_index(cands.iter().map(|c| c.stats.cost))?;
-    let by_cost = &cands[at_cost];
-    // A margin leaves the cost pick eligible whatever it does to the rest, so
-    // the field is never empty and the ranker can only move the pick to a tree
-    // the cost already rates close. `None` is the field unnarrowed.
-    let eligible = |i: usize, c: &ScoredCandidate| match margin {
-        None => true,
-        Some(m) => i == at_cost || c.stats.cost <= by_cost.stats.cost + m,
+    let floor = cands[at_cost].stats.cost;
+    let field = cands
+        .iter()
+        .enumerate()
+        .map(|(i, c)| match margin {
+            None => true,
+            Some(m) => i == at_cost || c.stats.cost <= floor + m,
+        })
+        .collect();
+    Some((at_cost, field))
+}
+
+/// The ranker's pick, and the diagnostics line that reports it against the
+/// cost's, so a run under a trace is readable for moved picks. A field of one
+/// is the cost pick, and the ranker has scored nothing.
+pub(super) fn select_agg(cands: &[ScoredCandidate], margin: Option<f64>) -> Option<usize> {
+    let agg_of = |c: &ScoredCandidate| c.agg.as_ref().and_then(crate::score::agg::AggScore::scalar);
+    let (at_cost, field) = ranker_field(cands, margin)?;
+    let k = field.iter().filter(|&&e| e).count();
+    let at = if k == 1 {
+        at_cost
+    } else {
+        // Outside the field a candidate scores NaN, which the greedy never
+        // picks: the same tie rule as an unnarrowed field, over a shorter list.
+        greedy_index(cands.iter().zip(&field).map(|(c, &e)| {
+            if e {
+                agg_of(c).expect("the ranker scores every candidate when the field holds two")
+            } else {
+                f64::NAN
+            }
+        }))?
     };
-    // An ineligible candidate scores NaN, which the greedy never picks: the same
-    // tie rule as an unnarrowed field, over a shorter list.
-    let at = greedy_index(
-        cands
-            .iter()
-            .enumerate()
-            .map(|(i, c)| if eligible(i, c) { agg_of(c) } else { f64::NAN }),
-    )?;
+    let shown =
+        |c: &ScoredCandidate| agg_of(c).map_or_else(|| "-".to_string(), |a| format!("{a:.6}"));
     let picked = &cands[at];
+    let by_cost = &cands[at_cost];
     crate::diagnostics::diag!(
-        "[agg-pick] {component} picked {pspec} agg={pagg:.6} cost={pcost:.6} \
-         margin={margin} eligible={k}/{n} ; cost pick {cspec} agg={cagg:.6} cost={ccost:.6}",
+        "[agg-pick] {component} picked {pspec} agg={pagg} cost={pcost:.6} \
+         margin={margin} eligible={k}/{n} ; cost pick {cspec} agg={cagg} cost={ccost:.6}",
         component = component_label(),
         pspec = candidate_spec(picked.name, picked.param),
-        pagg = agg_of(picked),
+        pagg = shown(picked),
         pcost = picked.stats.cost,
         margin = margin.map_or_else(|| "-".to_string(), |m| format!("{m:.6}")),
-        k = cands
-            .iter()
-            .enumerate()
-            .filter(|&(i, c)| eligible(i, c))
-            .count(),
         n = cands.len(),
         cspec = candidate_spec(by_cost.name, by_cost.param),
-        cagg = agg_of(by_cost),
+        cagg = shown(by_cost),
         ccost = by_cost.stats.cost,
     );
     Some(at)
@@ -216,30 +181,22 @@ pub(super) fn select_agg(cands: &[ScoredCandidate], margin: Option<f64>) -> Opti
 ///
 /// Each entry spells the `--vtree` spec that builds it alone — the name a
 /// win publishes plus the parameter it was built with — so every name this
-/// crate can publish as a winner is one the same crate can be asked for. An
-/// entry that can offer several trees spells the specs of the rest through
-/// `offers`. `every_catalog_candidate_names_a_spec_that_rebuilds_it` holds
-/// that.
+/// crate can publish as a winner is one the same crate can be asked for.
+/// `every_catalog_candidate_names_a_spec_that_rebuilds_it` holds that.
 pub(super) const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         name: "flowcutter-incidence",
         view: Some(GraphKind::Incidence),
-        offers: 1,
-        gate: Gate::Always,
         build: build_flowcutter,
     },
     CatalogEntry {
         name: "flowcutter-primal",
         view: Some(GraphKind::Primal),
-        offers: 1,
-        gate: Gate::Always,
         build: build_flowcutter,
     },
     CatalogEntry {
         name: "goatd-incidence",
         view: Some(GraphKind::Incidence),
-        offers: MAX_GOATD_CANDIDATES,
-        gate: Gate::FromInputs(gate_goatd),
         build: build_goatd,
     },
     // Not a decomposition: a FORCE embedding tree-ified by MST. It is here
@@ -248,24 +205,19 @@ pub(super) const CATALOG: &[CatalogEntry] = &[
     CatalogEntry {
         name: "force",
         view: None,
-        offers: 1,
-        gate: Gate::FromInputs(gate_force),
         build: build_force,
     },
 ];
 
-/// What a deterministic build gets when its work budget is spent, the run's
-/// wall deadline is not, and the one attempt that allows ([`LAST_ATTEMPT_MS`])
-/// built nothing: FlowCutter declines a graph whose setup alone costs more
-/// than its budget, and min-fill does not. Past the wall deadline nothing
-/// stands in, since building and scoring min-fill on a large formula takes
-/// longer than any run has left. Outside the catalog, so no walk reaches it
-/// any other way.
+/// What a build gets when its budget is spent before any entry has built a
+/// tree: FlowCutter declines a graph whose setup alone costs more than its
+/// budget, and min-fill does not. It runs past a deterministic build's wall
+/// backstop too, because a construction that answers with no tree fails the
+/// run, and a tree built late does not. Outside the catalog, so no walk
+/// reaches it any other way.
 pub(super) const LAST_RESORT: CatalogEntry = CatalogEntry {
     name: crate::decompose::MINFILL_SPEC,
     view: Some(GraphKind::Primal),
-    offers: 1,
-    gate: Gate::Always,
     build: build_minfill,
 };
 
@@ -373,18 +325,18 @@ pub(crate) fn vtree_from_portfolio(
     ctx: &SelectionCtx,
     limits: &BuildLimits,
 ) -> Result<VtreeArtifacts, VitriError> {
-    let history = &ctx.portfolio.build_history;
-    let _measured = MeasureBuild::new(history);
-    let num_vars = validate_portfolio_entry(formula, ctx)?;
+    let num_vars = formula.num_vars();
+    if num_vars == 0 {
+        return Err(VitriError::construction(
+            "portfolio",
+            crate::decompose::EMPTY_FORMULA,
+        ));
+    }
 
     let effort_scale = crate::budget::vtree_effort_scale(limits.budget_ms);
     let (reduced_steps, iters) = flowcutter_effort(effort_scale);
 
-    // Two readings of one moment. The real one is a MEASUREMENT, and backs the
-    // wall this build reports when it is done. The construction clock's is what
-    // the projected FlowCutter cap is measured against, because that cap
-    // decides which entries are attempted at all — and a decision about which
-    // tree comes out has to be reproducible.
+    // A MEASUREMENT: it backs the wall this build reports when it is done.
     let t_build_real = std::time::Instant::now();
     let peak_mode = ctx.objective.is_peak();
 
@@ -403,15 +355,7 @@ pub(crate) fn vtree_from_portfolio(
     // Every candidate converts a decomposition of this one formula, and their
     // readings meet many of the same trees and bags.
     let memo = crate::decompose::ConversionMemo::new(formula);
-    let inp = build_portfolio_inputs(
-        formula,
-        reading,
-        ctx,
-        limits,
-        effort_scale,
-        &memo,
-        score_agg,
-    );
+    let inp = build_portfolio_inputs(formula, reading, ctx, limits, effort_scale, &memo);
 
     let mut run = RunState::new(reduced_steps, iters);
 
@@ -423,21 +367,18 @@ pub(crate) fn vtree_from_portfolio(
     let skipped = walk_catalog(&inp, &mut run, &catalog);
     let mut cands = run.cands;
 
-    if ctx.portfolio.trace == TraceLevel::All && num_vars <= PORTFOLIO_HEAVY_MAX_VARS {
-        trace_hg_bisect_family(formula, effort_scale, limits.deadline)?;
-    }
-
-    // The boosted ranker scores candidates against each other, so each one
-    // carried its inputs through the walk and gets its score here, once every
-    // sibling is built.
+    // The ranker scores once every sibling is built, because the boosted kind
+    // scores candidates against each other, and only when the cost margin
+    // leaves it two or more to choose from.
     if let Some(model) = score_agg
-        && model.is_pairwise()
+        && let Selection::Ranked { margin } = rule
+        && ranker_field(&cands, margin).is_some_and(|(_, f)| f.iter().filter(|&&e| e).count() > 1)
     {
-        score_pairwise_candidates(model, &mut cands, ctx.portfolio.pairwise_weighting);
+        score_ranked_candidates(model, &inp, &mut cands);
     }
-    let winner = with_preference(&cands, select(&cands, rule), ctx.portfolio.prefer.as_ref())?;
+    let winner = select(&cands, rule);
 
-    let built = finish_portfolio_run(
+    finish_portfolio_run(
         cands,
         winner,
         rule,
@@ -445,29 +386,7 @@ pub(crate) fn vtree_from_portfolio(
         &inp,
         entry_budget_ms,
         t_build_real.elapsed(),
-    )?;
-    if let (Some(spec), Some(scores)) = (&built.selection.winning_spec, built.selection.scores) {
-        history.record_winner(spec, scores);
-    }
-    Ok(built)
-}
-
-fn validate_portfolio_entry(formula: &CnfFormula, ctx: &SelectionCtx) -> Result<u32, VitriError> {
-    let num_vars = formula.num_vars();
-    if num_vars == 0 {
-        return Err(VitriError::construction(
-            "portfolio",
-            crate::decompose::EMPTY_FORMULA,
-        ));
-    }
-    // Checked before anything is built: a preference naming a candidate this
-    // catalog does not have would otherwise spend the whole construction budget
-    // and then quietly select on score, which is the failure the caller asked
-    // for the preference to avoid.
-    if let Some(prefer) = &ctx.portfolio.prefer {
-        check_candidate_name(prefer.name())?;
-    }
-    Ok(num_vars)
+    )
 }
 
 fn build_portfolio_inputs<'a>(
@@ -477,24 +396,12 @@ fn build_portfolio_inputs<'a>(
     limits: &BuildLimits,
     effort_scale: f64,
     memo: &'a crate::decompose::ConversionMemo,
-    score_agg: Option<&'a crate::score::agg::AggModel>,
 ) -> Inputs<'a> {
-    let t_build = crate::decompose::meter::now();
-    let peak_mode = ctx.objective.is_peak();
-    // Bounds `flowcutter-primal` (see `RunState::fc_time_cap_ms`) only under
-    // projected selection; uncapped everywhere else.
-    let flowcutter_cap_ms = if peak_mode {
-        ctx.portfolio.flowcutter_cap_ms
-    } else {
-        None
-    };
     Inputs {
         formula,
         seed: ctx.portfolio.seed,
         show_mask: ctx.objective.show_mask(),
         trace: ctx.portfolio.trace != TraceLevel::Off,
-        flowcutter_cap_ms,
-        t_build,
         deadline: limits.deadline,
         candidate_capacity: limits.candidates,
         goatd: ctx.goatd,
@@ -503,7 +410,6 @@ fn build_portfolio_inputs<'a>(
         reading,
         conversion_trace: ctx.conversion.trace,
         memo: Some(memo),
-        score_agg,
     }
 }
 
@@ -608,49 +514,42 @@ pub(super) fn view_fits(c: &CatalogEntry, primal_edges: u64) -> bool {
     fits
 }
 
-/// Walk the catalog in order: gate each entry, build what opens, add what it
+/// Walk the catalog in order: build each entry whose view fits, add what it
 /// offered to `run`. Returns the entries never started, in catalog order.
 ///
 /// A deadline already passed on entry — common once a multi-component build has
 /// spent its budget on earlier components — would skip the whole catalog on the
-/// first iteration and fail the construction outright. A candidate that could
-/// have been built is worth more than the deadline it misses, so the entry the
-/// walk stopped at gets one attempt under a fixed short wall when nothing has
-/// been built yet, and [`LAST_RESORT`] when that attempt builds nothing; the
-/// rest are skipped either way.
+/// first iteration and fail the construction outright. A tree built late is
+/// worth more than the deadline it misses, so when nothing has been built yet
+/// [`LAST_RESORT`] builds one; the rest of the catalog is skipped either way.
 fn walk_catalog(
     inp: &Inputs<'_>,
     run: &mut RunState,
     catalog: &[&'static CatalogEntry],
 ) -> Vec<&'static str> {
     let mut skipped: Vec<&'static str> = Vec::new();
-    let mut last_attempt = false;
     let primal_edges = crate::decompose::td_parse::primal_edge_count(inp.formula);
     for (i, c) in catalog.iter().enumerate() {
         if inp.out_of_time() {
+            skipped.extend(catalog[i..].iter().map(|c| c.name));
             if !run.holds_a_candidate() {
                 diag!(
-                    "[portfolio] deadline spent with nothing built; {} gets {LAST_ATTEMPT_MS}ms",
-                    c.name,
+                    "[portfolio] deadline spent with nothing built; falling back to {}",
+                    LAST_RESORT.name,
                 );
-                last_attempt = true;
-            } else {
-                skipped.extend(catalog[i..].iter().map(|c| c.name));
-                break;
+                for (index, built) in LAST_RESORT.offer(inp, run).into_iter().enumerate() {
+                    run.add(inp, &LAST_RESORT, index, built);
+                }
             }
+            break;
         }
-        set_candidate_slice_bounds(inp, run, catalog.len() - i, last_attempt);
+        set_candidate_slice_bounds(inp, run, catalog.len() - i);
         // Where this entry's slice starts, on the construction clock: what the
         // latch below decides — whether the entries behind this one search less
         // patiently — is a decision about which tree comes out, so it is
         // measured in the work the entry does rather than in the time it took.
         let slice_start = crate::decompose::meter::now();
-        let open = view_fits(c, primal_edges)
-            && match c.gate {
-                Gate::Always => true,
-                Gate::FromInputs(gate) => gate(inp),
-            };
-        if open {
+        if view_fits(c, primal_edges) {
             let wall_start = std::time::Instant::now();
             for (index, built) in c.offer(inp, run).into_iter().enumerate() {
                 // Scoring a candidate takes seconds on a large formula, so once
@@ -668,26 +567,6 @@ fn walk_catalog(
                 work = work_ms_since(slice_start),
             );
         }
-        // One attempt is all a spent deadline buys: the entries behind it are
-        // skipped, and when it built nothing while wall is left, min-fill
-        // stands in.
-        if last_attempt {
-            skipped.extend(catalog[i + 1..].iter().map(|c| c.name));
-            if !run.holds_a_candidate()
-                && crate::decompose::meter::is_armed()
-                && !crate::decompose::meter::past_backstop()
-            {
-                diag!(
-                    "[portfolio] {} built nothing; falling back to {}",
-                    c.name,
-                    LAST_RESORT.name,
-                );
-                for (index, built) in LAST_RESORT.offer(inp, run).into_iter().enumerate() {
-                    run.add(inp, &LAST_RESORT, index, built);
-                }
-            }
-            break;
-        }
         if run
             .cand_cap_ms
             .is_some_and(|cap| (work_ms_since(slice_start) as i64) > cap)
@@ -698,80 +577,45 @@ fn walk_catalog(
     skipped
 }
 
-fn set_candidate_slice_bounds(
-    inp: &Inputs<'_>,
-    run: &mut RunState,
-    remaining_entries: usize,
-    last_attempt: bool,
-) {
-    if last_attempt {
-        run.cand_cap_ms = Some(LAST_ATTEMPT_MS);
-        run.cand_wall_ms = Some(LAST_ATTEMPT_MS);
-        // The regime where finishing beats searching, which is what this
-        // attempt is: the wall is the whole budget it has.
-        run.behind_schedule = true;
-    } else {
-        run.cand_cap_ms = inp.fair_share_ms(remaining_entries);
-        // The hard bound: whatever is still left of the whole construction
-        // budget. `out_of_time` above has already ruled out a non-positive
-        // one.
-        run.cand_wall_ms = inp.remaining_ms().map(|r| r.max(1));
-    }
+fn set_candidate_slice_bounds(inp: &Inputs<'_>, run: &mut RunState, remaining_entries: usize) {
+    run.cand_cap_ms = inp.fair_share_ms(remaining_entries);
+    // The hard bound: whatever is still left of the whole construction
+    // budget. `out_of_time` above has already ruled out a non-positive one.
+    run.cand_wall_ms = inp.remaining_ms().map(|r| r.max(1));
 }
 
-/// The caller's preference over the `selected` candidate: the first candidate
-/// whose published spec the preference names, which for the first tree an
-/// entry offers is the bare family name. A preference that did not build
-/// leaves `selected`, unless it was required.
-fn with_preference(
-    cands: &[ScoredCandidate],
-    selected: Option<usize>,
-    prefer: Option<&super::CandidatePreference>,
-) -> Result<Option<usize>, VitriError> {
-    let Some(prefer) = prefer else {
-        return Ok(selected);
-    };
-    if let Some(at) = cands
-        .iter()
-        .position(|c| prefer.name() == candidate_spec(c.name, c.param))
-    {
-        return Ok(Some(at));
-    }
-    if prefer.is_required() {
-        return Err(VitriError::construction(
-            "portfolio",
-            format!(
-                "the required candidate {} did not build over this formula",
-                prefer.name()
-            ),
-        ));
-    }
-    diag!(
-        "[portfolio] preferred candidate {} did not build; selecting on score",
-        prefer.name(),
-    );
-    Ok(selected)
-}
-
-fn score_pairwise_candidates(
+/// Every candidate's ranker score: the linear kind's own, or the boosted
+/// kind's mean over a round robin against every other built candidate.
+fn score_ranked_candidates(
     model: &crate::score::agg::AggModel,
+    inp: &Inputs<'_>,
     cands: &mut [ScoredCandidate],
-    weighting: super::PairwiseWeighting,
 ) {
-    let inputs: Vec<&[f64]> = cands
+    use crate::score::agg::AggScore;
+    let scores: Vec<AggScore> = cands
         .iter()
-        .map(|c| match &c.agg {
-            Some(crate::score::agg::AggScore::Inputs(v)) => v.as_slice(),
-            _ => unreachable!("the boosted ranker leaves its inputs on every candidate"),
+        .map(|c| {
+            crate::score::agg::agg_score(&c.vtree, inp.formula, model, inp.show_mask)
+                .expect(crate::score::BUILT_FROM_THIS_FORMULA)
+                .1
         })
         .collect();
-    let families = match weighting {
-        super::PairwiseWeighting::Candidate => None,
-        super::PairwiseWeighting::Family => Some(cands.iter().map(|c| c.name).collect::<Vec<_>>()),
-    };
-    let scores = crate::score::agg::round_robin(model, &inputs, families.as_deref());
+    if !model.is_pairwise() {
+        for (c, s) in cands.iter_mut().zip(scores) {
+            c.agg = Some(s);
+        }
+        return;
+    }
+    let inputs: Vec<&[f64]> = scores
+        .iter()
+        .map(|s| match s {
+            AggScore::Inputs(v) => v.as_slice(),
+            AggScore::Scalar(_) => unreachable!("the boosted ranker returns its inputs"),
+        })
+        .collect();
+    let scores = crate::score::agg::round_robin(model, &inputs);
     for (c, s) in cands.iter_mut().zip(scores) {
-        c.agg = Some(crate::score::agg::AggScore::Scalar(s));
+        c.agg = Some(AggScore::Scalar(s));
     }
 }
 
@@ -800,41 +644,6 @@ fn candidate_set_for(
         })
         .collect();
     crate::candidates::from_scored(scored, winner, rank_metric, candidate_capacity)
-}
-
-/// Build and score the hypergraph-bisect family at five imbalance points, for
-/// the trace alone: these lines report what a recursive bisection would have
-/// scored beside the catalog's candidates, and nothing here can reach the
-/// selection.
-fn trace_hg_bisect_family(
-    formula: &CnfFormula,
-    effort_scale: f64,
-    deadline: Option<std::time::Instant>,
-) -> Result<(), VitriError> {
-    for &imb in &[0.03_f64, 0.10, 0.20, 0.30, 0.40] {
-        let dials = crate::decompose::BisectDials {
-            imbalance: imb,
-            base_seed: 0,
-            deadline,
-        };
-        if let Ok(v) = crate::decompose::multilevel_hg_bisect::vtree_from_hg_bisect(
-            formula,
-            dials,
-            effort_scale,
-        ) {
-            // Scored exactly as a realized candidate is, through the one owner:
-            // a trace line that disagreed with the selector would be reporting
-            // a different run than the one that happened. No show mask.
-            let scores = VtreeScores::compute(&v, formula, None)?;
-            let param = format!("imbalance={imb:.2}");
-            report_candidate(
-                &candidate_spec("hypergraph-bisect", Some(&param)),
-                &scores,
-                "-",
-            );
-        }
-    }
-    Ok(())
 }
 
 /// The trace's one line per candidate. `adopted` is `1` for the selected

@@ -314,7 +314,7 @@ fn a_variable_no_clause_names_still_gets_exactly_one_leaf() {
 
 /// The tiny-component construction takes no deadline at all, so a build that
 /// starts with none left still produces a vtree, and by the min-fill shortcut
-/// rather than by the portfolio's one short attempt.
+/// rather than by the portfolio's fallback.
 #[test]
 fn a_tiny_component_builds_even_with_no_budget_left() {
     let formula = chain_components(&[5, 6]);
@@ -342,9 +342,9 @@ fn a_tiny_component_builds_even_with_no_budget_left() {
 
 /// The construction budget at the layer a caller actually uses: a build handed
 /// a deadline that has ALREADY passed still returns a vtree, on the
-/// single-component path and on the split alike. The portfolio gives its first
-/// candidate one short attempt instead of skipping the whole catalog, so a
-/// spent budget costs the caller the rest of the catalog rather than the tree.
+/// single-component path and on the split alike. The portfolio builds a
+/// min-fill tree instead of failing, so a spent budget costs the caller the
+/// catalog rather than the tree.
 ///
 /// The single chain can be small, because the deadline is spent before
 /// construction starts and nothing about the formula's shape is ever reached.
@@ -373,7 +373,7 @@ fn an_expired_vtree_deadline_still_builds_a_vtree() {
     );
     assert!(
         !built.limits.skipped.is_empty(),
-        "the candidates behind the one attempt must be reported as never started",
+        "the catalog entries must be reported as never started",
     );
 
     let two = chain_components(&[32, 33]);
@@ -913,7 +913,7 @@ fn windowed(seed: u64, n: usize, m: usize, width: usize) -> CnfFormula {
 }
 
 #[test]
-fn the_build_history_names_the_learned_tree_where_it_is_taken() {
+fn the_build_names_the_learned_tree_where_it_is_taken() {
     let config = RunConfig {
         budget_ms: Some(60_000),
         model_order_percent: Some(50),
@@ -921,14 +921,12 @@ fn the_build_history_names_the_learned_tree_where_it_is_taken() {
     };
     for seed in [0, 1] {
         let formula = windowed(seed, 120, 400, 20);
-        let ctx = SelectionCtx::plain();
-        let built = build_vtree(&formula, &config, &ctx).expect("the vtree must build");
-        let history = &ctx.portfolio.build_history;
+        let built =
+            build_vtree(&formula, &config, &SelectionCtx::plain()).expect("the vtree must build");
         let winner = built.selections[0].winning_spec.clone();
-        assert_eq!(history.last_winning_spec(), winner, "seed {seed}");
-        assert!(history.last_learned_ms().is_some(), "seed {seed}");
+        assert!(built.learned_ms.is_some(), "seed {seed}");
         if winner.as_deref() == Some("model-order") {
-            assert_eq!(history.last_scores(), None, "seed {seed}");
+            assert_eq!(built.selections[0].scores, None, "seed {seed}");
         }
         if seed == 0 {
             assert_eq!(

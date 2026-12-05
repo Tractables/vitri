@@ -320,7 +320,7 @@ pub(super) fn root_bags(td: &TreeDecomposition, root: RootPick) -> Vec<usize> {
     match root {
         RootPick::Leaf(bag) => vec![bag],
         RootPick::First => first(),
-        RootPick::Centroid => first().iter().map(|&cr| find_centroid(td, cr)).collect(),
+        RootPick::Centroid => centroids(td),
     }
 }
 
@@ -448,59 +448,54 @@ fn combine_bag(
     }
 }
 
-/// Find the centroid of a tree rooted at `start`. The centroid is the node
-/// that minimizes the maximum subtree size when the tree is rooted at it.
-pub(super) fn find_centroid(td: &TreeDecomposition, start: usize) -> usize {
+/// The centroid of each component of `td`, in the order of its lowest-index
+/// bag: the bag whose removal leaves the smallest largest part, the first in
+/// breadth-first order from that lowest-index bag on a tie.
+///
+/// One walk of the whole forest: a walk per component would cost a pass over
+/// every bag each, which on a decomposition of many small components is
+/// quadratic.
+pub(super) fn centroids(td: &TreeDecomposition) -> Vec<usize> {
     let adj = td.adjacency();
-    // Precondition: a non-empty decomposition containing `start` — an empty
-    // `adj` panics `visited[start]` below with index-out-of-bounds.
-    debug_assert!(
-        !adj.is_empty(),
-        "find_centroid requires a non-empty decomposition"
-    );
     let forest = td
-        .rooted_forest([start])
-        .expect("centroid start is a bag index");
-    let all_order = forest.order();
+        .rooted_forest(0..adj.len())
+        .expect("all generated roots are bag indices");
     let parent = forest.parents();
-    let component_size = all_order
-        .iter()
-        .skip(1)
-        .position(|&bag| parent[bag].is_none())
-        .map_or(all_order.len(), |offset| offset + 1);
-    let order = &all_order[..component_size];
-
-    if component_size <= 2 {
-        return start;
-    }
-
     let mut subtree_size = vec![1usize; adj.len()];
-    for &t in order.iter().rev() {
+    for &t in forest.order().iter().rev() {
         if let Some(parent) = parent[t] {
             let child_size = subtree_size[t];
             subtree_size[parent] += child_size;
         }
     }
-
-    // Centroid: the node where max(subtree_child_sizes, component_size - subtree_size[node])
-    // is minimized.
-    let mut best_node = start;
-    let mut best_max = component_size;
-    for &t in order {
-        let mut max_part = component_size - subtree_size[t]; // "upward" partition
-        for &nb in &adj[t] {
-            // Every neighbour of a walked bag was walked with it, so a bag
-            // other than the parent is a child.
-            if Some(nb) != parent[t] {
-                max_part = max_part.max(subtree_size[nb]);
+    // The walk lists each component whole, starting at its root.
+    let mut centroids = Vec::with_capacity(forest.component_roots().len());
+    let mut rest = forest.order();
+    while let Some(&start) = rest.first() {
+        let component_size = subtree_size[start];
+        let (order, after) = rest.split_at(component_size);
+        rest = after;
+        let mut best_node = start;
+        let mut best_max = component_size;
+        if component_size > 2 {
+            for &t in order {
+                let mut max_part = component_size - subtree_size[t]; // "upward" partition
+                for &nb in &adj[t] {
+                    // Every neighbour of a walked bag was walked with it, so a
+                    // bag other than the parent is a child.
+                    if Some(nb) != parent[t] {
+                        max_part = max_part.max(subtree_size[nb]);
+                    }
+                }
+                if max_part < best_max {
+                    best_max = max_part;
+                    best_node = t;
+                }
             }
         }
-        if max_part < best_max {
-            best_max = max_part;
-            best_node = t;
-        }
+        centroids.push(best_node);
     }
-    best_node
+    centroids
 }
 
 /// A tree decomposition together with the BFS walk over its bags: the visit

@@ -111,22 +111,6 @@ impl VtreeArena {
         VtreeIdx(sub.root.0 + offset)
     }
 
-    /// How many nodes have been appended. Also the index the next push returns,
-    /// which is what a construction that may discard a subtree records first.
-    pub(crate) fn len(&self) -> usize {
-        self.nodes.len()
-    }
-
-    /// Discard everything appended after the first `len` nodes.
-    pub(crate) fn truncate(&mut self, len: usize) {
-        self.nodes.truncate(len);
-    }
-
-    /// The nodes appended so far.
-    pub(crate) fn nodes(&self) -> &[VtreeNode] {
-        &self.nodes
-    }
-
     /// The node list, for handing to
     /// [`Vtree::from_nodes`](super::Vtree::from_nodes).
     pub(crate) fn into_nodes(self) -> Vec<VtreeNode> {

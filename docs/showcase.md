@@ -71,10 +71,8 @@ is, and links to a drawing of its tree.
 | [`goatd-primal`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/goatd-primal.png) | 6.500 | 28 | 34 | 39.15 | **13** | 62 ms |
 | [`goatd-primal:refine=off`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/flowcutter-primal.png) | 5.519 | 20 | 25 | 40.80 | **13** | 692 ms |
 | [`goatd-incidence`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/goatd-incidence.png) | 6.177 | 24 | 27 | **38.66** | 16 | 83 ms |
-| [`guided-bisect`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/guided-bisect.png) | 11.802 | 41 | 48 | 66.27 | — | 106 ms |
 | [`flowcutter-primal:budget=2000ms`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/flowcutter-primal.png) | 5.519 | 20 | 25 | 40.80 | **13** | 162 ms |
 | [`flowcutter-primal:budget=100000steps,iters=900`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/flowcutter-primal.png) | 5.519 | 20 | 25 | 40.80 | **13** | 3.3 s |
-| [`guided-bisect:budget=2000ms,patience=500`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/guided-bisect.png) | 11.802 | 41 | 48 | 66.27 | — | 508 ms |
 | [`flowcutter-primal:root=centroid,place=deep,binarize=balanced`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/flowcutter-primal-root-centroid-place-deep-binarize-balanced.png) | 6.794 | 22 | **16** | 42.44 | **13** | 106 ms |
 | [`flowcutter-primal:root=first,place=deep,binarize=edge`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/flowcutter-primal-root-first-place-deep-binarize-edge.png) | 6.279 | 23 | 23 | 43.55 | **13** | 106 ms |
 | [`goatd-incidence:seed=7`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/goatd-incidence-seed-7.png) | 6.585 | 28 | 32 | 38.85 | 17 | 86 ms |
@@ -89,7 +87,6 @@ is, and links to a drawing of its tree.
 | **Other constructions** | | | | | | |
 | [`hypergraph-bisect`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/hypergraph-bisect.png) | 8.504 | 31 | 30 | 45.82 | — | 7 ms |
 | [`hypergraph-bisect:imbalance=0.40`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/hypergraph-bisect-imbalance-0-40.png) | 7.936 | 31 | 25 | 45.64 | — | 7 ms |
-| [`primal-bisect`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/primal-bisect.png) | 8.504 | 31 | 30 | 45.82 | — | 4 ms |
 | [`force`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/force.png) | 4.689 | 21 | 17 | 42.38 | — | 5 ms |
 | [`force:treeify=cut`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/force-treeify-cut.png) | 10.983 | 50 | 27 | 50.35 | — | 4 ms |
 | [`force:root=balance`](https://raw.githubusercontent.com/Tractables/vitri/assets/showcase/force-root-balance.png) | 12.089 | 57 | **16** | 49.52 | — | 4 ms |
@@ -107,7 +104,7 @@ both, but the chain's peak context width is 40 and `cost` ranks it next to
 last. `cost` ranks `goatd-incidence` first and the portfolio third.
 
 Same tree: `flowcutter-primal`, `goatd-primal:refine=off` and the two budgeted
-`flowcutter-primal` specs; the two `guided-bisect` specs; `minfill-primal` and
+`flowcutter-primal` specs; `minfill-primal` and
 `nested-dissection-primal`; `force` and `force:feedback=2`.
 
 ### `portfolio`
@@ -151,10 +148,8 @@ The same specs on the input formula, with preprocessing off.
 | `goatd-primal` | 26.710 | 982 | 615 | 103.12 | 52 | 3.5 s |
 | `goatd-primal:refine=off` | 24.000 | 986 | 591 | 98.78 | 52 | 8.4 s |
 | `goatd-incidence` | 20.896 | 787 | **331** | 99.06 | **44** | 2.5 s |
-| `guided-bisect` | 36.521 | 516 | 443 | 96.74 | — | 20.5 s |
 | `flowcutter-primal:budget=2000ms` | 26.734 | 791 | 537 | 101.04 | 76 | 1.5 s |
 | `flowcutter-primal:budget=100000steps,iters=900` | 26.009 | 791 | 504 | 95.52 | 60 | 77.1 s |
-| `guided-bisect:budget=2000ms,patience=500` | 27.564 | 531 | 442 | 101.12 | — | 12.9 s |
 | `flowcutter-primal:root=centroid,place=deep,binarize=balanced` | 87.139 | 2,729 | 1,182 | 2376.17 | 91 | 269 ms |
 | `flowcutter-primal:root=first,place=deep,binarize=edge` | 86.996 | 2,729 | 1,182 | 2189.66 | 91 | 271 ms |
 | `goatd-incidence:seed=7` | 24.197 | 1,123 | 843 | 126.67 | **44** | 2.6 s |
@@ -169,7 +164,6 @@ The same specs on the input formula, with preprocessing off.
 | **Other constructions** | | | | | | |
 | `hypergraph-bisect` | 28.667 | 1,088 | 771 | 297.32 | — | 3.0 s |
 | `hypergraph-bisect:imbalance=0.40` | 21.400 | 446 | 499 | 196.11 | — | 6.6 s |
-| `primal-bisect` | 32.317 | 1,561 | 999 | 308.27 | — | 335 ms |
 | `force` | 44.244 | 775 | 772 | 211.61 | — | 403 ms |
 | `force:treeify=cut` | 77.860 | 1,594 | 926 | 319.02 | — | 293 ms |
 | `force:root=balance` | 68.229 | 1,414 | 803 | 140.48 | — | 396 ms |
@@ -203,15 +197,14 @@ for s in \
   balanced linear reverse-linear random portfolio flowcutter-primal \
   flowcutter-incidence goatd-primal \
   'goatd-primal:refine=off' goatd-incidence \
-  guided-bisect 'flowcutter-primal:budget=2000ms' \
+  'flowcutter-primal:budget=2000ms' \
   'flowcutter-primal:budget=100000steps,iters=900' \
-  'guided-bisect:budget=2000ms,patience=500' \
   'flowcutter-primal:root=centroid,place=deep,binarize=balanced' \
   'flowcutter-primal:root=first,place=deep,binarize=edge' \
   'goatd-incidence:seed=7' minfill-primal minfill-incidence \
   mindegree-primal mindegree-incidence nested-dissection-primal \
   nested-dissection-incidence 'minfill-primal:ties=jw-sample,seed=7' \
-  hypergraph-bisect 'hypergraph-bisect:imbalance=0.40' primal-bisect force \
+  hypergraph-bisect 'hypergraph-bisect:imbalance=0.40' force \
   'force:treeify=cut' 'force:root=balance' 'force:orient=small' \
   'force:weights=co' 'force:feedback=2' 'force:clause-weight=short' \
   'force:dim=3' 'force:restarts=8' 'force:init=force1d'

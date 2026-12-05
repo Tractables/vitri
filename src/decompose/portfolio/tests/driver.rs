@@ -57,68 +57,21 @@ fn peak_mode_selection_pin() {
     );
 }
 
-#[test]
-fn build_history_is_shared_only_when_the_caller_clones_it() {
-    let first = crate::decompose::PortfolioBuildHistory::default();
-    let same_cascade = first.clone();
-    let independent = crate::decompose::PortfolioBuildHistory::default();
-
-    first.record(17);
-    let scores = VtreeScores {
-        clause_load_stddev: 1.0,
-        max_clause_load: 2,
-        peak_context_width_all: 3,
-        peak_context_width_show: None,
-        cost: 4.0,
-    };
-    first.record_winner("flowcutter-incidence", scores);
-
-    assert_eq!(same_cascade.last_build_ms(), Some(17));
-    assert_eq!(
-        same_cascade.last_winning_spec().as_deref(),
-        Some("flowcutter-incidence"),
-    );
-    assert_eq!(same_cascade.last_scores(), Some(scores));
-    assert_eq!(independent.last_build_ms(), None);
-    assert_eq!(independent.last_winning_spec(), None);
-    assert_eq!(independent.last_scores(), None);
-
-    // A learned tree built and not taken keeps the winner; taken, it is the
-    // winner, with no portfolio scores. The next winner forgets it.
-    first.record_learned(5, None);
-    assert_eq!(
-        same_cascade.last_winning_spec().as_deref(),
-        Some("flowcutter-incidence"),
-    );
-    assert_eq!(same_cascade.last_learned_ms(), Some(5));
-    first.record_learned(6, Some("model-order"));
-    assert_eq!(
-        same_cascade.last_winning_spec().as_deref(),
-        Some("model-order")
-    );
-    assert_eq!(same_cascade.last_scores(), None);
-    assert_eq!(same_cascade.last_learned_ms(), Some(6));
-    assert_eq!(same_cascade.last_build_ms(), Some(17));
-    first.record_winner("goatd-incidence", scores);
-    assert_eq!(same_cascade.last_learned_ms(), None);
-    assert_eq!(independent.last_learned_ms(), None);
-}
-
 fn budget_fixture() -> crate::cnf::CnfFormula {
     crate::tests::circuit_fixture::multiplier()
 }
 
-/// A SPENT BUDGET STILL BUILDS ONE CANDIDATE: a deadline that has ALREADY
-/// passed on entry leaves no share for anything, but a tree the caller can use
-/// is worth more than the deadline it misses. The first catalog entry runs
-/// under a fixed short wall and every entry behind it is reported as never
-/// started, which is how a caller tells this tree from a complete one.
+/// A SPENT BUDGET STILL BUILDS ONE TREE: a deadline that has ALREADY passed on
+/// entry leaves no share for anything, but a tree the caller can use is worth
+/// more than the deadline it misses. Min-fill builds it and every catalog
+/// entry is reported as never started, which is how a caller tells this tree
+/// from a complete one.
 ///
 /// The spent deadline is constructed, not waited for: an `Instant` already in
 /// the past is past on entry on any machine, so the case under test is reached
 /// without timing anything.
 #[test]
-fn an_expired_deadline_still_builds_the_first_candidate() {
+fn an_expired_deadline_still_builds_a_minfill_tree() {
     use std::time::{Duration, Instant};
     let formula = budget_fixture();
     let limits = BuildLimits {
@@ -142,14 +95,13 @@ fn an_expired_deadline_still_builds_the_first_candidate() {
         "a build that left catalog entries unstarted is the truncated one",
     );
     // The entries the build had: the catalog minus the default skip list.
-    let behind_the_first: Vec<String> = catalog_with_knobs(&SelectionCtx::plain().portfolio.skip)
+    let catalog: Vec<String> = catalog_with_knobs(&SelectionCtx::plain().portfolio.skip)
         .iter()
-        .skip(1)
         .map(|c| c.name.into())
         .collect();
     assert_eq!(
-        built.limits.skipped, behind_the_first,
-        "one attempt is all a spent deadline buys: every entry behind it is never started",
+        built.limits.skipped, catalog,
+        "a spent deadline starts no catalog entry",
     );
 }
 
@@ -283,37 +235,20 @@ fn every_catalog_candidate_names_a_spec_that_rebuilds_it() {
             "catalog candidate '{}' names no buildable family",
             c.name,
         );
-        // Every tree the entry can offer, not just its first: a runner-up is
-        // published as a winner too, so its name has to rebuild it as well.
-        for spec in c.published_specs() {
-            crate::spec::validate_vtree_spec(&spec).unwrap_or_else(|e| {
-                panic!(
-                    "'{spec}' does not rebuild catalog candidate '{}': {e}",
-                    c.name
-                )
-            });
-        }
+        crate::spec::validate_vtree_spec(c.name)
+            .unwrap_or_else(|e| panic!("'{}' does not rebuild its catalog candidate: {e}", c.name));
     }
 }
 
-/// The inputs the cap gates read, over the budget fixture: the plain context
-/// and the default limits, with the cap itself left to the caller.
-fn cap_gate_inputs<'a>(
-    formula: &'a crate::cnf::CnfFormula,
-    flowcutter_cap_ms: Option<i64>,
-) -> Inputs<'a> {
-    super::inputs(
-        formula,
-        &SelectionCtx::plain(),
-        &BuildLimits::default(),
-        flowcutter_cap_ms,
-    )
+/// The inputs of a plain build under the default limits.
+fn plain_inputs(formula: &crate::cnf::CnfFormula) -> Inputs<'_> {
+    super::inputs(formula, &SelectionCtx::plain(), &BuildLimits::default())
 }
 
 #[test]
 fn portfolio_td_candidates_preserve_open_or_explicit_placement() {
     let formula = budget_fixture();
-    let mut inp = cap_gate_inputs(&formula, None);
+    let mut inp = plain_inputs(&formula);
     let conversion = inp.conversion("flowcutter-primal");
     assert_eq!(conversion.reading.place, None);
 
@@ -341,92 +276,61 @@ fn run_state_with_caps(wall_ms: Option<i64>, cap_ms: Option<i64>) -> RunState {
 /// overruns the ceiling.
 #[test]
 fn the_first_entry_is_bounded_by_the_whole_time_left_not_by_its_share() {
-    let formula = budget_fixture();
-    let inp = cap_gate_inputs(&formula, None);
     let run = run_state_with_caps(Some(5_000), Some(1_000));
-    assert_eq!(run.fc_time_cap_ms(&inp), Some(5_000));
+    assert_eq!(run.fc_time_cap_ms(), Some(5_000));
 }
 
 /// A wall the build is expected to finish inside leaves the search alone.
 #[test]
 fn a_wall_armed_on_a_healthy_build_is_bound_only() {
-    let formula = budget_fixture();
-    let inp = cap_gate_inputs(&formula, None);
     let run = run_state_with_caps(Some(5_000), None);
-    assert_eq!(
-        run.fc_cap_mode(&inp),
-        crate::decompose::WallCapMode::BoundOnly
-    );
+    assert_eq!(run.fc_cap_mode(), crate::decompose::WallCapMode::BoundOnly);
 }
 
 /// Once an entry has overrun its share the remaining builds take both the fair
 /// share as their cap and the tight search with it.
 #[test]
 fn a_build_behind_schedule_is_capped_at_its_share_and_searches_tight() {
-    let formula = budget_fixture();
-    let inp = cap_gate_inputs(&formula, None);
     let mut run = run_state_with_caps(Some(5_000), Some(1_000));
     run.behind_schedule = true;
-    assert_eq!(run.fc_time_cap_ms(&inp), Some(1_000));
-    assert_eq!(run.fc_cap_mode(&inp), crate::decompose::WallCapMode::Tight);
+    assert_eq!(run.fc_time_cap_ms(), Some(1_000));
+    assert_eq!(run.fc_cap_mode(), crate::decompose::WallCapMode::Tight);
 }
 
-/// The projected FlowCutter cap composes with the rest and, like the
-/// behind-schedule share, means the wall is expected to bite.
-#[test]
-fn the_projected_component_cap_tightens_the_search_it_bounds() {
-    let formula = budget_fixture();
-    let inp = cap_gate_inputs(&formula, Some(200));
-    let run = run_state_with_caps(Some(5_000), None);
-    assert_eq!(run.fc_time_cap_ms(&inp), Some(200));
-    assert_eq!(run.fc_cap_mode(&inp), crate::decompose::WallCapMode::Tight);
-}
-
-/// With no deadline and no cap there is no wall, which is the deterministic
+/// With no deadline there is no wall, which is the deterministic
 /// step-budgeted search.
 #[test]
-fn a_build_with_no_deadline_and_no_cap_gets_no_wall() {
-    let formula = budget_fixture();
-    let inp = cap_gate_inputs(&formula, None);
+fn a_build_with_no_deadline_gets_no_wall() {
     let run = run_state_with_caps(None, None);
-    assert_eq!(run.fc_time_cap_ms(&inp), None);
+    assert_eq!(run.fc_time_cap_ms(), None);
 }
 
 /// A FlowCutter build after the first stops at the time the first one's
 /// decomposition took, and searches the way the first one did.
 #[test]
 fn a_later_flowcutter_build_is_bounded_by_the_first_ones_time() {
-    let formula = budget_fixture();
-    let inp = cap_gate_inputs(&formula, None);
     let mut run = run_state_with_caps(Some(60_000), None);
     run.first_flowcutter_ms = Some(3_000);
-    assert_eq!(run.fc_time_cap_ms(&inp), Some(3_000));
-    assert_eq!(
-        run.fc_cap_mode(&inp),
-        crate::decompose::WallCapMode::BoundOnly
-    );
+    assert_eq!(run.fc_time_cap_ms(), Some(3_000));
+    assert_eq!(run.fc_cap_mode(), crate::decompose::WallCapMode::BoundOnly);
 }
 
 /// A first decomposition found in milliseconds still leaves the later build
 /// the floor.
 #[test]
 fn a_later_flowcutter_build_is_allowed_at_least_the_floor() {
-    let formula = budget_fixture();
-    let inp = cap_gate_inputs(&formula, None);
     let mut run = run_state_with_caps(Some(60_000), None);
     run.first_flowcutter_ms = Some(10);
-    assert_eq!(run.fc_time_cap_ms(&inp), Some(LATER_FLOWCUTTER_MIN_MS));
+    assert_eq!(run.fc_time_cap_ms(), Some(LATER_FLOWCUTTER_MIN_MS));
 }
 
 /// Without a deadline the first build's time bounds nothing, so the later
 /// build keeps the deterministic step-budgeted search.
 #[test]
 fn without_a_deadline_a_later_flowcutter_build_keeps_the_step_budget() {
-    let formula = budget_fixture();
-    let inp = cap_gate_inputs(&formula, None);
     let mut run = run_state_with_caps(None, None);
     run.first_flowcutter_ms = Some(3_000);
-    assert_eq!(run.fc_time_cap_ms(&inp), None);
+    assert_eq!(run.fc_time_cap_ms(), None);
 }
 
 /// The first FlowCutter entry to find a decomposition records its time, and
@@ -434,7 +338,7 @@ fn without_a_deadline_a_later_flowcutter_build_keeps_the_step_budget() {
 #[test]
 fn the_first_flowcutter_decomposition_sets_the_bound_for_the_next() {
     let formula = budget_fixture();
-    let inp = cap_gate_inputs(&formula, None);
+    let inp = plain_inputs(&formula);
     let mut run = run_state_with_caps(None, None);
     assert_eq!(run.first_flowcutter_ms, None);
     assert!(
@@ -572,7 +476,7 @@ fn a_goatd_runner_up_is_rebuilt_by_the_spec_it_publishes() {
     let mut ctx = SelectionCtx::plain();
     ctx.goatd.candidates = 3;
     let limits = BuildLimits::default();
-    let inp = super::inputs(&formula, &ctx, &limits, None);
+    let inp = super::inputs(&formula, &ctx, &limits);
     let mut run = RunState::new(PORTFOLIO_STEPS, PORTFOLIO_ITERS);
     let offered = catalog_entry("goatd-incidence").offer(&inp, &mut run);
     assert!(
@@ -710,7 +614,7 @@ fn a_distant_deadline_keeps_a_positive_construction_budget() {
     use crate::decompose::meter;
     let _meter = meter::arm(std::time::Instant::now());
     let formula = budget_fixture();
-    let mut inputs = cap_gate_inputs(&formula, None);
+    let mut inputs = plain_inputs(&formula);
     inputs.deadline = Some(meter::now() + std::time::Duration::from_millis(i64::MAX as u64 + 1));
     assert_eq!(inputs.remaining_ms(), Some(i64::MAX));
     assert!(!inputs.out_of_time());

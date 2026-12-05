@@ -6,10 +6,8 @@
 //! recursion, the internal-node construction, the deadline check, and what to
 //! do when a split comes back degenerate — a local min-fill elimination order
 //! on a small subset, a midpoint split above that. [`minfill_subtree`] is that
-//! same fallback, and is the base case for subsets at or below the solver's
-//! cutoff. A backend that can cover the same variables another way offers its
-//! alternative through [`BisectionSolver::refine_subtree`], which the recursion
-//! consults once per assembled internal node.
+//! same fallback, and is the base case for subsets at or below
+//! [`SOLVER_FALLBACK_VARS`].
 //!
 //! Subtrees are appended to a caller-owned [`VtreeArena`] with every
 //! `parent` left `None`, and the returned [`VtreeIdx`] names the subtree's
@@ -44,12 +42,11 @@ pub(crate) struct BisectDials {
     pub(crate) deadline: Option<Instant>,
 }
 
-/// Default for [`BisectionSolver::minfill_cutoff`]: at or below this many
-/// variables, the generic recursion stops calling the solver's `partition` and
-/// builds the subtree from a local min-fill elimination order instead. Tuned
-/// against partitioner call overhead — min-fill runs in microseconds on 32
-/// variables, so paying for a multilevel bisection there is wasted work. A
-/// solver that handles small subsets better overrides the method.
+/// At or below this many variables, the generic recursion stops calling the
+/// solver's `partition` and builds the subtree from a local min-fill
+/// elimination order instead. Tuned against partitioner call overhead —
+/// min-fill runs in microseconds on 32 variables, so paying for a multilevel
+/// bisection there is wasted work.
 pub(crate) const SOLVER_FALLBACK_VARS: usize = 32;
 
 /// The largest subset a min-fill order is built over when the solver found no
@@ -143,7 +140,7 @@ impl Bisection {
 ///
 /// # `partition` contract
 /// - **Input:** `vars` is a non-empty subset of variable indices (always
-///   `vars.len() > minfill_cutoff()` — the framework handles smaller subsets
+///   `vars.len() > SOLVER_FALLBACK_VARS` — the framework handles smaller subsets
 ///   itself, so impls never see them).
 /// - **Output:** the split, or `None` for "nothing in this subset says how it
 ///   divides", which the framework recovers from with a minfill or midpoint
@@ -169,33 +166,6 @@ pub(crate) trait BisectionSolver {
     /// Absolute deadline; checked by the framework before each `partition` call.
     /// Default: no deadline.
     fn deadline(&self) -> Option<Instant> {
-        None
-    }
-
-    /// Subtree size at which the framework switches to minfill fallback instead
-    /// of calling `partition`.
-    fn minfill_cutoff(&self) -> usize {
-        SOLVER_FALLBACK_VARS
-    }
-
-    /// Second look at the subtree the framework just assembled from a real
-    /// partition, for a solver that can cover the same variables another way
-    /// and wants whichever candidate scores better.
-    ///
-    /// Called once per such node, with the subtree occupying
-    /// `nodes[checkpoint..]` and rooted at `root`. Returning `Some` replaces it,
-    /// and an implementor that does so truncates the arena back to `checkpoint`
-    /// before pushing its replacement, so no unreachable nodes are left behind.
-    /// Default: `None`, keeping what the recursion built.
-    fn refine_subtree(
-        &mut self,
-        vars: &[u32],
-        formula: &CnfFormula,
-        nodes: &mut VtreeArena,
-        checkpoint: usize,
-        root: VtreeIdx,
-    ) -> Option<VtreeIdx> {
-        let _ = (vars, formula, nodes, checkpoint, root);
         None
     }
 }
@@ -245,7 +215,7 @@ pub(crate) fn bisect_recursive_generic<S: BisectionSolver>(
     }
 
     // Small-subtree fallback: minfill is structure-aware and runs in microseconds.
-    if vars.len() <= solver.minfill_cutoff() {
+    if vars.len() <= SOLVER_FALLBACK_VARS {
         return Ok(minfill_subtree(vars, formula, nodes));
     }
 
@@ -262,11 +232,7 @@ pub(crate) fn bisect_recursive_generic<S: BisectionSolver>(
         return Ok(idx);
     };
 
-    let checkpoint = nodes.len();
     let l = bisect_recursive_generic(&split.left, formula, nodes, solver)?;
     let r = bisect_recursive_generic(&split.right, formula, nodes, solver)?;
-    let idx = nodes.internal(l, r);
-    Ok(solver
-        .refine_subtree(vars, formula, nodes, checkpoint, idx)
-        .unwrap_or(idx))
+    Ok(nodes.internal(l, r))
 }

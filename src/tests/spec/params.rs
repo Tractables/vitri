@@ -51,30 +51,6 @@ fn parse_flowcutter_budget_shapes() {
     }
 }
 
-/// The step-budgeted shape typing through unchanged is what lets a caller
-/// name the portfolio's effort and get the portfolio's candidate.
-#[test]
-fn parse_guided_bisect_budget_shapes() {
-    let base = "guided-bisect";
-    match parse_ok(base).param {
-        SpecParam::FcTimed {
-            timeout_ms,
-            iters,
-            patience_ms,
-        } => assert_eq!(
-            (timeout_ms, iters, patience_ms),
-            (200, 100_000, 100),
-            "{base} with no budget is the no-budget timed mode",
-        ),
-        _ => panic!("a bare {base} is timed mode"),
-    }
-    let steps = format!("{base}:budget=150000steps,iters=15");
-    match parse_ok(&steps).param {
-        SpecParam::FcSteps { steps, iters } => assert_eq!((steps, iters), (150_000, 15)),
-        _ => panic!("'{steps}' is step-budgeted mode"),
-    }
-}
-
 /// Seeds and imbalances come back typed, with the documented defaults.
 #[test]
 fn parse_seed_and_imbalance_params() {

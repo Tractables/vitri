@@ -46,6 +46,7 @@ fn single_component_manifest_is_the_identity() {
         limits: Default::default(),
         cached_components: 0,
         construction_ms: 0,
+        learned_ms: None,
         implied_clauses: Vec::new(),
     };
     let ComponentFiles { manifest: m, paths } = write_components(

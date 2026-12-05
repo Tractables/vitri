@@ -10,12 +10,10 @@ use std::sync::Arc;
 use crate::vtree::Vtree;
 
 mod best;
-mod multilevel_bisect;
 mod multilevel_hg_bisect;
 pub(crate) use multilevel_hg_bisect::{BisectionMemo, IMBALANCE_BALANCED};
 mod force;
 mod goatd;
-mod hybrid;
 pub(crate) mod meter;
 pub(crate) mod model_order;
 mod portfolio;
@@ -41,18 +39,12 @@ pub(crate) use goatd::{
     INTERNAL_ELIMINATION_SEED, MINFILL_SPEC, VIEW_SUFFIXES, elimination_order_samples,
     elimination_spec, elimination_spec_names, vtree_from_elimination, vtree_from_minfill,
 };
-// The guided bisection: a recursive primal bisection with a decomposition
-// offered at every level.
-pub(crate) use hybrid::guided_bisect_from_incidence_td;
-pub(crate) use multilevel_bisect::vtree_from_primal_bisect;
 pub(crate) use multilevel_hg_bisect::vtree_from_hg_bisect;
 
 pub(crate) use portfolio::vtree_from_portfolio;
 
 pub use goatd::{GoatdKnobs, GoatdLift, GoatdPolishing};
-pub use portfolio::{
-    CandidatePreference, PairwiseWeighting, PortfolioBuildHistory, PortfolioKnobs, TraceLevel,
-};
+pub use portfolio::{PortfolioKnobs, TraceLevel};
 
 // The force-directed EMBEDDING, which is not a backend: a caller asking where
 // the variables sit is asking about the formula, not asking for a vtree, and
@@ -384,7 +376,7 @@ mod flowcutter;
 // decomposer's, and the grammar reads them from here.
 pub(crate) use flowcutter::{
     FC_BARE_TIMEOUT_MS, FC_DEFAULT_ITERS, FC_DEFAULT_STEPS_ITERS, FC_PATIENCE_MS_BARE,
-    FC_PATIENCE_MS_PARAMETRIZED, FcBudget, WallCapMode, flowcutter_td, flowcutter_vtree,
+    FC_PATIENCE_MS_PARAMETRIZED, FcBudget, WallCapMode, flowcutter_vtree,
 };
 
 mod td_to_vtree;
@@ -447,60 +439,3 @@ pub(crate) use td_parse::local_index;
 
 mod bisect;
 pub(crate) use bisect::{BisectDials, Bisection, BisectionSolver, run_bisection};
-
-/// An upper bound on the treewidth of `formula`'s primal graph once the
-/// variables in `conditioned` have been removed from it.
-///
-/// The primal graph has a vertex per variable and an edge between every pair of
-/// variables sharing a clause. Conditioning a variable — fixing it to a constant
-/// — deletes its vertex, which is what a caller deciding whether to condition
-/// further is asking about. Pass an empty slice for the formula as it stands.
-///
-/// **An upper bound, from one elimination order.** It is the width of a single
-/// min-fill elimination, not the minimum over all orders, and on a large graph
-/// the elimination degrades to a cheaper rule rather than running arbitrarily
-/// long — so the bound gets looser, never wrong. Compare it against itself
-/// across two conditioning choices, which is what it is for. It says nothing
-/// about what is or is not compilable: a bound that stays high is a bound this
-/// order did not lower, not a fact about the formula.
-///
-/// Deterministic: the same formula and the same conditioned set give the same
-/// number on every machine.
-///
-/// # Errors
-///
-/// [`VitriError::Input`](crate::error::VitriError::Input) when `conditioned`
-/// names a variable outside the formula's declared universe.
-pub fn conditioned_primal_width_ub(
-    formula: &crate::cnf::CnfFormula,
-    conditioned: &[crate::cnf::VarId],
-) -> Result<u32, crate::error::VitriError> {
-    let mut removed = vec![false; formula.num_vars() as usize];
-    for v in conditioned {
-        let slot = removed.get_mut(v.idx()).ok_or_else(|| {
-            crate::error::VitriError::input(format!(
-                "conditioned variable {} is outside the formula's {} declared variables",
-                v.to_dimacs(),
-                formula.num_vars(),
-            ))
-        })?;
-        *slot = true;
-    }
-    let remaining: Vec<u32> = (0..formula.num_vars())
-        .filter(|&v| !removed[v as usize])
-        .collect();
-    // Nothing left to eliminate: the empty graph has width 0, and the
-    // elimination core below is not asked to answer for a graph with no
-    // vertices.
-    if remaining.is_empty() {
-        return Ok(0);
-    }
-    // The subset form rather than the whole primal graph and a restriction:
-    // a formula whose primal graph is too dense to materialize is still cheap
-    // to build the clique of each clause over the variables that remain.
-    let edges = td_parse::primal_edges_on_subset(formula, &remaining);
-    Ok(
-        goatd::minfill_td_from_edges(remaining.len() as u32, &edges, INTERNAL_ELIMINATION_SEED)
-            .treewidth(),
-    )
-}

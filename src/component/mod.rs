@@ -161,6 +161,12 @@ pub struct VtreeBuild {
     /// this includes setup, simple constructions, component orchestration and
     /// grafting rather than only portfolio builds that report against a wall.
     pub construction_ms: u64,
+    /// Wall time, in ms, spent building learned trees
+    /// ([`RunConfig::model_order_percent`]), whether or not one replaced a
+    /// portfolio tree; `None` when none was built. Part of `construction_ms`.
+    /// A component whose tree a learned one replaced has `model-order` as its
+    /// [`SelectionRecord::winning_spec`].
+    pub learned_ms: Option<u64>,
     /// Clauses each component's formula implies, found over its vtree after
     /// construction ([`RunConfig::implicates_ms`]): one sorted list per entry
     /// of `selections`, over that component's LOCAL variables, and empty when
@@ -323,9 +329,7 @@ pub(crate) fn build_vtree_anchored(
         .model_order(projected)
         .and_then(|percent| Learned::new(config, percent, limits.deadline));
     let mut built = build_vtree_split(request, config.components, learned.as_ref())?;
-    if let Some(learned) = &learned {
-        learned.record(&selection.portfolio.build_history);
-    }
+    built.learned_ms = learned.as_ref().and_then(Learned::built_ms);
     built.construction_ms = started.elapsed().as_millis() as u64;
     built.limits.backstop_reached = crate::decompose::meter::past_backstop();
     if built.limits.backstop_reached {
@@ -609,6 +613,7 @@ pub(crate) fn build_vtree_split(
         // Filled by `build_vtree_anchored`, whose one clock covers both this
         // whole-formula path and the component path below.
         construction_ms: 0,
+        learned_ms: None,
         implied_clauses: Vec::new(),
     })
 }
@@ -679,6 +684,7 @@ fn build_per_component(
         cached_components: cache.hits,
         // Filled by `build_vtree_anchored` after grafting completes.
         construction_ms: 0,
+        learned_ms: None,
         implied_clauses: Vec::new(),
     })
 }
@@ -718,7 +724,9 @@ fn prepare_component_view(
     (sub_formula, comp_show, local_to_outer)
 }
 
-fn graft_with_free_vars(
+/// The vtrees of `comp_vtrees` grafted into one over `num_vars`, with every
+/// variable `in_component` does not mark hung on above them.
+pub(crate) fn graft_with_free_vars(
     comp_vtrees: &[ComponentVtree],
     in_component: &[bool],
     num_vars: u32,
