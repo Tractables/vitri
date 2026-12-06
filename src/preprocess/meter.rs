@@ -14,19 +14,17 @@ use crate::bundle::{
 };
 use crate::config::PreprocessClock;
 
-impl PreprocessPhase {
-    /// Charged work units corresponding to one millisecond of this phase's
-    /// existing policy allowance.
-    ///
-    /// Every phase has one rate. Each phase charges its solver calls with its
-    /// own [`charge_weights`](Self::charge_weights), set so that a unit costs
-    /// about the same wall in every phase. The rate is what an otherwise idle
-    /// machine does per millisecond, so on one a phase's wall is about its
-    /// allowance.
-    pub(crate) const fn units_per_ms(self) -> u64 {
-        15_900
-    }
+/// Charged work units corresponding to one millisecond of a phase's policy
+/// allowance.
+///
+/// Every phase has this one rate. Each phase charges its solver calls with its
+/// own [`charge_weights`](PreprocessPhase::charge_weights), set so that a unit
+/// costs about the same wall in every phase. The rate is what an otherwise idle
+/// machine does per millisecond, so on one a phase's wall is about its
+/// allowance.
+pub(crate) const UNITS_PER_MS: u64 = 15_900;
 
+impl PreprocessPhase {
     /// The weights [`solver_units`] charges this phase's solver calls with.
     const fn charge_weights(self) -> ChargeWeights {
         match self {
@@ -254,9 +252,7 @@ impl PreprocessMeter {
         if self.past_backstop() {
             return Duration::MAX;
         }
-        let work = Duration::from_millis(
-            self.units.saturating_sub(mark.units) / mark.phase.units_per_ms(),
-        );
+        let work = Duration::from_millis(self.units.saturating_sub(mark.units) / UNITS_PER_MS);
         if wall_first(mark, work) {
             let mut caps = self.caps.get();
             caps[mark.phase.index()] += 1;
@@ -283,14 +279,14 @@ impl PreprocessMeter {
         let index = mark.phase.index();
         let after = self.probes[index];
         let spent_units = self.units.saturating_sub(mark.units);
-        let work = Duration::from_millis(spent_units / mark.phase.units_per_ms());
+        let work = Duration::from_millis(spent_units / UNITS_PER_MS);
         // A solver call the cap cut short is caught here when no allowance
         // check followed it.
         let wall_capped = self.caps.get()[index] > mark.caps || wall_first(mark, work);
         trace.phases.push(PreprocessPhaseTrace {
             phase: mark.phase,
             budget_ms: mark.budget_ms,
-            budget_units: mark.budget_ms.saturating_mul(mark.phase.units_per_ms()),
+            budget_units: mark.budget_ms.saturating_mul(UNITS_PER_MS),
             spent_units,
             probes: probe_delta(after, mark.probes),
             wall_capped,

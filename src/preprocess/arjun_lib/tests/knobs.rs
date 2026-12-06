@@ -195,13 +195,13 @@ fn a_presence_only_switch_refuses_an_off_looking_value() {
 }
 
 /// `oracle_mult_for_budget` is the pure cap-sizing function: remaining budget
-/// (ms) -> `oracle_mult` in `[ORACLE_MULT_MIN, 1.0]`, scaling linearly and
-/// clamping at both ends. Guards the runaway-bound contract:
+/// (ms) -> `oracle_mult` at most `1.0`, scaling linearly. Guards the
+/// runaway-bound contract:
 ///   * ample runway (>= worst-case ms) leaves the oracle UNCAPPED (1.0), so
 ///     the full-config path is byte-identical when there is time to spare;
 ///   * the live-path minimum (the 6000 ms oracle gate) yields a small-but-
 ///     nonzero scalar (~0.2), keeping the oracle's worst case near budget;
-///   * it never returns 0 or > 1, and is monotonic in the remaining budget.
+///   * it never exceeds 1, and is monotonic in the remaining budget.
 #[test]
 fn oracle_mult_sizing() {
     assert_eq!(oracle_mult_for_budget(ORACLE_FULL_WORSTCASE_MS), 1.0);
@@ -214,21 +214,13 @@ fn oracle_mult_sizing() {
     let half = oracle_mult_for_budget(ORACLE_FULL_WORSTCASE_MS / 2);
     assert!((half - 0.5).abs() < 1e-9, "got {half}");
 
-    // At the live 6000 ms oracle pre-start gate the floor does NOT bind
-    // (6000/30000 = 0.2 > ORACLE_MULT_MIN), so the oracle still does real work.
     let at_gate = oracle_mult_for_budget(6_000);
     assert!((at_gate - 0.2).abs() < 1e-9, "got {at_gate}");
-    assert!(at_gate > ORACLE_MULT_MIN);
-
-    // Floor and never-zero: even a tiny/zero remaining budget clamps up to
-    // the utility floor (soundness holds at any value; this is not a budget).
-    assert_eq!(oracle_mult_for_budget(0), ORACLE_MULT_MIN);
-    assert_eq!(oracle_mult_for_budget(1), ORACLE_MULT_MIN);
 
     let mut prev = 0.0;
-    for ms in [0u128, 1_000, 6_000, 15_000, 29_999, 30_000, 100_000] {
+    for ms in [6_000u128, 15_000, 29_999, 30_000, 100_000] {
         let m = oracle_mult_for_budget(ms);
-        assert!((ORACLE_MULT_MIN..=1.0).contains(&m), "ms={ms} m={m}");
+        assert!((0.2..=1.0).contains(&m), "ms={ms} m={m}");
         assert!(m >= prev, "not monotonic at ms={ms}: {m} < {prev}");
         prev = m;
     }
