@@ -156,9 +156,7 @@ pub(super) const VTREE_BASE_NAMES: &[VtreeBaseName] = &[
     ),
     VtreeBaseName::new("goatd-primal", VtreeBase::Goatd { incidence: false }),
     VtreeBaseName::new("goatd-incidence", VtreeBase::Goatd { incidence: true }),
-    VtreeBaseName::new("guided-bisect", VtreeBase::GuidedBisect),
     VtreeBaseName::new("hypergraph-bisect", VtreeBase::HypergraphBisect),
-    VtreeBaseName::new("primal-bisect", VtreeBase::PrimalBisect),
     VtreeBaseName::new("force", VtreeBase::Force),
 ];
 
@@ -220,11 +218,9 @@ fn help_group(family: VtreeBase) -> Option<BaseGroup> {
             BaseGroup::Baseline
         }
         VtreeBase::Portfolio | VtreeBase::Force => BaseGroup::Standalone,
-        VtreeBase::Goatd { .. }
-        | VtreeBase::Flowcutter { .. }
-        | VtreeBase::GuidedBisect
-        | VtreeBase::HypergraphBisect
-        | VtreeBase::PrimalBisect => BaseGroup::Decomposition,
+        VtreeBase::Goatd { .. } | VtreeBase::Flowcutter { .. } | VtreeBase::HypergraphBisect => {
+            BaseGroup::Decomposition
+        }
         VtreeBase::Elimination { .. } | VtreeBase::Unknown => return None,
     })
 }
@@ -284,19 +280,9 @@ pub(crate) enum VtreeBase {
         /// Which graph view the base named.
         incidence: bool,
     },
-    /// Matches `guided-bisect`: recursive multilevel bisection of the primal
-    /// graph, with a FlowCutter incidence decomposition offered at every level
-    /// and kept where it scores better than the partition. Takes the FlowCutter
-    /// search budget and nothing else — it binarizes no bag, so it names no
-    /// reading.
-    GuidedBisect,
     /// Matches `hypergraph-bisect`: multilevel hypergraph bisection, taking an
     /// optional `imbalance`.
     HypergraphBisect,
-    /// Matches `primal-bisect`: the same multilevel core cutting the primal
-    /// graph instead of the clause hypergraph, taking the same optional
-    /// `imbalance`.
-    PrimalBisect,
     /// Matches `force`: the force-directed embedding of the variables, tree-ified
     /// by MST or median cut. Carries its own axis parameters
     /// ([`super::parse_force_config`]).
@@ -434,7 +420,7 @@ pub(super) const SPEC_PARAM_KEYS: &[SpecParamKey] = &[
     },
     SpecParamKey {
         key: "imbalance",
-        accepts: |f| matches!(f, VtreeBase::HypergraphBisect | VtreeBase::PrimalBisect),
+        accepts: |f| matches!(f, VtreeBase::HypergraphBisect),
         values: || "a fraction in 0.0..=0.5".to_string(),
         default: "0.03",
         what: "how far either side may deviate from an even split",
@@ -557,12 +543,9 @@ fn conversion_family(family: VtreeBase) -> bool {
 }
 
 /// The families that run FlowCutter and therefore own its search budget: both
-/// views of the family itself, and `guided-bisect`, whose decomposition is one.
+/// views of the family itself.
 fn fc_family(family: VtreeBase) -> bool {
-    matches!(
-        family,
-        VtreeBase::Flowcutter { .. } | VtreeBase::GuidedBisect
-    )
+    matches!(family, VtreeBase::Flowcutter { .. })
 }
 
 /// The force-directed embedding, which owns the eight axis parameters and the

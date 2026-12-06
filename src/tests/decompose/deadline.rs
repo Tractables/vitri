@@ -6,10 +6,9 @@ use std::time::{Duration, Instant};
 
 use crate::cnf::{Clause, CnfFormula, Literal};
 use crate::decompose::{
-    BisectDials, ConversionRequest, INTERNAL_ELIMINATION_SEED, Reading,
-    guided_bisect_from_incidence_td, vtree_from_elimination, vtree_from_hg_bisect,
+    BisectDials, ConversionRequest, INTERNAL_ELIMINATION_SEED, Reading, vtree_from_elimination,
+    vtree_from_hg_bisect,
 };
-use crate::tests::td_fixture::make_test_td;
 use crate::vtree::VarId;
 
 /// A path formula over the six variables the shared decomposition fixture
@@ -50,16 +49,6 @@ fn a_bisection_past_its_deadline_builds_no_vtree() {
     let hg = vtree_from_hg_bisect(&formula, dials, 1.0)
         .expect_err("the hypergraph bisection is past its deadline");
     assert!(hg.contains("deadline"), "{hg}");
-
-    let td = make_test_td();
-    let Err(guided) = guided_bisect_from_incidence_td(
-        &formula,
-        &td,
-        ConversionRequest::open(Reading::default(), Some(already_passed())),
-    ) else {
-        panic!("the guided bisection is past its deadline");
-    };
-    assert!(guided.contains("deadline"), "{guided}");
 }
 
 /// An elimination build caps its own ceiling at what is left of the

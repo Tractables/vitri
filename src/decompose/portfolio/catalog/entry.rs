@@ -1,21 +1,19 @@
-//! What the catalog offers: one row per construction, and the gate and build
-//! functions its rows point at.
+//! What the catalog offers: one row per construction, and the build functions
+//! its rows point at.
 //!
-//! A row names a construction, says when it is worth attempting, and builds it.
+//! A row names a construction and builds it.
 //! The table itself is in [`driver`](super::super::driver), which walks it.
 
-use crate::decompose::goatd::candidate_param;
 use crate::decompose::{GraphKind, TdConversion, convert_td};
-use crate::diagnostics::diag;
 
 use super::inputs::Inputs;
 use super::run::{RunState, work_ms_since};
 
-/// Above this var count, skip `force` and the trace's bisection family.
-pub(crate) const PORTFOLIO_HEAVY_MAX_VARS: u32 = 500_000;
+/// Above this var count, skip `force`.
+const PORTFOLIO_HEAVY_MAX_VARS: u32 = 500_000;
 
 /// One entry of the portfolio catalog as data. The one driver loop runs
-/// `gate → build → fold` over the ordered catalog, so extending the portfolio
+/// `build → fold` over the ordered catalog, so extending the portfolio
 /// is one more `CatalogEntry`, never a new inline block.
 pub(crate) struct CatalogEntry {
     /// What a run publishes as the candidate that won, and the `--vtree` base
@@ -23,19 +21,11 @@ pub(crate) struct CatalogEntry {
     pub(crate) name: &'static str,
     /// The graph this entry decomposes, `None` for one that decomposes none.
     pub(crate) view: Option<GraphKind>,
-    pub(crate) gate: Gate,
-    /// The most trees this entry's build can offer at once. A build may offer
-    /// fewer — the goatd entries offer as many as [`GoatdKnobs::candidates`]
-    /// asks for — but never more, so this is how many names the entry
-    /// contributes to [`PortfolioKnobs::candidate_names`]. The first tree is
-    /// published under the bare name, a tree past it under
-    /// [`candidate_param`] of its index.
-    ///
-    /// [`GoatdKnobs::candidates`]: crate::decompose::GoatdKnobs::candidates
-    /// [`PortfolioKnobs::candidate_names`]: super::super::PortfolioKnobs::candidate_names
-    pub(crate) offers: u32,
     /// The trees this entry offers, best first by its own reckoning; empty when
-    /// it produced none. Most entries offer one.
+    /// it produced none. Most entries offer one. The first tree is published
+    /// under the bare name, a tree past it under
+    /// [`candidate_param`](crate::decompose::goatd::candidate_param) of its
+    /// index.
     pub(crate) build: fn(&Inputs, &mut RunState, &CatalogEntry) -> Vec<TdConversion>,
 }
 
@@ -51,12 +41,6 @@ impl CatalogEntry {
         self.view
             .expect("an entry built from a decomposition names its view")
     }
-
-    /// Every `--vtree` spec this entry can publish as a winner, in the order it
-    /// offers them: its own, then one per tree past the first.
-    pub(crate) fn published_specs(&self) -> impl Iterator<Item = String> + '_ {
-        (0..self.offers as usize).map(|index| candidate_spec(self.name, candidate_param(index)))
-    }
 }
 
 /// The `--vtree` spec that rebuilds one candidate: its name, plus the
@@ -66,12 +50,6 @@ impl CatalogEntry {
 /// send its reader to a different tree.
 pub(crate) fn candidate_spec(name: &str, param: Option<&str>) -> String {
     crate::spec::spec_string(name, param)
-}
-
-/// When an entry is worth attempting.
-pub(crate) enum Gate {
-    Always,
-    FromInputs(fn(&Inputs) -> bool),
 }
 
 /// Catalog entries 1 and 2, flowcutter-incidence and flowcutter-primal — a
@@ -88,7 +66,7 @@ pub(crate) fn build_flowcutter(
     let formula = inp.formula;
     let started = crate::decompose::meter::now();
     let td =
-        crate::decompose::flowcutter::flowcutter_td(formula, entry.view(), run.fc_budget(inp)).ok();
+        crate::decompose::flowcutter::flowcutter_td(formula, entry.view(), run.fc_budget()).ok();
     if td.is_some() && run.first_flowcutter_ms.is_none() {
         run.first_flowcutter_ms = Some(work_ms_since(started) as i64);
     }
@@ -97,22 +75,6 @@ pub(crate) fn build_flowcutter(
         .map(|td| convert_td(formula, td, inp.conversion(entry.name)));
     run.flowcutter_ms += work_ms_since(started) as i64;
     vtree.into_iter().collect()
-}
-
-/// Gate for the goatd entry: once the cap has tripped there is no time for a
-/// scheduled decomposition.
-pub(crate) fn gate_goatd(inp: &Inputs) -> bool {
-    if !inp.cap_tripped() {
-        true
-    } else {
-        if inp.trace {
-            diag!(
-                "[portfolio] cap tripped ({}ms) \u{2192} skip goatd",
-                work_ms_since(inp.t_build)
-            );
-        }
-        false
-    }
 }
 
 /// Catalog entry 3, goatd-incidence — goatd's refinement schedule on the
@@ -137,15 +99,6 @@ pub(crate) fn build_goatd(
     .unwrap_or_default()
 }
 
-/// Catalog entry 4, force gate.
-///
-/// FORCE takes no budget — it runs its embedding to completion — so the only
-/// bound on it is the formula size, and it is skipped once the cap has tripped
-/// for the same reason the goatd entry is.
-pub(crate) fn gate_force(inp: &Inputs) -> bool {
-    inp.num_vars() <= PORTFOLIO_HEAVY_MAX_VARS && !inp.cap_tripped()
-}
-
 /// Catalog entry 4, force — a 2-D FORCE embedding, tree-ified by MST.
 ///
 /// The one entry that is not a converted decomposition. It lays the variables
@@ -153,11 +106,18 @@ pub(crate) fn gate_force(inp: &Inputs) -> bool {
 /// layout, so it can beat the conversions on a formula no decomposition
 /// separates well — which is the case the rest of the catalog has no answer
 /// for.
+///
+/// FORCE takes no budget — it runs its embedding to completion — so the only
+/// bound on it is the formula size: above [`PORTFOLIO_HEAVY_MAX_VARS`] it
+/// offers nothing.
 pub(crate) fn build_force(
     inp: &Inputs,
     _run: &mut RunState,
     _entry: &CatalogEntry,
 ) -> Vec<TdConversion> {
+    if inp.num_vars() > PORTFOLIO_HEAVY_MAX_VARS {
+        return Vec::new();
+    }
     let cfg = crate::decompose::ForceConfig::new(crate::decompose::ForceMode::Mst);
     crate::decompose::vtree_from_force(inp.formula, cfg)
         .ok()
@@ -167,8 +127,8 @@ pub(crate) fn build_force(
 }
 
 /// Min-fill on the primal graph, the build a spent deadline falls back to when
-/// the one attempt it allows built nothing. Its elimination completes at its
-/// deadline instead of declining, so it always returns a tree.
+/// nothing has been built. Its elimination completes at its deadline instead of
+/// declining, so it always returns a tree.
 pub(crate) fn build_minfill(
     inp: &Inputs,
     _run: &mut RunState,

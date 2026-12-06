@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::decompose::goatd::candidate_param;
 use crate::decompose::{BagMetadata, FcBudget, TdConversion, WallCapMode};
 use crate::score::VtreeScores;
-use crate::score::agg::{AggScore, agg_score};
+use crate::score::agg::AggScore;
 use crate::vtree::Vtree;
 
 use super::entry::CatalogEntry;
@@ -25,9 +25,9 @@ pub(crate) struct ScoredCandidate {
     /// selection needs, so the retained candidate set can report the same five numbers
     /// the selector saw without recomputing any of them.
     pub(crate) stats: VtreeScores,
-    /// The ranker's score for this candidate — or, for the boosted kind, its
-    /// inputs until the component's candidates are all known; `None` when the
-    /// build selects on the cost alone.
+    /// The ranker's score for this candidate, set at selection once the
+    /// component's candidates are all known; `None` when the build selects on
+    /// the cost alone or the cost margin leaves one candidate to pick.
     pub(crate) agg: Option<AggScore>,
     pub(crate) name: &'static str,
     /// The parameter this candidate was built at, carried beside the name so
@@ -99,16 +99,11 @@ pub(crate) struct RunState {
     /// decomposition, so on a formula where that first one costs more than the
     /// whole budget the build outlives this wall. The step ceiling is the
     /// primary limit; see `fc_time_cap_ms`.
-    ///
-    /// The one exception is the attempt the driver allows when the deadline is
-    /// already spent and nothing has been built: there the share and the wall
-    /// are both a fixed short number, because what is left is zero or less.
     pub(crate) cand_wall_ms: Option<i64>,
-    /// Latched once some entry has overrun its own fair share, and set outright
-    /// for the one attempt a spent deadline allows. Until it latches every entry
-    /// is bounded only by the whole remaining budget; after it latches the
-    /// remaining FlowCutter builds are additionally tightened to the fair share,
-    /// and take the tight search with it (see `fc_time_cap_ms` and
+    /// Latched once some entry has overrun its own fair share. Until it latches
+    /// every entry is bounded only by the whole remaining budget; after it
+    /// latches the remaining FlowCutter builds are additionally tightened to the
+    /// fair share, and take the tight search with it (see `fc_time_cap_ms` and
     /// `fc_cap_mode`).
     pub(crate) behind_schedule: bool,
     /// What the first FlowCutter decomposition this build found took, in ms on
@@ -146,18 +141,15 @@ impl RunState {
     /// Wall cap (ms) to hand a FlowCutter build; `None` = no cap, which is the
     /// deterministic step-budgeted search.
     ///
-    /// Four sources, and the tightest wins:
+    /// Three sources, and the tightest wins:
     /// - `cand_wall_ms`, the time actually left in the construction budget when
-    ///   this entry started — or the fixed short wall of the one attempt a spent
-    ///   deadline allows, where the time left is zero or less. Under a deadline
-    ///   this is always armed, the first entry included. It bounds the build
-    ///   from outside rather than capping it: the backend applies the timeout
-    ///   only once the search holds a decomposition, so a build whose first one
-    ///   is expensive runs past it.
+    ///   this entry started. Under a deadline this is always armed, the first
+    ///   entry included. It bounds the build from outside rather than capping
+    ///   it: the backend applies the timeout only once the search holds a
+    ///   decomposition, so a build whose first one is expensive runs past it.
     /// - `cand_cap_ms`, this entry's fair share, once `behind_schedule` has
     ///   latched. That is the scheduling tightening the latch has always
     ///   applied; it no longer decides whether a cap exists at all.
-    /// - the caller's projected FlowCutter cap;
     /// - under a deadline, for every FlowCutter build after the first, the
     ///   time the first one's decomposition took, or
     ///   [`LATER_FLOWCUTTER_MIN_MS`] when that is more. The views decompose
@@ -166,7 +158,7 @@ impl RunState {
     ///   It stops the search rather than tightening it: `fc_cap_mode` does
     ///   not read it. Without a deadline it is not armed, so the
     ///   step-budgeted search stays deterministic.
-    pub(crate) fn fc_time_cap_ms(&self, inp: &Inputs) -> Option<i64> {
+    pub(crate) fn fc_time_cap_ms(&self) -> Option<i64> {
         let share = if self.behind_schedule {
             self.cand_cap_ms
         } else {
@@ -176,7 +168,7 @@ impl RunState {
             .first_flowcutter_ms
             .filter(|_| self.cand_wall_ms.is_some())
             .map(|first| first.max(LATER_FLOWCUTTER_MIN_MS));
-        [self.cand_wall_ms, share, inp.flowcutter_cap_ms, later]
+        [self.cand_wall_ms, share, later]
             .into_iter()
             .flatten()
             .min()
@@ -185,17 +177,14 @@ impl RunState {
     /// Whether the cap `fc_time_cap_ms` hands FlowCutter is expected to bite.
     ///
     /// Tightness changes what the search considers, not only when it stops (see
-    /// [`WallCapMode`]), so it is keyed on the two conditions that mean the
-    /// build is already in the regime where finishing beats searching:
-    /// - `behind_schedule` — some entry has already overrun its fair share, or
-    ///   this is the one attempt a spent deadline allows;
-    /// - `flowcutter_cap_ms` — the projected FlowCutter cap, whose whole
-    ///   purpose is to cut a grinding `flowcutter-primal` short.
+    /// [`WallCapMode`]), so it is keyed on `behind_schedule`, which means the
+    /// build is already in the regime where finishing beats searching: some
+    /// entry has already overrun its fair share.
     ///
     /// Any other wall gets a search identical to the unbounded one, and stops it
     /// once there is a decomposition to stop on.
-    pub(crate) fn fc_cap_mode(&self, inp: &Inputs) -> WallCapMode {
-        if self.behind_schedule || inp.flowcutter_cap_ms.is_some() {
+    pub(crate) fn fc_cap_mode(&self) -> WallCapMode {
+        if self.behind_schedule {
             WallCapMode::Tight
         } else {
             WallCapMode::BoundOnly
@@ -205,8 +194,8 @@ impl RunState {
     /// The budget both FlowCutter entries search under: this run's step and
     /// iteration dials, timed once `fc_time_cap_ms` says the build owes time
     /// back. Without a cap the search is the deterministic step-budgeted one.
-    pub(super) fn fc_budget(&self, inp: &Inputs) -> FcBudget {
-        match self.fc_time_cap_ms(inp) {
+    pub(super) fn fc_budget(&self) -> FcBudget {
+        match self.fc_time_cap_ms() {
             None => FcBudget::Steps {
                 steps: self.reduced_steps,
                 iters: self.iters,
@@ -216,7 +205,7 @@ impl RunState {
                 patience_ms: 0,
                 iters: self.iters,
                 steps: self.reduced_steps,
-                cap_mode: self.fc_cap_mode(inp),
+                cap_mode: self.fc_cap_mode(),
             },
         }
     }
@@ -259,22 +248,12 @@ fn score_candidate(
     built: TdConversion,
 ) -> ScoredCandidate {
     let TdConversion { vtree, td } = built;
-    let formula = inp.formula;
-    let (stats, agg) = if let Some(model) = inp.score_agg {
-        let (stats, score) = agg_score(&vtree, formula, model, inp.show_mask)
-            .expect(crate::score::BUILT_FROM_THIS_FORMULA);
-        (stats, Some(score))
-    } else {
-        (
-            VtreeScores::compute(&vtree, formula, inp.show_mask)
-                .expect(crate::score::BUILT_FROM_THIS_FORMULA),
-            None,
-        )
-    };
+    let stats = VtreeScores::compute(&vtree, inp.formula, inp.show_mask)
+        .expect(crate::score::BUILT_FROM_THIS_FORMULA);
     ScoredCandidate {
         sel_metric: inp.rank_metric.value(&stats),
         stats,
-        agg,
+        agg: None,
         name: entry.name,
         param: candidate_param(index),
         vtree,

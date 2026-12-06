@@ -347,7 +347,7 @@ fn a_boosted_file_is_walked_as_its_trees_say() {
 fn the_round_robin_scores_a_candidate_against_each_sibling() {
     let m = model(TINY_BOOST);
     let sigmoid = |z: f64| 1.0 / (1.0 + (-z).exp());
-    let scores = round_robin(&m, &[&LOW_INPUT, &TARGET_INPUT, &HIGH_INPUT], None);
+    let scores = round_robin(&m, &[&LOW_INPUT, &TARGET_INPUT, &HIGH_INPUT]);
     // a - b = -2 and a - c = -4: both go left, raw -0.25.
     let left = sigmoid(-0.25);
     let right = sigmoid(1.75);
@@ -359,7 +359,7 @@ fn the_round_robin_scores_a_candidate_against_each_sibling() {
     );
     assert!((scores[2] - right).abs() < 1e-12, "{scores:?}");
     assert!(scores[0] < scores[1] && scores[1] < scores[2]);
-    assert_eq!(round_robin(&m, &[&LOW_INPUT], None), vec![0.0]);
+    assert_eq!(round_robin(&m, &[&LOW_INPUT]), vec![0.0]);
 }
 
 /// On a real pair the boosted kind hands back its inputs — the cost addends by
@@ -415,7 +415,7 @@ fn the_boosted_kind_reproduces_the_exporters_round_robin() {
         fixture["inputs"].as_u64().expect("a count") as usize
     );
     let inputs: Vec<&[f64]> = matrix.iter().map(Vec::as_slice).collect();
-    let scores = round_robin(&m, &inputs, None);
+    let scores = round_robin(&m, &inputs);
     for (at, (got, want)) in scores.iter().zip(&expected).enumerate() {
         assert!((got - want).abs() < 1e-9, "candidate {at}: {got} vs {want}");
     }
@@ -493,51 +493,4 @@ fn boosted_thresholds_preserve_exported_float_precision() {
     let threshold: f64 = 10.270900000000001;
     assert_eq!(m.raw_pair(&[threshold]), -1.0);
     assert_eq!(m.raw_pair(&[f64::from_bits(threshold.to_bits() + 1)]), 1.0);
-}
-
-#[test]
-fn duplicating_an_identical_opponent_does_not_increase_its_familys_weight() {
-    let m = model(TINY_BOOST);
-    let before = round_robin(
-        &m,
-        &[&TARGET_INPUT, &LOW_INPUT, &HIGH_INPUT],
-        Some(&["target", "a", "b"]),
-    );
-    let after = round_robin(
-        &m,
-        &[&TARGET_INPUT, &LOW_INPUT, &LOW_INPUT, &HIGH_INPUT],
-        Some(&["target", "a", "a", "b"]),
-    );
-    assert!((before[0] - after[0]).abs() < 1e-12);
-    let unweighted = round_robin(
-        &m,
-        &[&TARGET_INPUT, &LOW_INPUT, &LOW_INPUT, &HIGH_INPUT],
-        None,
-    );
-    assert!((before[0] - unweighted[0]).abs() > 0.01);
-}
-
-#[test]
-fn family_weights_exclude_the_candidate_being_scored() {
-    let m = model(TINY_BOOST);
-    let scores = round_robin(
-        &m,
-        &[&TARGET_INPUT, &LOW_INPUT, &HIGH_INPUT, &HIGH_INPUT],
-        Some(&["a", "a", "b", "b"]),
-    );
-    let expected = (1.0 / (1.0 + (-1.75f64).exp()) + 1.0 / (1.0 + 0.25f64.exp())) / 2.0;
-    assert!((scores[0] - expected).abs() < 1e-12);
-}
-
-#[test]
-fn one_family_has_the_same_scores_as_equal_candidate_weights() {
-    let m = model(TINY_BOOST);
-    let inputs: [&[f64]; 3] = [&LOW_INPUT, &TARGET_INPUT, &HIGH_INPUT];
-    let candidate = round_robin(&m, &inputs, None);
-    let family = round_robin(&m, &inputs, Some(&["a", "a", "a"]));
-    for (a, b) in candidate.iter().zip(family) {
-        assert!((a - b).abs() < 1e-12);
-    }
-    assert!(round_robin(&m, &[], Some(&[])).is_empty());
-    assert_eq!(round_robin(&m, &[inputs[0]], Some(&["a"])), vec![0.0]);
 }

@@ -1,5 +1,6 @@
 //! Clause strengthening (via CaDiCaL), equivalence merging, and related utilities.
 
+use std::borrow::Cow;
 use std::time::Instant;
 
 use crate::cnf::VarId;
@@ -44,9 +45,13 @@ fn map_to_dve_input(
 /// name) on the compact renumbered formula: after the main loop renumbers,
 /// the denser primal graph can expose new DVE candidates that weren't
 /// simplicial in the original sparse numbering.
+///
+/// `input_gates` are the gate outputs of the first pass's input, if the caller
+/// detected them; they are reused when that pass handed its input back.
 pub(crate) fn post_dve_strengthen_with_meter(
-    dve: &mut super::types::DveResult,
+    dve: &mut super::types::DveResult<'_>,
     frozen: &rustc_hash::FxHashSet<VarId>,
+    input_gates: Option<&rustc_hash::FxHashSet<VarId>>,
     meter: &mut crate::preprocess::meter::PreprocessMeter,
 ) {
     if dve.formula.clauses().is_empty() || dve.formula.num_vars() == 0 {
@@ -75,19 +80,28 @@ pub(crate) fn post_dve_strengthen_with_meter(
     // Renumbering often exposes gate patterns that weren't visible in the
     // original sparse space — e.g. gate input/output vars separated by
     // now-eliminated middles.
-    let mapping = super::super::gates::detect_gates(dve.formula.clauses(), dve.formula.num_vars());
-    let known_defined = mapping.eliminated;
+    let detected;
+    let known_defined = match input_gates {
+        Some(gates) if dve.renumbering.is_none() => gates,
+        _ => {
+            detected =
+                super::super::gates::detect_gates(dve.formula.clauses(), dve.formula.num_vars())
+                    .eliminated;
+            &detected
+        }
+    };
 
-    let inner = super::pipeline::preprocess_dve_with_meter(
+    let inner = super::pipeline::preprocess_dve_equivalence_free(
         &dve.formula,
         super::pipeline::DveConfig {
             max_rounds: 10,
             time_limit_ms: 2_000,
             keep_original_vars: false,
-            known_defined: &known_defined,
+            known_defined,
             frozen: &inner_frozen,
             frozen_equiv: FrozenEquiv::Ignore,
         },
+        dve.equivalence_free,
         meter,
     );
     dve.elapsed_ms = dve.elapsed_ms.saturating_add(inner.elapsed_ms);
@@ -98,6 +112,7 @@ pub(crate) fn post_dve_strengthen_with_meter(
 
     let (inner_defined, inner_equiv, inner_free) =
         (inner.num_defined(), inner.num_equiv(), inner.num_free());
+    let inner = inner.into_owned();
     merge_inner_dve_outcome(dve, inner);
 
     diag!(
@@ -112,7 +127,10 @@ pub(crate) fn post_dve_strengthen_with_meter(
     );
 }
 
-fn merge_inner_dve_outcome(dve: &mut super::types::DveResult, mut inner: super::types::DveResult) {
+fn merge_inner_dve_outcome(
+    dve: &mut super::types::DveResult<'_>,
+    mut inner: super::types::DveResult<'static>,
+) {
     let old_renumbering = dve.renumbering.take();
 
     // Merge the inner pass's per-variable fates into the DVE-INPUT-space ones.
@@ -163,23 +181,26 @@ fn merge_inner_dve_outcome(dve: &mut super::types::DveResult, mut inner: super::
 /// The implication graph, its components, the `x ≡ ¬x` check and the
 /// substitution are [`crate::preprocess::equivalence`]'s. What is DVE's own is
 /// the [`FrozenEquiv`] choice of representative and the `Equiv` fate each
-/// merged variable gets. Returns how many variables were merged away.
+/// merged variable gets. Returns how many variables were merged away, or
+/// `None` when no two literals are equivalent, the clauses then untouched.
 pub(super) fn merge_equivalences(
-    clauses: &mut Vec<Clause>,
+    clauses: &mut Cow<'_, [Clause]>,
     num_vars: usize,
     fates: &mut [super::types::DveFate],
     frozen: &rustc_hash::FxHashSet<VarId>,
     policy: FrozenEquiv,
-) -> usize {
+) -> Option<usize> {
     use crate::preprocess::equivalence;
 
     let sccs = equivalence::implication_sccs(clauses, num_vars);
+    if sccs.is_empty() {
+        return None;
+    }
     let representative = equivalence::scc_representatives(&sccs, num_vars * 2);
 
     if equivalence::has_equiv_contradiction(&representative, num_vars) {
-        clauses.clear();
-        clauses.push(Clause::new(vec![]));
-        return 0;
+        *clauses = Cow::Owned(vec![Clause::new(vec![])]);
+        return Some(0);
     }
 
     let mut equiv_count = 0usize;
@@ -208,7 +229,7 @@ pub(super) fn merge_equivalences(
     }
 
     if equiv_count == 0 {
-        return 0;
+        return Some(0);
     }
 
     let mut new_clauses: Vec<Clause> = Vec::with_capacity(clauses.len());
@@ -218,10 +239,10 @@ pub(super) fn merge_equivalences(
         }
     }
 
-    *clauses = new_clauses;
-    super::elim::dedup_clauses(clauses);
+    super::elim::dedup_clauses(&mut new_clauses);
+    *clauses = Cow::Owned(new_clauses);
 
-    equiv_count
+    Some(equiv_count)
 }
 
 fn choose_scc_representative(

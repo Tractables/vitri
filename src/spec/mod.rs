@@ -29,8 +29,8 @@ pub(crate) mod builders;
 pub(crate) mod parse;
 
 use builders::{
-    build_vtree_elimination, build_vtree_flowcutter, build_vtree_goatd, build_vtree_guided_bisect,
-    build_vtree_portfolio, conversion_request,
+    build_vtree_elimination, build_vtree_flowcutter, build_vtree_goatd, build_vtree_portfolio,
+    conversion_request,
 };
 use parse::unknown_vtree_type;
 
@@ -277,10 +277,6 @@ pub(crate) fn build_one_vtree_artifacts(
         VtreeBase::Flowcutter { .. } => build_vtree_flowcutter(formula, parsed, request)
             .map(|b| VtreeArtifacts::from_td(b, parsed)),
 
-        // --- The decomposition-guided bisection -----------------------
-        VtreeBase::GuidedBisect => build_vtree_guided_bisect(formula, parsed, request)
-            .map(|b| VtreeArtifacts::from_td(b, parsed)),
-
         // --- Portfolio vtrees -----------------------------------------
         VtreeBase::Portfolio => build_vtree_portfolio(formula, parsed, ctx, limits),
 
@@ -290,10 +286,8 @@ pub(crate) fn build_one_vtree_artifacts(
                 .map(|b| VtreeArtifacts::from_td(b, parsed))
         }
 
-        // --- Multilevel bisection, hypergraph or primal ---------------
-        VtreeBase::HypergraphBisect | VtreeBase::PrimalBisect => {
-            build_vtree_bisect(formula, parsed, limits, effort_scale)
-        }
+        // --- Multilevel hypergraph bisection -------------------------
+        VtreeBase::HypergraphBisect => build_vtree_bisect(formula, parsed, limits, effort_scale),
 
         // --- Force-directed embedding ---------------------------------
         VtreeBase::Force => {
@@ -317,10 +311,6 @@ fn build_vtree_bisect(
         base_seed: 0,
         deadline: limits.deadline,
     };
-    let built = if parsed.family == VtreeBase::PrimalBisect {
-        crate::decompose::vtree_from_primal_bisect(formula, dials)
-    } else {
-        crate::decompose::vtree_from_hg_bisect(formula, dials, effort_scale)
-    };
+    let built = crate::decompose::vtree_from_hg_bisect(formula, dials, effort_scale);
     from_construction(built, parsed).map(|v| VtreeArtifacts::bare(v, parsed))
 }

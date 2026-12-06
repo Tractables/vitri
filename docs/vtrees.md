@@ -90,9 +90,7 @@ Every base, with the parameters it takes:
 | `flowcutter-incidence` | the same on the incidence graph (variables and clauses as vertices) | as `flowcutter-primal` |
 | `goatd-primal` | goatd's scheduled elimination with safe reductions and a refinement pass, primal graph | `seed` `refine` `candidate` `root` `place` `binarize` |
 | `goatd-incidence` | the same on the incidence graph | as `goatd-primal` |
-| `guided-bisect` | recursive primal bisection with the incidence decomposition offered at every level; a construction rather than a reading, so it takes no conversion key | `budget` `iters` `patience` |
 | `hypergraph-bisect` | multilevel bisection of the clause hypergraph, recursive rather than decomposition-derived | `imbalance` |
-| `primal-bisect` | the same multilevel core on the primal graph | `imbalance` |
 | `minfill-primal`, `minfill-incidence` | min-fill elimination order | `seed` `ties` `root` `place` `binarize` |
 | `mindegree-primal`, `mindegree-incidence` | min-degree elimination order | `seed` `ties` `root` `place` `binarize` |
 | `nested-dissection-primal`, `nested-dissection-incidence` | nested-dissection order | `seed` `root` `place` `binarize` |
@@ -167,9 +165,7 @@ matches its bottleneck: `peak_context_width_all` (or `peak_context_width_show`
 when projected) for the widest context, which is often *not* the metric entry 0
 was chosen by, and `max_clause_load` for the largest single node.
 
-`PortfolioKnobs::prefer` biases selection toward a named candidate, and
-`PortfolioKnobs::pairwise_weighting` sets the opponent weights the pairwise
-ranker uses. `FrontendSession::retry` takes Arjun and vtree overrides
+`FrontendSession::retry` takes Arjun and vtree overrides
 for further attempts, through `FrontendRetryConfig`.
 
 ## Drawing a vtree
@@ -194,8 +190,6 @@ heat and label in place of these.
 
 ## Structure measurements
 
-`decompose::conditioned_primal_width_ub` bounds the width left in the primal
-graph once a set of variables is conditioned away, and
 `score::StructureProfile::measure` reports clause-width and occurrence
 dispersion; the full pipeline measures its input and returns it as
 `VitriRun::source_profile`.

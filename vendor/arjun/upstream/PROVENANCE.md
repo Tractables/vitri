@@ -64,6 +64,11 @@ The differences are the trimming listed below plus these changes:
   every 1024 propagations, since where `clock_gettime` has no fast path a read
   at every decision can cost more than the search itself; `FastBackwData`
   carries the count and a flag that stays set once the deadline is seen.
+  Another is CryptoMiniSat's long-clause distillation
+  (`DistillerLong::go_through_clauses`), which on a large formula can take
+  ten seconds or more in one call: past the deadline it stops as it does when
+  its propagation budget runs out, leaving the clauses not yet tried as they
+  are. It reads the clock at its first clause and then once every 64.
   CryptoMiniSat's inprocessing token loops (`Solver::execute_inprocess_strategy`
   and `OccSimplifier::execute_simplifier_strategy`) also stop at the deadline,
   between two tokens, while `SATSolver::set_deadline_ends_simplify` is on

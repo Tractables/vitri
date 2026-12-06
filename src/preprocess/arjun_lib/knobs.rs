@@ -19,23 +19,17 @@ use crate::preprocess::arjun::ArjunEffort;
 /// instance-variable); a 30s×3 one is not.
 pub(super) const ORACLE_FULL_WORSTCASE_MS: u128 = 30_000;
 
-/// Floor for the scaled oracle effort. Purely a utility floor — soundness holds
-/// at any value (smaller ⇒ fewer proven removals ⇒ larger-but-exact), so this
-/// only stops the oracle being throttled to do essentially nothing. The 6000 ms
-/// oracle pre-start gate means `remaining ≥ 6000` whenever this is evaluated,
-/// so the floor is defensive (raw ≥ 0.2 there).
-pub(super) const ORACLE_MULT_MIN: f64 = 0.05;
-
 /// Size the heavy stage's `oracle_mult` from the budget still remaining
 /// when the oracle is about to start. The oracle's worst-case budget scales
 /// linearly with `oracle_mult`, so choosing `remaining / ORACLE_FULL_WORSTCASE_MS`
-/// keeps that worst case near the remaining budget. Clamped to
-/// `[ORACLE_MULT_MIN, 1.0]`: `remaining ≥ ORACLE_FULL_WORSTCASE_MS` ⇒ `1.0`
-/// (uncapped, matches today exactly); less ⇒ proportionally smaller, floored.
+/// keeps that worst case near the remaining budget. At most `1.0`:
+/// `remaining ≥ ORACLE_FULL_WORSTCASE_MS` ⇒ `1.0` (uncapped); less ⇒
+/// proportionally smaller. The oracle starts only with at least 6000 ms left,
+/// so the value is at least 0.2 where it is used; soundness holds at any value
+/// (smaller ⇒ fewer proven removals ⇒ larger-but-exact).
 /// Pure (no I/O, no env) so it is unit-testable in isolation.
 pub(super) fn oracle_mult_for_budget(remaining_ms: u128) -> f64 {
-    let raw = remaining_ms as f64 / ORACLE_FULL_WORSTCASE_MS as f64;
-    raw.clamp(ORACLE_MULT_MIN, 1.0)
+    (remaining_ms as f64 / ORACLE_FULL_WORSTCASE_MS as f64).min(1.0)
 }
 
 /// The default the `pmc` pre-pass takes for

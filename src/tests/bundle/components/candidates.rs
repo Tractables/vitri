@@ -178,9 +178,8 @@ fn what_the_run_config_allows_reaches_the_portfolio() {
     );
 
     // The same config with an already-spent deadline. The build still returns a
-    // vtree — the portfolio gives its first candidate one short attempt rather
-    // than skipping the whole catalog — but it obeys the deadline by leaving the
-    // rest of the catalog unstarted, which a complete build never reports.
+    // vtree — the portfolio falls back to min-fill — but it obeys the deadline
+    // by leaving the catalog unstarted, which a complete build never reports.
     let spent = RunConfig {
         deadline: Some(std::time::Instant::now()),
         ..candidates_config(1)

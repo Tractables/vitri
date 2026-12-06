@@ -1,5 +1,7 @@
 //! DVE result types: what happened to each variable, and the main result struct.
 
+use std::borrow::Cow;
+
 use crate::cnf::{CnfFormula, Literal};
 use crate::preprocess::renumber::Renumber;
 
@@ -66,9 +68,10 @@ pub(crate) fn free_vars(fates: &[DveFate]) -> impl Iterator<Item = usize> + '_ {
 /// Result of DVE preprocessing: the reduced formula plus metadata needed to
 /// re-introduce eliminated variables after compilation.
 #[derive(Clone, Debug)]
-pub(crate) struct DveResult {
+pub(crate) struct DveResult<'a> {
     /// Reduced formula. Variables are renumbered 0..K-1 unless `keep_original_vars`.
-    pub formula: CnfFormula,
+    /// A pass that eliminated nothing borrows the formula it was given.
+    pub formula: Cow<'a, CnfFormula>,
 
     /// What each variable of [`Self::formula`] is called in the space the pass
     /// was given, or `None` when the pass renumbered nothing — it eliminated
@@ -83,17 +86,34 @@ pub(crate) struct DveResult {
 
     /// Wall time from this pass's construction through completed result assembly.
     pub elapsed_ms: u64,
+
+    /// Whether the pass found that no two literals of [`Self::formula`] are
+    /// equivalent through its binary clauses (no strongly connected component
+    /// in their implication graph). False when it does not know.
+    pub equivalence_free: bool,
 }
 
-impl DveResult {
+impl<'a> DveResult<'a> {
     /// The result of a pass that eliminated nothing: the formula it was given
     /// and no renumbering, because the variables are still the caller's own.
-    pub(crate) fn unchanged(formula: &CnfFormula, fates: Vec<DveFate>, elapsed_ms: u64) -> Self {
+    pub(crate) fn unchanged(formula: &'a CnfFormula, fates: Vec<DveFate>, elapsed_ms: u64) -> Self {
         DveResult {
-            formula: formula.clone(),
+            formula: Cow::Borrowed(formula),
             renumbering: None,
             fates,
             elapsed_ms,
+            equivalence_free: false,
+        }
+    }
+
+    /// The same result, owning its formula: a copy only if it borrowed one.
+    pub(crate) fn into_owned(self) -> DveResult<'static> {
+        DveResult {
+            formula: Cow::Owned(self.formula.into_owned()),
+            renumbering: self.renumbering,
+            fates: self.fates,
+            elapsed_ms: self.elapsed_ms,
+            equivalence_free: self.equivalence_free,
         }
     }
 

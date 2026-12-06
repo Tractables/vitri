@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::cnf::CnfFormula;
 use crate::config::RunConfig;
-use crate::decompose::{PortfolioBuildHistory, model_order};
+use crate::decompose::model_order;
 use crate::spec::{SelectionRecord, VtreeArtifacts};
 
 /// What [`SelectionRecord::winning_spec`] says of a learned tree.
@@ -24,7 +24,6 @@ pub(crate) struct Learned<'a> {
     deadline: Option<Instant>,
     /// Wall spent on the learned trees built so far, `None` before one is.
     built_ms: Cell<Option<u64>>,
-    taken: Cell<bool>,
 }
 
 impl<'a> Learned<'a> {
@@ -41,7 +40,6 @@ impl<'a> Learned<'a> {
             whole: Duration::from_millis(budget_ms.saturating_mul(u64::from(percent)) / 100),
             deadline,
             built_ms: Cell::new(None),
-            taken: Cell::new(false),
         })
     }
 
@@ -88,17 +86,11 @@ impl<'a> Learned<'a> {
                 scores: None,
                 td_meta: None,
             };
-            self.taken.set(true);
         }
     }
 
-    /// Tell `history` what the learned trees took and how long they took,
-    /// when any was built. Called once the construction is done, after every
-    /// portfolio build has recorded its winner, so a learned tree taken on any
-    /// component names the whole build.
-    pub(super) fn record(&self, history: &PortfolioBuildHistory) {
-        if let Some(ms) = self.built_ms.get() {
-            history.record_learned(ms, self.taken.get().then_some(MODEL_ORDER));
-        }
+    /// Wall time spent on the learned trees, `None` when none was built.
+    pub(super) fn built_ms(&self) -> Option<u64> {
+        self.built_ms.get()
     }
 }

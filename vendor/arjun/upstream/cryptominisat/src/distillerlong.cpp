@@ -28,6 +28,7 @@ THE SOFTWARE.
 #include "watchalgos.h"
 #include "clauseallocator.h"
 #include "sqlstats.h"
+#include "work_clock.h"
 
 #include <iomanip>
 #include <random>
@@ -370,6 +371,8 @@ bool DistillerLong::distill_long_cls_all(
 bool DistillerLong::go_through_clauses(vector<ClOffset>& cls, bool also_remove, bool only_remove) {
     frat_func_start();
     bool time_out = false;
+    bool past_deadline = false;
+    uint64_t tried = 0;
     auto i = cls.begin();
     auto j = i;
     for (auto end = cls.end(); i != end; ++i) {
@@ -386,8 +389,19 @@ bool DistillerLong::go_through_clauses(vector<ClOffset>& cls, bool also_remove, 
         Clause& cl = *solver->cl_alloc.ptr(offset);
 
         //if done enough, stop doing it
+        // vitri: or once the deadline (SolverConf::deadline) has passed. A
+        // stop here is the same stop as running out of propagations: the
+        // clauses not yet tried stay as they are. The clock is read at the
+        // first clause and then once every DEADLINE_POLL_MASK+1 clauses.
+        if (!past_deadline && (tried++ & DEADLINE_POLL_MASK) == 0
+            && work_clock_passed(solver->conf.deadline)
+        ) {
+            verb_print(1, "[distill-long] deadline hit, stopping");
+            past_deadline = true;
+        }
         if ((int64_t)solver->propStats.bogoProps-(int64_t)oldBogoProps >= maxNumProps
             || solver->must_interrupt_asap()
+            || past_deadline
         ) {
             if (solver->conf.verbosity >= 3) {
                 cout

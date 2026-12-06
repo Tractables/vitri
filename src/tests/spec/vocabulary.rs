@@ -30,8 +30,6 @@ const ACCEPTED_CATALOG_SPECS: &[&str] = &[
     // Single-configuration backends.
     "hypergraph-bisect",
     "hypergraph-bisect:imbalance=0.4",
-    "primal-bisect",
-    "primal-bisect:imbalance=0.4",
     // goatd.
     "goatd-primal",
     "goatd-primal:seed=7",
@@ -77,13 +75,6 @@ const ACCEPTED_CATALOG_SPECS: &[&str] = &[
     // one choice `root=leaf` keeps open.
     "flowcutter-incidence:binarize=edge,place=shallow,root=centroid",
     "flowcutter-incidence:binarize=edge,place=shallow,root=leaf",
-    // The guided bisection over a FlowCutter incidence decomposition: bare,
-    // and both effort shapes — including the step-budgeted one that names
-    // the portfolio's own effort.
-    "guided-bisect",
-    "guided-bisect:budget=200ms",
-    "guided-bisect:budget=200ms,iters=50",
-    "guided-bisect:budget=150000steps,iters=15",
     // Force-directed embedding: both tree-ifiers, every axis, and the
     // shared-axis subset that `treeify=cut` accepts.
     "force",
@@ -109,11 +100,6 @@ const REJECTED_SPECS_WITH_NEEDLES: &[(&str, &str)] = &[
     ("minfill-primal:refine=off", "refine"),
     ("goatd-incidence:ties=jw-sample", "ties"),
     ("hypergraph-bisect:budget=200ms", "budget"),
-    // The guided bisection binarizes its own bisections, so it reads none of
-    // the three keys that name a reading of a decomposition.
-    ("guided-bisect:root=centroid", "root"),
-    ("guided-bisect:place=shallow", "place"),
-    ("guided-bisect:binarize=edge", "binarize"),
     // A parameter that is not key=value at all.
     ("flowcutter-primal:bogus", "bogus"),
     ("force:mst", "mst"),
@@ -174,10 +160,6 @@ const REJECTED_SPECS_WITH_NEEDLES: &[(&str, &str)] = &[
         "flowcutter-primal:binarize=boundary-adjacent",
         "boundary-adjacent",
     ),
-    // The guided bisection reads FlowCutter's budget, so the same
-    // malformed budgets are refused there.
-    ("guided-bisect:budget=bogus", "bogus"),
-    ("guided-bisect:budget=abcms", "abcms"),
     // Force: a bad tree-ifier, every out-of-range axis value, a duplicated
     // key, and an unknown key.
     ("force:treeify=bogus", "bogus"),
@@ -259,8 +241,8 @@ fn a_parameter_the_family_cannot_honor_is_refused_by_name() {
         ("balanced:seed=3", "seed"),
         // A conversion key belongs to the families that convert a decomposition.
         ("hypergraph-bisect:place=deep", "place"),
-        ("primal-bisect:binarize=edge", "binarize"),
-        ("primal-bisect:root=centroid", "root"),
+        ("hypergraph-bisect:binarize=edge", "binarize"),
+        ("hypergraph-bisect:root=centroid", "root"),
     ] {
         assert_spec_rejected_with(spec, &[key, spec.split(':').next().unwrap()]);
     }
@@ -291,7 +273,6 @@ fn the_retired_suffix_spelling_names_no_construction() {
         "flowcutter-incidence/td-edge/shallow",
         "goatd-incidence/best",
         "force/d=3",
-        // The guided bisection under the name the parameter spelling gave it.
         "hybrid",
     ] {
         assert_eq!(
@@ -329,7 +310,6 @@ fn classify_base_covers_every_family() {
         classify_base("flowcutter-incidence"),
         Flowcutter { incidence: true },
     );
-    assert_eq!(classify_base("guided-bisect"), GuidedBisect);
     assert_eq!(classify_base("hypergraph-bisect"), HypergraphBisect);
     assert_eq!(classify_base("force"), Force);
 
