@@ -186,6 +186,11 @@ struct Pass<'a> {
     /// `stamp[v] == epoch`: v is in the scope being rewritten.
     stamp: Vec<u32>,
     epoch: u32,
+    /// `decided[v] == round`: whether new variable v fits this round's scope
+    /// is known, and is `fit[v]`.
+    decided: Vec<u32>,
+    fit: Vec<bool>,
+    round: u32,
     /// Whether to count `shrink_only`, which only the census reports.
     census: bool,
 }
@@ -209,6 +214,9 @@ impl<'a> Pass<'a> {
             refused: Vec::new(),
             stamp: vec![0; n],
             epoch: 0,
+            decided: vec![0; n],
+            fit: vec![false; n],
+            round: 0,
             census: false,
         }
     }
@@ -259,6 +267,38 @@ impl<'a> Pass<'a> {
             .map_or(&[], |d| &d.inputs)
     }
 
+    /// Whether new variable `u`, an operand of `gates[i]`, is adjacent to every
+    /// other variable of the scope that replaces `gates` in a scope whose
+    /// variables still in it are `old`, with `need` other variables. The
+    /// operands of `gates[i]` share its long clause with `u`, so they are not
+    /// asked. Decided once a round, whichever gate asks first.
+    fn fits(&mut self, u: VarId, i: usize, gates: &[VarId], old: &[VarId], need: u64) -> bool {
+        if self.decided[u.idx()] == self.round {
+            return self.fit[u.idx()];
+        }
+        let mut fits = self.slots[u.idx()] >= need;
+        if fits {
+            fits = old.iter().all(|&v| self.adjacent(u, v));
+        }
+        for (j, &h) in gates.iter().enumerate() {
+            if !fits {
+                break;
+            }
+            if j == i {
+                continue;
+            }
+            for &v in self.operands(h) {
+                if v != u && self.stamp[v.idx()] != self.epoch && !self.adjacent(u, v) {
+                    fits = false;
+                    break;
+                }
+            }
+        }
+        self.decided[u.idx()] = self.round;
+        self.fit[u.idx()] = fits;
+        fits
+    }
+
     /// `scope` with the sorted `gates` replaced by their operands, sorted.
     fn replaced(&self, scope: &[VarId], gates: &[VarId]) -> Vec<VarId> {
         let mut out: Vec<VarId> = scope
@@ -297,38 +337,33 @@ impl<'a> Pass<'a> {
             }
             while !gates.is_empty() {
                 let next = self.replaced(&scope, &gates);
-                let fresh: Vec<VarId> = next
+                let old: Vec<VarId> = next
                     .iter()
                     .copied()
-                    .filter(|v| self.stamp[v.idx()] != self.epoch)
+                    .filter(|v| self.stamp[v.idx()] == self.epoch)
                     .collect();
-                let mut bad: Vec<VarId> = Vec::new();
                 let need = next.len() as u64 - 1;
-                for &u in &fresh {
-                    if self.slots[u.idx()] < need {
-                        bad.push(u);
-                        continue;
-                    }
-                    for &v in &next {
-                        if v != u && !self.adjacent(u, v) {
-                            bad.push(u);
-                            if self.stamp[v.idx()] != self.epoch {
-                                bad.push(v);
-                            }
+                self.round += 1;
+                // A gate stays when each operand it brings in is adjacent to
+                // every other variable of `next`; the gates that stay are tried
+                // again until none is dropped.
+                let mut stays = vec![true; gates.len()];
+                for (i, &g) in gates.iter().enumerate() {
+                    for &u in self.operands(g) {
+                        if self.stamp[u.idx()] != self.epoch && !self.fits(u, i, &gates, &old, need)
+                        {
+                            stays[i] = false;
                             break;
                         }
                     }
                 }
-                if bad.is_empty() {
+                if stays.iter().all(|&s| s) {
                     break;
                 }
-                bad.sort_unstable();
-                bad.dedup();
-                gates.retain(|&g| {
-                    !self
-                        .operands(g)
-                        .iter()
-                        .any(|o| bad.binary_search(o).is_ok())
+                let mut at = 0;
+                gates.retain(|_| {
+                    at += 1;
+                    stays[at - 1]
                 });
             }
             if gates.is_empty() {
