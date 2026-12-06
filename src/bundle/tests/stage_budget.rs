@@ -5,10 +5,10 @@ use crate::config::{ArjunBudget, RunConfig};
 use std::time::{Duration, Instant};
 
 #[test]
-fn a_derived_arjun_budget_keeps_the_existing_ratio_floor_and_cap_policy() {
+fn a_derived_arjun_budget_keeps_the_existing_ratio_and_cap_policy() {
     for (budget_ms, expected) in [
         (Some(120_000), Duration::from_secs(12)),
-        (Some(12_000), Duration::from_secs(5)),
+        (Some(12_000), Duration::from_millis(1_200)),
         (Some(3_600_000), Duration::from_secs(900)),
         (None, Duration::from_secs(900)),
     ] {

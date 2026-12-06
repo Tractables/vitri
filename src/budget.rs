@@ -95,24 +95,7 @@ pub(crate) fn clamp(
     }
 }
 
-/// The budget-scaling rule every sub-budget below is expressed in: a fraction
-/// of the hint, clamped, with an absolute default when there is no hint.
-pub(crate) fn resolve_scaled(
-    budget_ms: Option<u64>,
-    ratio: f64,
-    abs_default: u64,
-    min: u64,
-    max: u64,
-) -> u64 {
-    if let Some(t) = budget_ms {
-        return ((t as f64 * ratio) as u64).clamp(min, max);
-    }
-    abs_default
-}
-
-/// The floor is low because preprocessing that runs out of time keeps whatever
-/// Arjun completed within the window and records it — partial output is
-/// still usable.
+/// Arjun's share, in ms, of a run whose wall-clock hint is `budget_ms`.
 ///
 /// Up to a 300 s limit Arjun gets a tenth of it (it was a sixth). At a
 /// two-minute limit that is 12 s instead of 20 s, and a formula whose stage 1
@@ -127,18 +110,13 @@ pub(crate) fn resolve_scaled(
 /// solved five in each of two runs and 360 s solved four; at 900 s one of the
 /// five reduced far enough to compile in 17 minutes instead of 57.
 pub(crate) fn arjun_budget_ms(budget_ms: Option<u64>) -> u64 {
-    let short_window = budget_ms.is_some_and(|t| t <= 300_000);
-    let ratio = if short_window { 0.1 } else { 0.25 };
-    resolve_scaled(
-        budget_ms,
-        ratio,
-        ARJUN_BUDGET_CAP_MS,
-        ARJUN_BUDGET_FLOOR_MS,
-        ARJUN_BUDGET_CAP_MS,
-    )
+    match budget_ms {
+        Some(t) if t <= 300_000 => t / 10,
+        Some(t) => (t / 4).min(ARJUN_BUDGET_CAP_MS),
+        None => ARJUN_BUDGET_CAP_MS,
+    }
 }
 
-const ARJUN_BUDGET_FLOOR_MS: u64 = 5_000;
 const ARJUN_BUDGET_CAP_MS: u64 = 900_000;
 
 /// Wall-clock SAFETY NET for vtree CONSTRUCTION: how much of the remaining
@@ -241,7 +219,7 @@ pub(crate) fn vtree_effort_scale(budget_ms: Option<u64>) -> f64 {
     match budget_ms {
         Some(t) => (t as f64 / EFFORT_BASELINE_MS as f64)
             .powf(EFFORT_EXPONENT)
-            .clamp(EFFORT_SCALE_MIN, EFFORT_SCALE_MAX),
+            .max(EFFORT_SCALE_MIN),
         None => 1.0,
     }
 }
@@ -249,4 +227,3 @@ pub(crate) fn vtree_effort_scale(budget_ms: Option<u64>) -> f64 {
 const EFFORT_BASELINE_MS: u64 = 90_000;
 const EFFORT_EXPONENT: f64 = 0.5;
 const EFFORT_SCALE_MIN: f64 = 1.0;
-const EFFORT_SCALE_MAX: f64 = 8.0;

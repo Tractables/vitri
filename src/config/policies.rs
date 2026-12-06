@@ -220,12 +220,12 @@ impl SimplifyPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ArjunBudget {
     /// Derive Arjun's share from [`RunConfig::budget_ms`] using the crate's
-    /// normal ratio, floor and cap. The default and the historical behaviour.
+    /// normal ratio and cap. The default and the historical behaviour.
     #[default]
     Derived,
 
-    /// Give Arjun exactly this duration, without applying the derived ratio,
-    /// floor or cap. An earlier [`RunConfig::deadline`] still clamps it.
+    /// Give Arjun exactly this duration, without applying the derived ratio
+    /// or cap. An earlier [`RunConfig::deadline`] still clamps it.
     ///
     /// Refused when the Arjun stage is off or the resolved mode's chain has no
     /// Arjun stage, because accepting it there would silently discard a caller's
@@ -237,7 +237,7 @@ impl ArjunBudget {
     /// The duration [`ArjunBudget::Derived`] gives a run whose wall-clock hint
     /// is `budget_ms` (see [`RunConfig::budget_ms`]), before the deadline
     /// clamps it: a tenth of the hint up to 300 seconds and a quarter above,
-    /// within 5 to 900 seconds, and 900 seconds without a hint.
+    /// at most 900 seconds, and 900 seconds without a hint.
     ///
     /// For a caller that sizes an [`ArjunBudget::Exact`] or a retry budget
     /// from the same policy rather than restating it.
