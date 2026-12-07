@@ -38,7 +38,7 @@ pub(super) fn run() {
 
 fn check_payload(size: usize) {
     let parent = std::process::id();
-    let out = run_forked_with_deadline(Instant::now() + Duration::from_secs(30), || {
+    let out = run_forked_with_deadline(Some(Instant::now() + Duration::from_secs(30)), || {
         Some(Payload::new(size))
     });
     let ForkOutcome::Completed(Some(payload)) = out else {
@@ -57,14 +57,15 @@ fn large_payload() {
 }
 
 fn completed_none() {
-    let out =
-        run_forked_with_deadline(Instant::now() + Duration::from_secs(30), || None::<Payload>);
+    let out = run_forked_with_deadline(Some(Instant::now() + Duration::from_secs(30)), || {
+        None::<Payload>
+    });
     assert_eq!(out, ForkOutcome::Completed(None));
 }
 
 fn panicking_child() {
     let out = run_forked_with_deadline(
-        Instant::now() + Duration::from_secs(30),
+        Some(Instant::now() + Duration::from_secs(30)),
         || -> Option<Payload> { panic!("intentional panic inside the forked child") },
     );
     let ForkOutcome::Failed(why) = out else {
@@ -89,7 +90,7 @@ fn ignored_sigchld_runs_inline() {
             !super::fork_budget::forking_is_sound(),
             "a process whose children are reaped on exit must not fork"
         );
-        let out = run_forked_with_deadline(Instant::now() + Duration::from_secs(30), || {
+        let out = run_forked_with_deadline(Some(Instant::now() + Duration::from_secs(30)), || {
             Some(Payload::new(8))
         });
         let ForkOutcome::Completed(Some(payload)) = out else {
@@ -104,7 +105,7 @@ fn reaped_elsewhere_still_delivers() {
     // The guarded entry would run inline here, so call the transport directly:
     // this is the path a host reaping every child in its own handler takes.
     with_sigchld_ignored(|| {
-        let out = fork_with_kill_deadline(Instant::now() + Duration::from_secs(30), || {
+        let out = fork_with_kill_deadline(Some(Instant::now() + Duration::from_secs(30)), || {
             Some(Payload::new(1 << 16))
         });
         let ForkOutcome::Completed(Some(payload)) = out else {
@@ -116,7 +117,7 @@ fn reaped_elsewhere_still_delivers() {
 }
 
 fn killed_and_reaped() {
-    let out = fork_with_kill_deadline(Instant::now(), || -> Option<Payload> {
+    let out = fork_with_kill_deadline(Some(Instant::now()), || -> Option<Payload> {
         loop {
             // SAFETY: pause takes no arguments; the parent terminates this child.
             unsafe { libc::pause() };

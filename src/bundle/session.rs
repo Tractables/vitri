@@ -146,8 +146,55 @@ impl FrontendSession<'_> {
             preprocessed.reduced.num_vars(),
             preprocessed.record.mode,
         );
-        let built =
-            crate::component::build_vtree_anchored(&preprocessed.reduced, config, &selection)?;
+        let built = match &preprocessed.gate_marks {
+            None => {
+                crate::component::build_vtree_anchored(&preprocessed.reduced, config, &selection)?
+            }
+            // The tree is built over the unmarked variables, each constraint a
+            // clause over the variables it reads; the marked gates hang below
+            // one node of their own, where a compiler that evaluates them
+            // drops them.
+            Some(marks) => {
+                let t0 = std::time::Instant::now();
+                let structure = marks.structure(&preprocessed.reduced);
+                crate::diagnostics::diag!(
+                    "[marks] structure in {:.2} s: {} clauses, {} literals, longest {}",
+                    t0.elapsed().as_secs_f64(),
+                    structure.clauses().len(),
+                    structure
+                        .clauses()
+                        .iter()
+                        .map(|c| c.literals.len())
+                        .sum::<usize>(),
+                    structure
+                        .clauses()
+                        .iter()
+                        .map(|c| c.literals.len())
+                        .max()
+                        .unwrap_or(0)
+                );
+                let selection = run_selection(
+                    &self.selection,
+                    None,
+                    structure.num_vars(),
+                    preprocessed.record.mode,
+                );
+                let t1 = std::time::Instant::now();
+                let mut built =
+                    crate::component::build_vtree_anchored(&structure, config, &selection)?;
+                crate::diagnostics::diag!(
+                    "[marks] tree over the structure in {:.2} s",
+                    t1.elapsed().as_secs_f64()
+                );
+                built.vtree = std::sync::Arc::new(
+                    built
+                        .vtree
+                        .with_leaves_after(preprocessed.reduced.num_vars()),
+                );
+                built.components = None;
+                built
+            }
+        };
         Ok(VitriRun {
             source_profile: self.source_profile,
             preprocessed,

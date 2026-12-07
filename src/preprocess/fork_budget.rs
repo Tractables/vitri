@@ -111,7 +111,7 @@ pub(super) enum ForkOutcome<T> {
     Failed(String),
 }
 
-/// Run `f` in a forked child and hard-enforce `deadline` on it.
+/// Run `f` in a forked child and hard-enforce `deadline`, if any, on it.
 ///
 /// The child is `SIGKILL`ed at `deadline + `[`KILL_GRACE`] if it has not
 /// finished; see the module docs for why that is safe here. `f` must be
@@ -126,13 +126,13 @@ pub(super) enum ForkOutcome<T> {
 /// itself fails.
 #[cfg(unix)]
 pub(super) fn run_forked_with_deadline<T: ForkPayload>(
-    deadline: Instant,
+    deadline: Option<Instant>,
     f: impl FnOnce() -> Option<T>,
 ) -> ForkOutcome<Option<T>> {
     if !forking_is_sound() {
         return ForkOutcome::Completed(f());
     }
-    fork_with_kill_deadline(deadline + KILL_GRACE, f)
+    fork_with_kill_deadline(deadline.map(|d| d + KILL_GRACE), f)
 }
 
 /// Whether this process may fork and then keep running the parent's code in the
@@ -236,7 +236,7 @@ pub(super) fn threads_in_this_process() -> Option<usize> {
 /// builds everywhere; the production target is unix.
 #[cfg(not(unix))]
 pub(super) fn run_forked_with_deadline<T: ForkPayload>(
-    _deadline: Instant,
+    _deadline: Option<Instant>,
     f: impl FnOnce() -> Option<T>,
 ) -> ForkOutcome<Option<T>> {
     ForkOutcome::Completed(f())
@@ -247,7 +247,7 @@ pub(super) fn run_forked_with_deadline<T: ForkPayload>(
 /// path without waiting out [`KILL_GRACE`].
 #[cfg(unix)]
 pub(super) fn fork_with_kill_deadline<T: ForkPayload>(
-    kill_deadline: Instant,
+    kill_deadline: Option<Instant>,
     f: impl FnOnce() -> Option<T>,
 ) -> ForkOutcome<Option<T>> {
     // Flush before forking: whatever is still buffered here would be duplicated
@@ -396,14 +396,14 @@ fn abandon_child(pid: libc::pid_t, rd: std::os::raw::c_int) {
 fn parent_wait<T: ForkPayload>(
     pid: libc::pid_t,
     rd: std::os::raw::c_int,
-    kill_deadline: Instant,
+    kill_deadline: Option<Instant>,
 ) -> ForkOutcome<Option<T>> {
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 64 * 1024];
 
     loop {
         let now = Instant::now();
-        if now >= kill_deadline {
+        if kill_deadline.is_some_and(|d| now >= d) {
             // SAFETY: `kill` (§ Safety).
             unsafe { libc::kill(pid, libc::SIGKILL) };
             let _ = reap(pid);
@@ -412,8 +412,7 @@ fn parent_wait<T: ForkPayload>(
             return ForkOutcome::Killed { pid };
         }
         let slice = kill_deadline
-            .duration_since(now)
-            .as_millis()
+            .map_or(POLL_SLICE_MS as u128, |d| d.duration_since(now).as_millis())
             .min(POLL_SLICE_MS as u128)
             .max(1) as std::os::raw::c_int;
 

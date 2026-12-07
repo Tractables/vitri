@@ -56,6 +56,11 @@ size_t arjun_shim_lit_weight(ArjunShim *s, int32_t lit, char *buf, size_t cap);
 void arjun_shim_new_vars(ArjunShim *s, uint32_t n);
 void arjun_shim_add_clause(ArjunShim *s, const int32_t *lits, size_t n);
 void arjun_shim_set_sampl(ArjunShim *s, const uint32_t *vars0, size_t n);
+/* Add 0-based variables to the sampling set (and the optional one), which the
+ * heavy stage's variable elimination spares; call between the two stages.
+ * With every variable counted the count is unchanged: a variable added is
+ * defined by the independent support the minimize stage left. */
+void arjun_shim_add_sampl(ArjunShim *s, const uint32_t *vars0, size_t n);
 void arjun_shim_set_verb(ArjunShim *s, uint32_t verb);
 /* Lite-config knob: cap the Puura backbone/probing effort inside the heavy
  * simplify stage to `max_confl` conflicts (SimpConf::backbone_max_confl).
@@ -101,12 +106,11 @@ void arjun_shim_set_oracle_mult(ArjunShim *s, double mult);
  * elim_to_file (each step is a count-preserving rewrite, so every boundary is
  * a checkpoint), at the top of the independent-support and extend loops (both
  * re-derive their sampling set on exit, so the support comes back
- * larger-but-valid), and at the existing budget-exhausted abort paths of the
- * CryptoMiniSat oracle, CryptoMiniSat's long-clause distillation, the
- * CadiBack backbone and the CryptoMiniSat search that walks the
- * independent-support candidates (fewer clauses proven redundant or
- * distilled, fewer backbone literals proven, fewer candidates proven defined
- * — never a wrong one). Arjun's finalization (sampling-set cleanup, renumbering,
+ * larger-but-valid), and at the existing budget-exhausted exits of the
+ * CryptoMiniSat and CadiBack steps that upstream/PROVENANCE.md lists (fewer
+ * clauses proven redundant or simplified, fewer variables eliminated, fewer
+ * backbone literals proven, fewer candidates proven defined — never a wrong
+ * one). Arjun's finalization (sampling-set cleanup, renumbering,
  * the CNF read-back) is never gated, so the (clauses, sampl_vars, multiplier)
  * triple this shim reads back is internally consistent whether or not the
  * deadline fired. */
@@ -136,11 +140,11 @@ int arjun_shim_stopped_no_progress(ArjunShim *s);
  * `arjun_shim_stop_work_clock`: the milliseconds `arjun_shim_set_deadline_ms`
  * and `arjun_shim_set_progress_checkpoint_ms` take are then `units_per_ms`
  * work units each, a unit of each kind of work (WorkKind in work_clock.h) is
- * charged its entry of `charge`, `n` entries, and a deadline also passes once
- * the wall time since this call is `runaway` times the deadline. Call before
- * setting any deadline. Returns 0 when `n` is not the number of kinds. The
- * clock is one per thread, not per handle. */
-int arjun_shim_start_work_clock(double units_per_ms, double runaway, const double *charge,
+ * charged its entry of `charge`, `n` entries, and every deadline also passes
+ * once the wall milliseconds since this call reach `wall_stop_ms` (infinity
+ * for none). Call before setting any deadline. Returns 0 when `n` is not the
+ * number of kinds. The clock is one per thread, not per handle. */
+int arjun_shim_start_work_clock(double units_per_ms, double wall_stop_ms, const double *charge,
                                 size_t n);
 void arjun_shim_stop_work_clock(void);
 
@@ -148,7 +152,7 @@ void arjun_shim_stop_work_clock(void);
  * milliseconds since the start under the work clock), `wall_ms` the wall
  * milliseconds since the start, the count of each kind of work in `counts`
  * (`n` entries, at most the number of kinds), and whether a deadline passed on
- * the wall's account (the runaway stop). */
+ * the wall's account (the wall stop). */
 void arjun_shim_read_work_clock(double *now_ms, double *wall_ms, uint64_t *counts, size_t n,
                                 int *wall_stopped);
 
@@ -242,6 +246,16 @@ size_t arjun_shim_red_clauses(ArjunShim *s, int32_t *buf, size_t cap);
  * None of that is gated on Arjun's AIG/synthesis mode, which this shim never
  * enables. */
 size_t arjun_shim_orig_to_new(ArjunShim *s, int32_t *buf, size_t cap);
+
+/* The INPUT variables the map above dropped because the reduction fixed them
+ * or found them equal to another input variable. Flat PAIRS [orig, lit]: `orig`
+ * is DIMACS and positive; `lit` is a DIMACS literal of an input variable, and
+ * `orig` equals it in every model. A literal of `orig` itself states its value.
+ * An equal variable's `lit` names the input variable the map kept at that
+ * point, which a later pass may itself have fixed or made equal to another, so
+ * a reader follows the pairs until it reaches a mapped variable or a value.
+ * Returns the total int count required. */
+size_t arjun_shim_orig_settled(ArjunShim *s, int32_t *buf, size_t cap);
 
 /* Multiplier as a NUL-terminated decimal string (exact, arbitrary precision):
  * original_count = reduced_count * multiplier. Returns strlen required (excl NUL). */

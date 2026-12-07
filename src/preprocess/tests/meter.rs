@@ -25,29 +25,21 @@ fn deterministic_marks_read_charged_work_and_configured_clamps() {
 }
 
 #[test]
-fn a_deterministic_phase_ends_at_three_times_its_nominal_wall_when_that_comes_before_its_work() {
+fn a_deterministic_phase_reads_its_work_however_long_its_wall() {
     let mut meter = PreprocessMeter::new(PreprocessClock::Deterministic {
         configured_wall_ms: None,
     });
     let nominal = Duration::from_millis(1);
-    let capped = meter.begin(PreprocessPhase::Dve, nominal);
+    let started = Instant::now();
+    let mark = meter.begin(PreprocessPhase::Dve, nominal);
+    meter.charge(UNITS_PER_MS / 2);
     std::thread::sleep(Duration::from_millis(5));
-    assert_eq!(meter.elapsed(capped), Duration::MAX, "wall first: spent");
-    meter.finish_phase(capped);
-
-    let worked = meter.begin(PreprocessPhase::Dve, nominal);
-    meter.charge(UNITS_PER_MS);
-    std::thread::sleep(Duration::from_millis(5));
-    assert_eq!(
-        meter.elapsed(worked),
-        nominal,
-        "work first: the work reading"
-    );
-    meter.finish_phase(worked);
+    assert_eq!(meter.elapsed(mark), Duration::ZERO, "half a ms of work");
+    assert_eq!(meter.phase_stop(started, nominal), None, "no wall stop");
+    meter.finish_phase(mark);
 
     let trace = meter.into_trace().expect("deterministic mode traces");
-    assert!(trace.phases[0].wall_capped);
-    assert!(!trace.phases[1].wall_capped);
+    assert!(!trace.phases[0].wall_capped);
     assert!(!trace.backstop_reached);
 }
 
@@ -65,7 +57,7 @@ fn wall_clock_keeps_remaining_deadline_clamps_and_no_decision_trace() {
 #[test]
 fn a_passed_backstop_spends_every_deterministic_allowance() {
     let past = Instant::now() - Duration::from_secs(1);
-    let meter = PreprocessMeter::new(PreprocessClock::Deterministic {
+    let mut meter = PreprocessMeter::new(PreprocessClock::Deterministic {
         configured_wall_ms: None,
     })
     .with_backstop(Some(past));
@@ -78,12 +70,10 @@ fn a_passed_backstop_spends_every_deterministic_allowance() {
     let mark = meter.begin(PreprocessPhase::Backbone, budget);
     assert!(meter.elapsed(mark) >= budget);
     assert_eq!(meter.wall_stop(None), Some(past));
-    assert!(
-        meter
-            .into_trace()
-            .expect("deterministic mode traces")
-            .backstop_reached
-    );
+    meter.finish_phase(mark);
+    let trace = meter.into_trace().expect("deterministic mode traces");
+    assert!(trace.backstop_reached);
+    assert!(trace.phases[0].wall_capped);
 }
 
 #[test]

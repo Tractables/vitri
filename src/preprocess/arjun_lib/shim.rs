@@ -40,6 +40,7 @@
 use crate::cnf::{Clause, CnfFormula, Literal, Reduced, VarId};
 use crate::error::VitriError;
 use crate::preprocess::VarMap;
+use crate::preprocess::arjun::Settled;
 use std::os::raw::{c_char, c_int};
 use std::time::Duration;
 
@@ -79,6 +80,7 @@ mod ffi {
         pub(super) fn arjun_shim_new_vars(s: *mut ArjunShim, n: u32);
         pub(super) fn arjun_shim_add_clause(s: *mut ArjunShim, lits: *const i32, n: usize);
         pub(super) fn arjun_shim_set_sampl(s: *mut ArjunShim, vars0: *const u32, n: usize);
+        pub(super) fn arjun_shim_add_sampl(s: *mut ArjunShim, vars0: *const u32, n: usize);
         pub(super) fn arjun_shim_set_oracle_mult(s: *mut ArjunShim, mult: f64);
         pub(super) fn arjun_shim_set_deadline_ms(s: *mut ArjunShim, ms_from_now: i64);
         pub(super) fn arjun_shim_set_progress_checkpoint_ms(
@@ -89,7 +91,7 @@ mod ffi {
         pub(super) fn arjun_shim_stopped_no_progress(s: *mut ArjunShim) -> c_int;
         pub(super) fn arjun_shim_start_work_clock(
             units_per_ms: f64,
-            runaway: f64,
+            wall_stop_ms: f64,
             charge: *const f64,
             n: usize,
         ) -> c_int;
@@ -120,6 +122,11 @@ mod ffi {
         -> usize;
         pub(super) fn arjun_shim_orig_to_new(s: *mut ArjunShim, buf: *mut i32, cap: usize)
         -> usize;
+        pub(super) fn arjun_shim_orig_settled(
+            s: *mut ArjunShim,
+            buf: *mut i32,
+            cap: usize,
+        ) -> usize;
         pub(super) fn arjun_shim_cur_multiplier(
             s: *mut ArjunShim,
             buf: *mut c_char,
@@ -152,18 +159,24 @@ impl ArjunLib {
     /// Put every deadline and checkpoint set after this call on the work
     /// clock until this handle is dropped: a millisecond is `units_per_ms`
     /// units, a unit of each kind of work is charged its entry of `charge`,
-    /// and a deadline also passes once the wall time since this call is
-    /// `runaway` times the deadline.
+    /// and every deadline also passes once the wall time since this call
+    /// reaches `wall_stop`, if any.
     pub(in crate::preprocess) fn start_work_clock(
         &mut self,
         units_per_ms: f64,
-        runaway: f64,
+        wall_stop: Option<Duration>,
         charge: &[f64; WORK_KINDS],
     ) {
+        let wall_stop_ms = wall_stop.map_or(f64::INFINITY, |w| w.as_secs_f64() * 1000.0);
         // SAFETY: plain values and a live array of `WORK_KINDS` entries the
         // shim only reads; the clock is the shim's own thread state.
         let ok = unsafe {
-            ffi::arjun_shim_start_work_clock(units_per_ms, runaway, charge.as_ptr(), WORK_KINDS)
+            ffi::arjun_shim_start_work_clock(
+                units_per_ms,
+                wall_stop_ms,
+                charge.as_ptr(),
+                WORK_KINDS,
+            )
         };
         assert!(
             ok != 0,
@@ -358,6 +371,16 @@ impl ArjunLib {
         unsafe { ffi::arjun_shim_set_sampl(self.raw, vars0.as_ptr(), vars0.len()) };
     }
 
+    /// Adds `vars` to the sampling set, which the heavy stage's variable
+    /// elimination spares. Called between the two stages; the variables cross
+    /// as [`Self::set_sampl`]'s do.
+    pub(in crate::preprocess) fn add_sampl(&mut self, vars: &[VarId]) {
+        let vars0: Vec<u32> = vars.iter().map(|v| v.idx() as u32).collect();
+        // SAFETY: live handle (§ Safety); pointer and length describe one live
+        // slice, which the shim copies.
+        unsafe { ffi::arjun_shim_add_sampl(self.raw, vars0.as_ptr(), vars0.len()) };
+    }
+
     /// Cheap stage: independent-support minimization (in place). Returns true on
     /// success; on failure the checkpoint is left at the last good state.
     pub(in crate::preprocess) fn stage_minimize_indep(&mut self, all_indep: bool) -> bool {
@@ -534,6 +557,20 @@ impl ArjunLib {
             }
         }
         VarMap::from_entries(map)
+    }
+
+    /// The INPUT variables [`Self::orig_to_new_lits`] leaves out because the
+    /// reduction fixed them or found them equal to another input variable.
+    pub(in crate::preprocess) fn orig_settled(&self) -> Vec<(VarId, Settled)> {
+        let buf = self.read_list(ffi::arjun_shim_orig_settled);
+        buf.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[orig, lit]| {
+                let v = VarId::from_dimacs(orig);
+                (v, Settled::of(v, Literal::from(lit)))
+            })
+            .collect()
     }
 
     /// Multiplier as an exact decimal string: original = reduced * multiplier.

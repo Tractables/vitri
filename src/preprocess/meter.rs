@@ -5,7 +5,6 @@
 //! process-global nor thread-local: two callers in one process may choose
 //! different clock policies without sharing charges or decisions.
 
-use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use super::cadical_ffi::{CaDiCal, SearchStats, Status};
@@ -109,13 +108,6 @@ fn solver_units(phase: PreprocessPhase, call: SolverCall, done: SearchStats) -> 
         .saturating_add(per_call / 10)
 }
 
-/// How many times its nominal allowance a deterministic phase may run in wall
-/// time before it is stopped with work left. The charge is an estimate of the
-/// wall a phase takes on an idle machine, and even there some phases run about
-/// twice their charge; past three times a phase is a runaway. An Arjun
-/// reduction on the work clock is stopped at the same multiple.
-pub(super) const RUNAWAY_FACTOR: u32 = 3;
-
 #[derive(Clone, Copy)]
 pub(super) struct PhaseMark {
     phase: PreprocessPhase,
@@ -123,7 +115,6 @@ pub(super) struct PhaseMark {
     units: u64,
     budget_ms: u64,
     probes: ProbeDecisionCounts,
-    caps: u32,
     solver: SolverWork,
 }
 
@@ -171,9 +162,6 @@ pub(super) struct PreprocessMeter {
     backstop: Option<Instant>,
     units: u64,
     probes: [ProbeDecisionCounts; 4],
-    /// Per phase, how often [`Self::elapsed`] read an allowance as spent
-    /// because the phase's wall reached its nominal allowance first.
-    caps: Cell<[u32; 4]>,
     solver: [SolverWork; 4],
     trace: Option<PreprocessDecisionTrace>,
 }
@@ -185,7 +173,6 @@ impl PreprocessMeter {
             backstop: None,
             units: 0,
             probes: [ProbeDecisionCounts::default(); 4],
-            caps: Cell::new([0; 4]),
             solver: [SolverWork::default(); 4],
             trace: matches!(clock, PreprocessClock::Deterministic { .. })
                 .then(PreprocessDecisionTrace::default),
@@ -233,7 +220,6 @@ impl PreprocessMeter {
             units: self.units,
             budget_ms: budget.as_millis().min(u64::MAX as u128) as u64,
             probes: self.probes[phase.index()],
-            caps: self.caps.get()[phase.index()],
             solver: self.solver[phase.index()],
         }
     }
@@ -241,10 +227,8 @@ impl PreprocessMeter {
     /// Elapsed time in the currency this run selected.
     ///
     /// Under the deterministic clock that is the work charged since `mark`,
-    /// with two wall stops: once the backstop has passed, and once the phase
-    /// has run [`RUNAWAY_FACTOR`] times its nominal allowance in wall time
-    /// before its work reached it, the allowance reads as spent. The decision
-    /// trace says when the wall ended a phase.
+    /// and once the backstop has passed the allowance reads as spent. The
+    /// decision trace says when the backstop ended a phase.
     pub(super) fn elapsed(&self, mark: PhaseMark) -> Duration {
         if !self.deterministic() {
             return mark.started.elapsed();
@@ -252,14 +236,7 @@ impl PreprocessMeter {
         if self.past_backstop() {
             return Duration::MAX;
         }
-        let work = Duration::from_millis(self.units.saturating_sub(mark.units) / UNITS_PER_MS);
-        if wall_first(mark, work) {
-            let mut caps = self.caps.get();
-            caps[mark.phase.index()] += 1;
-            self.caps.set(caps);
-            return Duration::MAX;
-        }
-        work
+        Duration::from_millis(self.units.saturating_sub(mark.units) / UNITS_PER_MS)
     }
 
     /// Whether the run's wall deadline kept by [`Self::with_backstop`] has
@@ -273,16 +250,13 @@ impl PreprocessMeter {
     }
 
     pub(super) fn finish_phase(&mut self, mark: PhaseMark) {
+        let wall_capped = self.past_backstop();
         let Some(trace) = self.trace.as_mut() else {
             return;
         };
         let index = mark.phase.index();
         let after = self.probes[index];
         let spent_units = self.units.saturating_sub(mark.units);
-        let work = Duration::from_millis(spent_units / UNITS_PER_MS);
-        // A solver call the cap cut short is caught here when no allowance
-        // check followed it.
-        let wall_capped = self.caps.get()[index] > mark.caps || wall_first(mark, work);
         trace.phases.push(PreprocessPhaseTrace {
             phase: mark.phase,
             budget_ms: mark.budget_ms,
@@ -318,15 +292,12 @@ impl PreprocessMeter {
 
     /// The wall instant a solver call of a phase that began at `started` with
     /// a `nominal` allowance is stopped at: the end of that allowance under the
-    /// wall clock, its runaway stop (see [`Self::elapsed`]) or the backstop,
-    /// whichever comes first, under the deterministic clock.
+    /// wall clock, the backstop under the deterministic clock.
     pub(super) fn phase_stop(&self, started: Instant, nominal: Duration) -> Option<Instant> {
-        let wall = if self.deterministic() {
-            runaway_wall(nominal)
-        } else {
-            nominal
-        };
-        self.wall_stop(started.checked_add(wall))
+        if self.deterministic() {
+            return self.backstop;
+        }
+        started.checked_add(nominal)
     }
 
     /// The wall instant a solver call is stopped at: `deadline`, and under
@@ -442,22 +413,6 @@ impl PreprocessMeter {
         }
         self.trace
     }
-}
-
-/// The wall a deterministic phase with a `nominal` allowance may take.
-fn runaway_wall(nominal: Duration) -> Duration {
-    nominal.saturating_mul(RUNAWAY_FACTOR)
-}
-
-/// Whether the phase took its runaway wall before `work`, its charged work,
-/// reached its nominal allowance. Never for the clause pass, whose solver
-/// calls are each bounded by a conflict cap and whose share of the allowance
-/// can be a few milliseconds.
-fn wall_first(mark: PhaseMark, work: Duration) -> bool {
-    let nominal = Duration::from_millis(mark.budget_ms);
-    mark.phase != PreprocessPhase::Implicates
-        && work < nominal
-        && mark.started.elapsed() >= runaway_wall(nominal)
 }
 
 fn probe_delta(after: ProbeDecisionCounts, before: ProbeDecisionCounts) -> ProbeDecisionCounts {

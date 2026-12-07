@@ -78,6 +78,17 @@ pub(crate) struct EquivReduction {
     pub renumbering: Renumber,
 }
 
+/// Where simplify took a variable it was asked to hold
+/// ([`SimplifiedFormula::held_fates`]).
+pub(crate) enum HeldFate {
+    /// A literal of the reduced formula, or a constant.
+    At(crate::preprocess::marks::Held),
+    /// Stripped as unconstrained: it occurs in no clause simplify kept.
+    Dead,
+    /// This literal of a variable DVE was given and left in no clause.
+    DveFree(Literal),
+}
+
 /// Result of definite variable elimination.
 ///
 /// DVE-eliminated variables are never re-introduced: they either are uniquely
@@ -363,6 +374,62 @@ impl SimplifiedFormula {
             }
         }
         fates
+    }
+
+    /// Where each of the ORIGINAL variables `vars` went, in order. `Err`
+    /// names a variable DVE resolved away as defined, which a variable frozen
+    /// in DVE never is.
+    pub(crate) fn held_fates(&self, vars: &[VarId]) -> Result<Vec<HeldFate>, VarId> {
+        use crate::preprocess::marks::Held;
+        let backbone: rustc_hash::FxHashMap<VarId, bool> = self
+            .stripped
+            .as_ref()
+            .map(|s| s.backbone.iter().copied().collect())
+            .unwrap_or_default();
+        vars.iter()
+            .map(|&o| {
+                if let Some(&value) = backbone.get(&o) {
+                    return Ok(HeldFate::At(Held::Const(value)));
+                }
+                let sid = match self.stripped.as_ref() {
+                    Some(s) => match s.renumbering.new_id(o) {
+                        Some(sid) => sid,
+                        None => return Ok(HeldFate::Dead),
+                    },
+                    None => o,
+                };
+                let (j, positive) = match self.equiv_reduced.as_ref() {
+                    Some(eq) => {
+                        let rep = eq.mapping.var_to_rep[sid.idx()];
+                        let j = eq.renumbering.new_id(rep.var).expect(
+                            "an equivalence representative survives into the reduced formula",
+                        );
+                        (j, rep.positive)
+                    }
+                    None => (sid, true),
+                };
+                let Some(d) = self.dve_reduced.as_ref() else {
+                    return Ok(HeldFate::At(Held::Lit(Literal::new(j, positive))));
+                };
+                let (j, positive) = match d.fates[j.idx()] {
+                    DveFate::Equiv { .. } => {
+                        let s =
+                            crate::preprocess::weighted_lift::dve_equiv_survivor(&d.fates, j.idx())
+                                .ok_or(o)?;
+                        (s.var, s.positive == positive)
+                    }
+                    _ => (j, positive),
+                };
+                match d.fates[j.idx()] {
+                    DveFate::Free => Ok(HeldFate::DveFree(Literal::new(j, positive))),
+                    DveFate::Kept => {
+                        let i = d.renumbering.new_id(j).ok_or(o)?;
+                        Ok(HeldFate::At(Held::Lit(Literal::new(i, positive))))
+                    }
+                    _ => Err(o),
+                }
+            })
+            .collect()
     }
 
     /// Promote one backbone variable to live when stripping eliminated every

@@ -3,10 +3,10 @@
 //! Encoders destructure each result exhaustively so an added field cannot
 //! silently stop crossing the process boundary.
 
-use crate::cnf::{Clause, CnfFormula, Reduced, ShowSet, VarId};
+use crate::cnf::{Clause, CnfFormula, Literal, Reduced, ShowSet, VarId};
 use crate::cnf::{Space, Weights};
 
-use super::arjun::{ArjunResult, ArjunWeightedResult};
+use super::arjun::{ArjunResult, ArjunWeightedResult, Settled};
 use super::var_map::VarMap;
 
 use super::fork_payload::{
@@ -73,6 +73,7 @@ impl ForkPayload for ArjunResult {
             learnt_clauses,
             independent_support,
             input_to_reduced_lit,
+            settled,
         } = self;
         put_formula(out, formula);
         put_u32(out, *multiplier_exp);
@@ -97,6 +98,19 @@ impl ForkPayload for ArjunResult {
             put_u32(out, var.get());
         }
         put_var_map(out, input_to_reduced_lit);
+        // A value travels as a literal of the variable itself, which no
+        // equality names.
+        put_len(out, settled.len());
+        for &(v, s) in settled {
+            put_u32(out, v.get());
+            put_literal(
+                out,
+                match s {
+                    Settled::Fixed(b) => Literal::new(v, b),
+                    Settled::Equal(l) => l,
+                },
+            );
+        }
     }
 
     fn decode(d: &mut Dec<'_>) -> Option<Self> {
@@ -108,6 +122,11 @@ impl ForkPayload for ArjunResult {
         let independent_support =
             ShowSet::<Reduced>::from_vars(get_vec(d, |d| d.get_u32().and_then(VarId::new))?);
         let input_to_reduced_lit = get_var_map(d)?;
+        let settled = get_vec(d, |d| {
+            let v = VarId::new(d.get_u32()?)?;
+            let l = d.get_literal()?;
+            Some((v, Settled::of(v, l)))
+        })?;
         Some(ArjunResult {
             formula,
             multiplier_exp,
@@ -116,6 +135,7 @@ impl ForkPayload for ArjunResult {
             learnt_clauses,
             independent_support,
             input_to_reduced_lit,
+            settled,
         })
     }
 }

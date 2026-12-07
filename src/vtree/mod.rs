@@ -525,6 +525,23 @@ impl Vtree {
         Vtree::from_nodes(arena.into_nodes(), root, self.var_to_leaf.len() as u32)
     }
 
+    /// This tree under a new root whose other child is a balanced tree over
+    /// the variables after this tree's space, up to `num_vars`.
+    pub(crate) fn with_leaves_after(&self, num_vars: u32) -> Vtree {
+        let own = self.var_to_leaf.len() as u32;
+        if num_vars <= own {
+            return self.clone();
+        }
+        let mut arena = VtreeArena::new();
+        let left = arena.graft(self, |v| v);
+        let added: Vec<VarId> = (own..num_vars)
+            .map(|i| VarId::from_idx(i as usize))
+            .collect();
+        let right = arena.balanced_leaves(&added);
+        let root = arena.internal(left, right);
+        Vtree::from_nodes(arena.into_nodes(), root, num_vars)
+    }
+
     /// The node at `idx`.
     #[inline]
     pub fn node(&self, idx: VtreeIdx) -> &VtreeNode {

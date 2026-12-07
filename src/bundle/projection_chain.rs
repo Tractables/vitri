@@ -91,6 +91,7 @@ pub(super) fn projection_preserving_bundle(
         decision_trace: None,
         arjun_input,
         independent_support_reduced: None,
+        gate_marks: None,
     })
 }
 

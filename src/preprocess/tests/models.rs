@@ -155,13 +155,12 @@ fn a_draw_under_charged_work_ends_at_the_deadline() {
 }
 
 #[test]
-fn the_wall_stop_is_the_allowance_or_a_runaway_wall_under_charged_work() {
+fn the_wall_stop_is_the_allowance_or_the_deadline_under_charged_work() {
     let t = Instant::now();
     let nominal = Duration::from_secs(1);
     let wall = Allowance::of_run(PreprocessClock::WallClock, nominal, nominal, None);
     assert_eq!(wall.wall_stop(t), Some(t + nominal));
-    let runaway = charged(1000).wall_stop(t).expect("a wall stop");
-    assert!(runaway > t + nominal);
+    assert_eq!(charged(1000).wall_stop(t), None);
     let sooner = Allowance {
         deadline: Some(t + nominal / 2),
         ..charged(1000)

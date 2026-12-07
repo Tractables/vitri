@@ -69,6 +69,17 @@ The differences are the trimming listed below plus these changes:
   ten seconds or more in one call: past the deadline it stops as it does when
   its propagation budget runs out, leaving the clauses not yet tried as they
   are. It reads the clock at its first clause and then once every 64.
+  Bounded variable elimination (`OccSimplifier::eliminate_vars`, `occ-bve`)
+  and in-tree probing (`InTree::tree_look`, `intree-probe`) stop the same
+  way, leaving the variables not yet tried and the literals not yet probed,
+  and read the clock at their first step and then once every 64. The
+  backbone (`Solver::backbone_simpl`) is not started past the deadline, and
+  CadiBack is not called once the backbone's local search has run into it;
+  that search (`OracleLS::local_search`) and the one in Arjun's extend step
+  (`ls_solver::local_search`, from `SLS::run_alter`) read the clock every
+  4096 flips and stop without a solution, and no further round starts.
+  `Arjun::standalone_elim_to_file` skips its optional steps, extend among
+  them, once the deadline has passed.
   CryptoMiniSat's inprocessing token loops (`Solver::execute_inprocess_strategy`
   and `OccSimplifier::execute_simplifier_strategy`) also stop at the deadline,
   between two tokens, while `SATSolver::set_deadline_ends_simplify` is on
@@ -123,8 +134,15 @@ The differences are the trimming listed below plus these changes:
   the clock's test as a new optional `passed` hook (`backbone.cpp` passes the
   clock's), called with the CaDiCaL work since the previous test; the deadline
   test before each of CadiBack's solver calls makes the same poll. A deadline
-  then also passes once the wall time since the start is a caller-given
-  multiple of it, and the clock records that it did.
+  then also passes once the wall time since the start reaches a caller-given
+  wall stop, and the clock records that it did.
+- **The fixed and equal input variables** (`arjun`). Without AIG tracking,
+  `SimplifiedCNF::get_cnf` drops an input variable the solver fixed from
+  `orig_to_new_var`, and `fix_mapping_after_renumber` drops all but one of the
+  input variables that became the same variable, with nothing recording what
+  became of them. Two maps, `orig_fixed` and `orig_equal`, now record each
+  one's value or the literal of the input variable it equals; nothing in Arjun
+  reads them.
 - **`arjun/CMakeLists.txt`** — the `GIT_SHA1` block is wrapped in
   `if(NOT GIT_SHA1)`, so a value passed as `-DGIT_SHA1=` is honoured. Upstream
   derives it by running `git` in the source tree; a vendored tree has no `.git`,

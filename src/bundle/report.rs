@@ -86,6 +86,9 @@ pub enum DiscardReason {
     /// taken over the reduced formula could not be lifted back soundly. A
     /// refusal on correctness grounds rather than on quality.
     NonInjectiveMap,
+    /// The reduction did not keep as a variable one that constraints it was
+    /// not given read, so they could not be written over its result.
+    LostHeldVariable,
 }
 
 impl DiscardReason {
@@ -97,6 +100,7 @@ impl DiscardReason {
             DiscardReason::NoProjectionGain => "it did not minimize the projection",
             DiscardReason::WeightedUnusable => "lossy or inert",
             DiscardReason::NonInjectiveMap => "non-injective variable map",
+            DiscardReason::LostHeldVariable => "it removed a held variable",
         }
     }
 }
@@ -221,10 +225,10 @@ pub struct PreprocessPhaseTrace {
     pub spent_units: u64,
     /// Solver outcomes observed inside the phase.
     pub probes: ProbeDecisionCounts,
-    /// Whether the phase took three times `budget_ms` of wall time before its
-    /// charged work reached `budget_units`, so the wall rather than its work
-    /// may have ended it. Only a phase without it makes the same decisions on
-    /// every run of the same input and configuration.
+    /// Whether the run's deadline had passed when the phase finished, so the
+    /// wall rather than its work may have ended it. Only a phase without it
+    /// makes the same decisions on every run of the same input and
+    /// configuration.
     pub wall_capped: bool,
 }
 

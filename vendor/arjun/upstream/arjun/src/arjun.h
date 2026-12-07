@@ -1158,6 +1158,8 @@ public:
         backbone_done = other.backbone_done;
         weights = other.weights;
         orig_to_new_var = other.orig_to_new_var;
+        orig_fixed = other.orig_fixed;
+        orig_equal = other.orig_equal;
         if (!other.need_aig) {
             for(const auto& d: other.defs)
                 assert(d == nullptr);
@@ -1542,6 +1544,8 @@ public:
     [[nodiscard]] const auto& get_orig_to_new_var() const {
         return orig_to_new_var;
     }
+    [[nodiscard]] const auto& get_orig_fixed() const { return orig_fixed; }
+    [[nodiscard]] const auto& get_orig_equal() const { return orig_equal; }
 
     [[nodiscard]] CMSat::Lit orig_to_new_lit(const CMSat::Lit l) const {
         assert(l.var() < defs.size());
@@ -1616,6 +1620,11 @@ private:
     std::map<uint32_t, Weight> weights;
     std::map<uint32_t, CMSat::Lit> orig_to_new_var; // ONLY maps in the CNF
                                                     // does NOT map to vars NOT in the CNF
+    // Without need_aig, the original variables orig_to_new_var stopped mapping
+    // because the reduction fixed them (their value) or found them equal to
+    // another original variable (a literal of the one it kept).
+    std::map<uint32_t, bool> orig_fixed;
+    std::map<uint32_t, CMSat::Lit> orig_equal;
     AIGManager aig_mng; // only for const true/false
     std::vector<aig_ptr> defs; //Definition of variables in terms of AIG. ORIGINAL number space.
                                //Size is the original number of variables, ALWAYS
@@ -1840,10 +1849,9 @@ public:
      * count-preserving result: between the steps of standalone_elim_to_file,
      * at the top of the backward/extend per-variable loops (both of which
      * already re-derive their sampling set on exit), and — through
-     * SATSolver::set_deadline — at the existing budget-exhausted abort paths
-     * of the sspp oracle, the cadiback backbone, long-clause distillation
-     * and the fast backward search (which keeps every candidate it has not
-     * proven defined, as when it runs out of conflicts). Finalization work
+     * SATSolver::set_deadline — at the existing budget-exhausted exits of
+     * the CryptoMiniSat and cadiback steps that PROVENANCE.md (at the top of
+     * the vendored tree) lists. Finalization work
      * (renumbering, sampling-set cleanup, the CNF read-back) is NEVER gated,
      * so the returned SimplifiedCNF is always internally consistent.
      *

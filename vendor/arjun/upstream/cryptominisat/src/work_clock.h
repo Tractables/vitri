@@ -10,9 +10,9 @@
 // below has its own counter and its own charge in units, and the clock reads
 // the charged units at a fixed number of units per second. A deadline is
 // then in work seconds since the start, and a stage stops at the same point
-// on every run of the same input. The wall stays a runaway stop: a deadline
-// also passes once the wall time since the start is `runaway` times the
-// deadline, and wall_stopped records that it did.
+// on every run of the same input. The wall stays a stop: every deadline also
+// passes once the wall seconds since the start reach `wall_stop`, and
+// wall_stopped records that one did.
 //
 // Header-only, with one inline object, so the oracle library and
 // CryptoMiniSat share the clock without a link dependency between them. The
@@ -87,7 +87,7 @@ enum WorkKind : int {
 struct WorkClock {
     bool on = false;
     double units_per_sec = 1.0;
-    double runaway = 0.0;
+    double wall_stop = 0.0;
     double wall_start = 0.0;
     double charge[WK_N] = {};
     uint64_t count[WK_N] = {};
@@ -100,13 +100,14 @@ inline WorkClock work_clock;
 inline thread_local WorkClock work_clock;
 #endif
 
-// Start the clock: `charge` holds WK_N units, one per kind of work.
-inline void work_clock_start(double units_per_sec, double runaway, const double* charge)
+// Start the clock: `charge` holds WK_N units, one per kind of work, and
+// `wall_stop` is in wall seconds from now (infinity for none).
+inline void work_clock_start(double units_per_sec, double wall_stop, const double* charge)
 {
     work_clock = WorkClock();
     work_clock.on = true;
     work_clock.units_per_sec = units_per_sec;
-    work_clock.runaway = runaway;
+    work_clock.wall_stop = wall_stop;
     for (int k = 0; k < WK_N; k++) work_clock.charge[k] = charge[k];
     work_clock.wall_start = real_time_sec();
 }
@@ -132,7 +133,7 @@ inline bool work_clock_passed(double deadline)
 {
     if (!work_clock.on) return real_time_sec() > deadline;
     if (work_clock_now() > deadline) return true;
-    if (real_time_sec() - work_clock.wall_start > work_clock.runaway * deadline) {
+    if (real_time_sec() - work_clock.wall_start > work_clock.wall_stop) {
         work_clock.wall_stopped = true;
         return true;
     }

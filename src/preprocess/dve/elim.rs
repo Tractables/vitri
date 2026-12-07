@@ -13,60 +13,101 @@ use super::definability::{
 };
 use super::types::DveFate;
 
-/// One variable's view of the clause set, taken by [`split_on`]: the clauses
-/// that mention it, stripped of it and split by the polarity they carried; the
-/// clauses that do not; and the ones that do, unmodified, which the pure-literal
-/// path puts back.
+/// The clause set [`elim_vars`] works on: each clause in a slot that its
+/// removal empties, and each variable's slots by polarity, so that eliminating
+/// a variable reads only the clauses that mention it.
 ///
-/// No clause carries both polarities of the variable: the pass's entry asserts
-/// that each clause names each variable at most once, as [`Clause`] requires.
-struct PolaritySplit {
-    pos: Vec<Clause>,
-    neg: Vec<Clause>,
-    remaining: Vec<Clause>,
-    originals: Vec<Clause>,
+/// Slots only grow, so each list is in clause order; a list may hold emptied
+/// slots, which [`OccClauses::take_occurrences`] drops.
+struct OccClauses {
+    slots: Vec<Option<Clause>>,
+    pos: Vec<Vec<usize>>,
+    neg: Vec<Vec<usize>>,
+    live: usize,
 }
 
-/// Drain `clauses` into the split on `v`.
-fn split_on(clauses: &mut Vec<Clause>, v: u32) -> PolaritySplit {
-    let var = VarId::from_idx(v as usize);
-    let mut split = PolaritySplit {
-        pos: Vec::new(),
-        neg: Vec::new(),
-        remaining: Vec::new(),
-        originals: Vec::new(),
-    };
-    for clause in clauses.drain(..) {
-        let mut found_pos = false;
-        let mut found_neg = false;
-        for lit in &clause.literals {
-            if lit.var == var {
-                if lit.positive {
-                    found_pos = true;
-                } else {
-                    found_neg = true;
-                }
-            }
-        }
-        if found_pos || found_neg {
-            let stripped: Vec<Literal> = clause
-                .literals
-                .iter()
-                .filter(|l| l.var != var)
-                .copied()
-                .collect();
-            let target = if found_pos {
-                &mut split.pos
-            } else {
-                &mut split.neg
-            };
-            target.push(Clause::new(stripped));
-            split.originals.push(clause);
-        } else {
-            split.remaining.push(clause);
+impl OccClauses {
+    fn new(clauses: Vec<Clause>) -> Self {
+        let num_vars = clauses
+            .iter()
+            .flat_map(|c| &c.literals)
+            .map(|l| l.var.idx() + 1)
+            .max()
+            .unwrap_or(0);
+        let (pos, neg) = occ::occurrence_lists(&clauses, num_vars);
+        OccClauses {
+            live: clauses.len(),
+            slots: clauses.into_iter().map(Some).collect(),
+            pos,
+            neg,
         }
     }
-    split
+
+    /// Add `clause` after every other. A resolvent or a moved clause names
+    /// only variables the set was built with.
+    fn push(&mut self, clause: Clause) {
+        let slot = self.slots.len();
+        for l in &clause.literals {
+            let lists = if l.positive {
+                &mut self.pos
+            } else {
+                &mut self.neg
+            };
+            lists[l.var.idx()].push(slot);
+        }
+        self.slots.push(Some(clause));
+        self.live += 1;
+    }
+
+    fn remove(&mut self, slot: usize) -> Clause {
+        self.live -= 1;
+        self.slots[slot].take().expect("a live slot")
+    }
+
+    /// Move the clauses in `slots` after every other, in the order given.
+    fn move_to_end(&mut self, slots: &[usize]) {
+        for &slot in slots {
+            let clause = self.remove(slot);
+            self.push(clause);
+        }
+    }
+
+    /// The live slots of `var`'s positive and negative clauses, in clause
+    /// order. Its lists are left empty: the caller removes or moves them all.
+    fn take_occurrences(&mut self, var: VarId) -> (Vec<usize>, Vec<usize>) {
+        let slots = &self.slots;
+        let take = |lists: &mut Vec<Vec<usize>>| {
+            let mut list = lists
+                .get_mut(var.idx())
+                .map(std::mem::take)
+                .unwrap_or_default();
+            list.retain(|&slot| slots[slot].is_some());
+            list
+        };
+        (take(&mut self.pos), take(&mut self.neg))
+    }
+
+    /// The clauses in `slots`, stripped of `pivot`.
+    fn stripped(&self, slots: &[usize], pivot: VarId) -> Vec<Clause> {
+        slots
+            .iter()
+            .map(|&slot| {
+                let clause = self.slots[slot].as_ref().expect("a live slot");
+                Clause::new(
+                    clause
+                        .literals
+                        .iter()
+                        .filter(|l| l.var != pivot)
+                        .copied()
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    fn into_clauses(self) -> Vec<Clause> {
+        self.slots.into_iter().flatten().collect()
+    }
 }
 
 /// Eliminate variables via resolution (GPMC's `ElimVars`).
@@ -86,79 +127,81 @@ pub(super) fn elim_vars(
 ) -> (Vec<u32>, Vec<Literal>) {
     let mut eliminated_ids: Vec<u32> = Vec::new();
     let mut forced_lits = Vec::new();
+    let mut set = OccClauses::new(std::mem::take(clauses));
 
     for &v in vars_to_elim {
-        if clauses.len() > max_clauses {
+        if set.live > max_clauses {
             break;
         }
-        match elim_single_var(clauses, v, max_clauses, frozen, &mut forced_lits) {
+        match elim_single_var(&mut set, v, max_clauses, frozen, &mut forced_lits) {
             Some(true) => eliminated_ids.push(v),
             Some(false) => {}
             None => break,
         }
     }
 
+    *clauses = set.into_clauses();
     (eliminated_ids, forced_lits)
 }
 
 /// Eliminate a single variable `v` via resolution. Returns `Some(true)` if
 /// eliminated, `Some(false)` if skipped (no occurrences or pure literal), or
 /// `None` if resolution exceeded `max_clauses` and the batch should stop.
+///
+/// A variable with clauses that is not eliminated has them moved after the
+/// others, the positive ones first.
 fn elim_single_var(
-    clauses: &mut Vec<Clause>,
+    set: &mut OccClauses,
     v: u32,
     max_clauses: usize,
     frozen: &rustc_hash::FxHashSet<VarId>,
     forced_lits: &mut Vec<Literal>,
 ) -> Option<bool> {
-    let PolaritySplit {
-        pos: pos_clauses,
-        neg: neg_clauses,
-        mut remaining,
-        originals: original_clauses_for_v,
-    } = split_on(clauses, v);
+    let pivot = VarId::from_idx(v as usize);
+    let (pos_slots, neg_slots) = set.take_occurrences(pivot);
 
     // If v has no remaining clauses (earlier resolutions in this batch removed
     // them all — e.g., two defined vars in the same XOR cluster), skip it here
     // so the end-of-round free-var scan credits its ×2 factor.
-    if pos_clauses.is_empty() && neg_clauses.is_empty() {
-        *clauses = remaining;
+    if pos_slots.is_empty() && neg_slots.is_empty() {
         return Some(false);
     }
-
-    let pivot = VarId::from_idx(v as usize);
-    let Some(resolvents) = resolve_polarity_pairs(
-        &pos_clauses,
-        &neg_clauses,
-        pivot,
-        remaining.len(),
-        max_clauses,
-        frozen,
-        forced_lits,
-    ) else {
-        // Clause blowup: restore v's literal and abort. Remaining vars are
-        // retried in the next DVE round or aggressive cascade iteration.
-        restore_polarity(&mut remaining, pos_clauses, Literal::pos(pivot));
-        restore_polarity(&mut remaining, neg_clauses, Literal::neg(pivot));
-        *clauses = remaining;
-        return None;
-    };
 
     // Pure literal in residual: only one polarity remains (originally,
     // or after earlier in-batch resolutions tautologized the other).
     // Forcing v is sound for SAT but UNSOUND for #SAT — dropping the
     // (v ∨ ...) clauses loses the models where v=0 satisfies them via
-    // the other literals. Restore the original v-clauses and skip this
-    // var; it remains in the residual formula and contributes correctly.
+    // the other literals. Keep the v-clauses and skip this var; it
+    // remains in the residual formula and contributes correctly.
     // See regression test `dve_pure_literal_on_defined_var_preserves_mc`.
-    if pos_clauses.is_empty() || neg_clauses.is_empty() {
-        remaining.extend(original_clauses_for_v);
-        *clauses = remaining;
+    if pos_slots.is_empty() || neg_slots.is_empty() {
+        set.move_to_end(&pos_slots);
+        set.move_to_end(&neg_slots);
         return Some(false);
     }
 
-    remaining.extend(resolvents);
-    *clauses = remaining;
+    let Some(resolvents) = resolve_polarity_pairs(
+        &set.stripped(&pos_slots, pivot),
+        &set.stripped(&neg_slots, pivot),
+        pivot,
+        set.live - pos_slots.len() - neg_slots.len(),
+        max_clauses,
+        frozen,
+        forced_lits,
+    ) else {
+        // Clause blowup: keep v's clauses and abort. Remaining vars are
+        // retried in the next DVE round or aggressive cascade iteration.
+        set.move_to_end(&pos_slots);
+        set.move_to_end(&neg_slots);
+        return None;
+    };
+
+    for &slot in pos_slots.iter().chain(&neg_slots) {
+        set.remove(slot);
+    }
+    for resolvent in resolvents {
+        set.push(resolvent);
+    }
     Some(true)
 }
 
@@ -182,7 +225,7 @@ fn resolve_polarity_pairs(
     let mut resolvents: Vec<Clause> = Vec::new();
     for c1 in pos_clauses {
         for c2 in neg_clauses {
-            // `split_on` stripped `pivot` from both sides already.
+            // `elim_single_var` stripped `pivot` from both sides already.
             if let Some(merged) = crate::cnf::resolve_sorted(c1, c2, pivot) {
                 // A unit resolvent on an unfrozen variable is also handed back
                 // for propagation, which marks the variable as determined
@@ -210,16 +253,6 @@ fn resolve_polarity_pairs(
         }
     }
     Some(resolvents)
-}
-
-/// Put `lit` back on the clauses it was stripped from and return them to
-/// `target`, which is what an aborted elimination owes the residual.
-fn restore_polarity(target: &mut Vec<Clause>, stripped: Vec<Clause>, lit: Literal) {
-    for mut c in stripped {
-        c.literals.push(lit);
-        c.literals.sort_by_key(|l| l.var);
-        target.push(c);
-    }
 }
 
 /// Snapshot of a single DVE round, used to decide whether to terminate the loop.

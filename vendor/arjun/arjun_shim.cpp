@@ -5,6 +5,7 @@
 #include "arjun.h"
 
 #include <memory>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -148,6 +149,19 @@ void arjun_shim_set_sampl(ArjunShim *s, const uint32_t *vars0, size_t n) {
     s->cur->set_sampl_vars(v);
 }
 
+void arjun_shim_add_sampl(ArjunShim *s, const uint32_t *vars0, size_t n) {
+    // Variable elimination spares the sampling set only; the optional set
+    // must hold it too.
+    const auto &cur = s->cur->get_sampl_vars();
+    std::set<uint32_t> v(cur.begin(), cur.end());
+    v.insert(vars0, vars0 + n);
+    s->cur->set_sampl_vars(v, /*ignore=*/true);
+    const auto &opt = s->cur->get_opt_sampl_vars();
+    std::set<uint32_t> o(opt.begin(), opt.end());
+    o.insert(vars0, vars0 + n);
+    s->cur->set_opt_sampl_vars(o);
+}
+
 void arjun_shim_set_verb(ArjunShim *s, uint32_t verb) {
     s->verb = verb;
     s->arjun->set_verb(verb);
@@ -181,10 +195,10 @@ int arjun_shim_stopped_no_progress(ArjunShim *s) {
     return s->arjun->stopped_no_progress() ? 1 : 0;
 }
 
-int arjun_shim_start_work_clock(double units_per_ms, double runaway, const double *charge,
+int arjun_shim_start_work_clock(double units_per_ms, double wall_stop_ms, const double *charge,
                                 size_t n) {
     if (n != (size_t)CMSat::work_kinds) return 0;
-    CMSat::start_work_clock(units_per_ms * 1000.0, runaway, charge);
+    CMSat::start_work_clock(units_per_ms * 1000.0, wall_stop_ms / 1000.0, charge);
     return 1;
 }
 
@@ -414,6 +428,23 @@ size_t arjun_shim_orig_to_new(ArjunShim *s, int32_t *buf, size_t cap) {
         if (kv.second == CMSat::lit_Undef) continue;
         buf[k++] = (int32_t)(kv.first + 1u);        // orig var, 1-based positive
         buf[k++] = lit_to_dimacs(kv.second);        // reduced lit, DIMACS-signed
+    }
+    return need;
+}
+
+size_t arjun_shim_orig_settled(ArjunShim *s, int32_t *buf, size_t cap) {
+    const auto &c = fix_free_vars(s);
+    const size_t need = 2 * (c.get_orig_fixed().size() + c.get_orig_equal().size());
+    if (cap < need || buf == nullptr) return need;
+    size_t k = 0;
+    for (const auto &[o, value] : c.get_orig_fixed()) {
+        const int32_t d = (int32_t)(o + 1u);
+        buf[k++] = d;
+        buf[k++] = value ? d : -d;
+    }
+    for (const auto &[o, l] : c.get_orig_equal()) {
+        buf[k++] = (int32_t)(o + 1u);
+        buf[k++] = lit_to_dimacs(l);
     }
     return need;
 }
