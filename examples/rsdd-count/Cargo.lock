@@ -632,7 +632,7 @@ checksum = "914b1a6776c4c929a602fafd8bc742e06365d4bcbe48c30f9cca5824f70dc9dd"
 
 [[package]]
 name = "vitri"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "goatd",
  "libc",
