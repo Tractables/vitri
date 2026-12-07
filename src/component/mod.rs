@@ -122,7 +122,11 @@ pub(crate) fn local_view(
 /// caller explicitly asked for a candidate set. Bundling the three keeps the
 /// candidate set a by-product of the one selection path, not a second pass to
 /// reconstruct.
+///
+/// `#[non_exhaustive]`: only construction ([`build_vtree`], or a bundle run)
+/// makes one, so a field can be added without breaking a caller.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct VtreeBuild {
     /// Vtree over the whole formula's variable space (the graft, when split).
     pub vtree: Arc<Vtree>,

@@ -198,9 +198,9 @@ pub struct ComponentEntry {
     pub vtree: String,
 
     /// What selection reported about `vtree`. Every construction this crate
-    /// runs reports, so the omitted case is a build the caller assembled by
-    /// hand — [`crate::component::VtreeBuild`]'s fields are public — and handed
-    /// to [`write_components`] with no selection to report.
+    /// runs reports, so the omitted case is a build whose
+    /// [`selections`](crate::component::VtreeBuild::selections) the caller
+    /// cleared before handing it to [`write_components`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<SelectionEntry>,
 

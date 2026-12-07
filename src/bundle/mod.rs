@@ -142,7 +142,11 @@ pub use crate::cnf::weights::LiteralWeight;
 
 /// A reduced formula paired with the record that lifts counts over it back to
 /// the original — the two halves that must always travel together.
+///
+/// `#[non_exhaustive]`: only preprocessing ([`preprocess`], or a bundle run)
+/// makes one, so a field can be added without breaking a caller.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct PreprocessBundle {
     /// The reduced formula, in preprocessing's own (post-elimination)
     /// variable numbering — the CNF a third-party compiler actually compiles.
