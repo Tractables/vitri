@@ -1,0 +1,51 @@
+name: Publish crate
+
+# Publishes the crate to crates.io when a GitHub release is published, or by
+# hand for a given commit or tag. crates.io trusts this workflow by its file
+# name (trusted publishing): the auth step trades GitHub's OIDC token for a
+# 30-minute publish token, so no API token is stored in the repository, and
+# renaming this file stops publishing until crates.io is told the new name.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit or tag to publish
+        required: true
+        type: string
+
+env:
+  CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.release.tag_name || '' }}
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref || github.event.release.tag_name }}
+
+      - name: Check that the manifests and tag name one version
+        run: python3 .github/scripts/check-versions.py ${TAG:+"$TAG"}
+
+      - uses: ./.github/actions/install-prereqs
+
+      # Verified before the token is requested: the vendored C++ build can
+      # outlast the token's 30 minutes.
+      - name: Package and verify
+        run: cargo package --locked
+
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+
+      - name: Publish the verified package
+        run: cargo publish --locked --no-verify
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
