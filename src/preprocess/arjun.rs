@@ -10,7 +10,7 @@
 //! build compiles; there is no subprocess and no `arjun` binary to find on
 //! `PATH`.
 
-use crate::cnf::{CnfFormula, Literal, Reduced, ShowSet, VarId, Weights};
+use crate::cnf::{CnfFormula, Literal, Reduced, ShowSet, Weights};
 use crate::diagnostics::diag;
 use crate::error::VitriError;
 use crate::preprocess::VarMap;
@@ -141,33 +141,6 @@ pub(crate) struct ArjunResult {
     /// Read straight off Arjun's own `SimplifiedCNF::get_orig_to_new_var()` (see
     /// `vendor/arjun/arjun_shim.h`), not reconstructed here by matching clauses.
     pub input_to_reduced_lit: VarMap<Reduced, Reduced>,
-    /// The INPUT variables `input_to_reduced_lit` does not map because the
-    /// reduction fixed them or found them equal to another input variable,
-    /// read only when the call held variables (`reduce_anytime_holding`) and
-    /// empty otherwise. An equal variable names the input variable the
-    /// reduction kept at that point, which may itself be settled further on.
-    pub settled: Vec<(VarId, Settled)>,
-}
-
-/// What a reduction found an input variable to be, beside a reduced variable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Settled {
-    /// This value in every model.
-    Fixed(bool),
-    /// Equal to this literal of another input variable in every model.
-    Equal(Literal),
-}
-
-impl Settled {
-    /// What `v = l` says of `v`: its value when `l` is a literal of `v`
-    /// itself, else an equality.
-    pub(crate) fn of(v: VarId, l: Literal) -> Self {
-        if l.var == v {
-            Self::Fixed(l.positive)
-        } else {
-            Self::Equal(l)
-        }
-    }
 }
 
 /// The "keep this Arjun reduction, or fall back to the raw formula?" decision.

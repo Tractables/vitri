@@ -354,7 +354,6 @@ fn finish_marked(
         learnt_clauses: Vec::new(),
         independent_support: ShowSet::from_vars(Vec::new()),
         input_to_reduced_lit: VarMap::from_entries(stage1_map),
-        settled: Vec::new(),
     });
     let mut record = count_preserving_record(stage1, &record_arjun, count_lift);
     reattach_in_record(&mut record, split, &held, &gate_marks);
