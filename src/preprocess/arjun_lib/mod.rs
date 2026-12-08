@@ -40,7 +40,7 @@
 //! `SimplifiedCNF`, so `(reduced clauses, multiplier)` is always a consistent
 //! pair — neither is reconstructed separately and then matched up.
 
-use crate::cnf::{CnfFormula, Reduced, ShowSet, Space, VarId, Weights};
+use crate::cnf::{CnfFormula, Reduced, ShowSet, Space, Weights};
 use crate::diagnostics::diag;
 use crate::error::VitriError;
 use std::time::{Duration, Instant};
@@ -255,19 +255,6 @@ pub(crate) fn reduce_anytime(
     arjun: ArjunOptions,
     force_no_sbva: bool,
 ) -> Result<Option<ArjunResult>, VitriError> {
-    reduce_anytime_holding(formula, deadline, arjun, force_no_sbva, &[])
-}
-
-/// [`reduce_anytime`] with the variables `hold` kept as variables by the heavy
-/// stage: constraints the reduction does not see read them, so it may not
-/// resolve them away even where stage 1 found them determined.
-pub(crate) fn reduce_anytime_holding(
-    formula: &CnfFormula,
-    deadline: impl Into<ArjunDeadline>,
-    arjun: ArjunOptions,
-    force_no_sbva: bool,
-    hold: &[VarId],
-) -> Result<Option<ArjunResult>, VitriError> {
     // The shim's own variables are checked here, in the parent, before any
     // reduction work starts: raised inside the forked child, a value this crate
     // cannot use would come back as nothing more than a failed reduction.
@@ -277,17 +264,16 @@ pub(crate) fn reduce_anytime_holding(
     // past its budget, so hard-killing at the deadline would delete the only
     // thing that path produces. Run it inline instead.
     if arjun.keep_overrun {
-        return Ok(reduce_anytime_inner_holding(
+        return Ok(reduce_anytime_inner(
             formula,
             deadline,
             arjun,
             force_no_sbva,
-            hold,
         ));
     }
     let started = Instant::now();
     let outcome = run_forked_with_deadline(deadline.wall(), || {
-        reduce_anytime_inner_holding(formula, deadline, arjun, force_no_sbva, hold)
+        reduce_anytime_inner(formula, deadline, arjun, force_no_sbva)
     });
     Ok(finish_forked(
         "arjun-anytime",
@@ -304,24 +290,12 @@ pub(crate) fn reduce_anytime_holding(
 /// deadline check, oracle gate and overrun-discard rule in that spec is
 /// unchanged by the fork: they stop a stage being *started* too late, while the
 /// parent's `SIGKILL` bounds a stage that is already running.
-#[cfg(test)]
 pub(super) fn reduce_anytime_inner(
     formula: &CnfFormula,
     deadline: ArjunDeadline,
     arjun: ArjunOptions,
     // The caller's whole no-SBVA decision, carried through unchanged.
     no_sbva_call: bool,
-) -> Option<ArjunResult> {
-    reduce_anytime_inner_holding(formula, deadline, arjun, no_sbva_call, &[])
-}
-
-/// The reduction holding `hold`, as [`reduce_anytime_holding`] describes.
-fn reduce_anytime_inner_holding(
-    formula: &CnfFormula,
-    deadline: ArjunDeadline,
-    arjun: ArjunOptions,
-    no_sbva_call: bool,
-    hold: &[VarId],
 ) -> Option<ArjunResult> {
     // The config selects the heavy stage's shape:
     //   Full — oracle budget-gated, SBVA on unless the caller's already-resolved
@@ -368,7 +342,6 @@ fn reduce_anytime_inner_holding(
         past_deadline: PastDeadline::Classify {
             keep_overrun: arjun.keep_overrun,
         },
-        hold,
     };
 
     // Harvest backbone + equivalences in the INPUT var space, between the two
@@ -393,11 +366,6 @@ fn reduce_anytime_inner_holding(
     // share one renumbering. Harvested after the stages, since the heavy stage
     // is what renumbers.
     let input_to_reduced_lit = a.orig_to_new_lits(formula.num_vars());
-    let settled = if hold.is_empty() {
-        Vec::new()
-    } else {
-        a.orig_settled()
-    };
     Some(ArjunResult {
         formula: full_formula,
         multiplier_exp,
@@ -406,7 +374,6 @@ fn reduce_anytime_inner_holding(
         learnt_clauses,
         independent_support,
         input_to_reduced_lit,
-        settled,
     })
 }
 
@@ -513,7 +480,6 @@ fn reduce_anytime_projected_inner<S: Space>(
         // bounds the overrun here, since there is no discard and no hard-kill
         // fork to fall back on.
         past_deadline: PastDeadline::Keep,
-        hold: &[],
     };
     let StagedArjun { shim: a, .. } = run_stages(formula, &spec, |_| ())?;
 
@@ -627,7 +593,6 @@ fn reduce_anytime_weighted_inner(
         past_deadline: PastDeadline::Classify {
             keep_overrun: false,
         },
-        hold: &[],
     };
     let StagedArjun { shim: a, .. } = run_stages(formula, &spec, |_| ())?;
     let multiplier: BigRational = read_multiplier_weight(&a)?;
@@ -723,7 +688,6 @@ fn reduce_anytime_weighted_projected_inner<S: Space>(
         // Keep the checkpoint regardless of overrun — a single-lane anytime
         // pre-pass, exactly as the integer projected path.
         past_deadline: PastDeadline::Keep,
-        hold: &[],
     };
     let StagedArjun { shim: a, .. } = run_stages(formula, &spec, |_| ())?;
 

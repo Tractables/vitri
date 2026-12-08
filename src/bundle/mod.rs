@@ -75,8 +75,8 @@ use crate::diagnostics::diag;
 use crate::error::VitriError;
 use crate::preprocess::arjun::{
     ArjunDeadline, ArjunKeep, ArjunProjResult, ArjunResult, ArjunWeightedProjResult,
-    ArjunWeightedResult, arjun_keep_reduction, run_arjun_anytime, run_arjun_anytime_holding,
-    run_arjun_projected_anytime, run_arjun_weighted_anytime, run_arjun_weighted_projected_anytime,
+    ArjunWeightedResult, arjun_keep_reduction, run_arjun_anytime, run_arjun_projected_anytime,
+    run_arjun_weighted_anytime, run_arjun_weighted_projected_anytime,
 };
 use crate::preprocess::projected::{ProjectedReduction, strengthen_and_bve};
 use crate::preprocess::simplify::{

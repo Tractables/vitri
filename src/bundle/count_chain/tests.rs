@@ -21,7 +21,6 @@ fn candidate(
         learnt_clauses: Vec::new(),
         independent_support,
         input_to_reduced_lit: map,
-        settled: Vec::new(),
     }
 }
 

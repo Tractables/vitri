@@ -53,10 +53,8 @@ const DEEPER: &str = "p cnf 9 23
 9 -8 7 0
 ";
 
-/// [`DEEPER`] and a clausal part outside the held variables (10 to 12, with
-/// an unread gate 10 = 11 & 12), so Arjun runs; gate 14 = 1 & 13 reads input
-/// 13, which no unmarked clause holds; held inputs 1 and 3 equal only through
-/// four ternary clauses, and held input 2 forced only through two.
+/// [`DEEPER`] and a clausal part over variables 10 to 14 beside its gates and
+/// their inputs.
 fn with_clausal_part() -> String {
     let extra = "10 -11 -12 0
 -10 11 0
@@ -76,6 +74,20 @@ fn with_clausal_part() -> String {
 2 -12 0
 ";
     DEEPER.replace("p cnf 9 23", "p cnf 14 39") + extra
+}
+
+/// [`DEEPER`] and constraints over its inputs alone: held inputs 1 and 3
+/// equal only through four ternary clauses, and held input 2 forced only
+/// through two.
+fn with_input_constraints() -> String {
+    let extra = "1 -3 4 0
+1 -3 -4 0
+-1 3 4 0
+-1 3 -4 0
+2 4 0
+2 -4 0
+";
+    DEEPER.replace("p cnf 9 23", "p cnf 9 29") + extra
 }
 
 fn counting(stages: PreprocessStages) -> RunConfig {
@@ -131,22 +143,18 @@ fn gates_that_do_not_outnumber_their_inputs_stay_in_the_formula() {
 }
 
 #[test]
-fn held_variables_survive_arjun_and_stripping() {
-    check(&with_clausal_part());
+fn constraints_over_the_inputs_count_through_the_marks() {
+    check(&with_input_constraints());
 }
 
-/// Arjun fixes held input 2 and makes held inputs 1 and 3 one variable; its
-/// reduction is kept, each held input reaching it through that value or
-/// equality.
+/// Arjun could eliminate around the gates' inputs, so they are not set apart.
 #[test]
-fn arjun_keeps_its_reduction_when_it_fixes_or_equates_held_variables() {
+fn a_clausal_part_beside_the_gates_keeps_them_in_the_formula() {
     let (formula, meta) = parse(&with_clausal_part());
-    let config = counting(PreprocessStages {
-        simplify: false,
-        arjun: true,
-    });
-    let bundle = preprocess(&formula, &meta, &config).expect("preprocessing runs");
-    assert_eq!(bundle.stages.arjun, Some(StageOutcome::Ran));
+    let bundle = preprocess(&formula, &meta, &counting(PreprocessStages::default()))
+        .expect("preprocessing runs");
+    assert!(bundle.gate_marks.is_none());
+    assert_eq!(bundle_count(&bundle), brute_force_mc(&formula));
 }
 
 #[test]
