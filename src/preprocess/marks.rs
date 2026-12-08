@@ -11,7 +11,7 @@
 //! the result is the formula's: each marked gate takes the one value its
 //! definition gives it.
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::cnf::{Clause, CnfFormula, Literal, VarId, contains_empty_clause};
 
@@ -187,10 +187,13 @@ impl GateMarks {
 /// clauses without a marked gate, the propagated units, and each marked gate
 /// fixed to false), over the same variables, and the clauses set apart.
 /// `None` when propagation refutes the formula, which preprocessing then finds
-/// itself, or when the marked gates do not outnumber the variables they hold:
-/// the split takes each marked gate out of the variables the tree and the
-/// compile work over, and it costs preprocessing every held variable, which it
-/// may no longer eliminate.
+/// itself, or when the split would not pay. It takes each marked gate out of
+/// the variables the tree and the compile work over, and it costs
+/// preprocessing every held variable, which it may no longer eliminate. So it
+/// is taken only when every other variable is held or bound to one by an
+/// equivalence, so that every variable is a function of the held ones and
+/// Arjun has nothing to eliminate around them, and when the marked gates
+/// outnumber the variables they hold.
 pub(crate) fn split_marked(formula: &CnfFormula) -> Option<(CnfFormula, GateSplit)> {
     let n = formula.num_vars();
     let t0 = std::time::Instant::now();
@@ -270,13 +273,23 @@ pub(crate) fn split_marked(formula: &CnfFormula) -> Option<(CnfFormula, GateSpli
             kept.push(c);
         }
     }
+    let bound = |v: VarId| {
+        mapping
+            .as_ref()
+            .is_some_and(|m| m.var_to_rep[v.idx()].var != v)
+    };
+    let outside = kept
+        .iter()
+        .flat_map(|c| &c.literals)
+        .filter(|l| !is_held[l.var.idx()] && !bound(l.var))
+        .map(|l| l.var)
+        .collect::<FxHashSet<_>>()
+        .len();
     crate::diagnostics::diag!(
-        "[marks] split: {} clauses kept, {} of them over held variables only, {} set apart",
+        "[marks] split: {} clauses kept, {} set apart, {} variables neither marked, held nor bound",
         kept.len(),
-        kept.iter()
-            .filter(|c| c.literals.iter().all(|l| is_held[l.var.idx()]))
-            .count(),
-        apart.len()
+        apart.len(),
+        outside
     );
     kept.extend(forced.into_iter().map(|l| Clause::new(vec![l])));
     kept.extend(
@@ -289,11 +302,12 @@ pub(crate) fn split_marked(formula: &CnfFormula) -> Option<(CnfFormula, GateSpli
         .filter(|&v| is_held[v])
         .map(VarId::from_idx)
         .collect();
-    if marks.marked.len() <= held.len() {
+    if outside > 0 || marks.marked.len() <= held.len() {
         crate::diagnostics::diag!(
-            "[marks] {} gates marked hold {} variables: not set apart",
+            "[marks] {} gates marked hold {} variables, {} others: not set apart",
             marks.marked.len(),
-            held.len()
+            held.len(),
+            outside
         );
         return None;
     }

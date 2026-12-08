@@ -427,7 +427,6 @@ impl Default for OracleCaps {
 // crate calls them by, so each one is documented once, on the item.
 pub(crate) use super::arjun_lib::{
     ArjunDeadline, reduce_anytime as run_arjun_anytime,
-    reduce_anytime_holding as run_arjun_anytime_holding,
     reduce_anytime_projected as run_arjun_projected_anytime,
     reduce_anytime_weighted as run_arjun_weighted_anytime,
     reduce_anytime_weighted_projected as run_arjun_weighted_projected_anytime,
