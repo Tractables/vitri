@@ -265,10 +265,7 @@ pub(crate) fn build_one_vtree_artifacts(
         part,
     } = req;
     let num_vars = formula.num_vars();
-    // ONE effort multiplier for the whole build, from the budget hint the
-    // limits carry, and ONE conversion request off it.
-    let effort_scale = crate::budget::vtree_effort_scale(limits.budget_ms);
-    let request = conversion_request(parsed, ctx, limits, effort_scale);
+    let request = conversion_request(parsed, ctx, limits);
     match parsed.family {
         // --- Named simple vtrees ---------------------------------------
         // The parse guarantees these carry no parameters.
@@ -309,7 +306,7 @@ pub(crate) fn build_one_vtree_artifacts(
         }
 
         // --- Multilevel hypergraph bisection -------------------------
-        VtreeBase::HypergraphBisect => build_vtree_bisect(formula, parsed, limits, effort_scale),
+        VtreeBase::HypergraphBisect => build_vtree_bisect(formula, parsed, limits),
 
         // --- Force-directed embedding ---------------------------------
         VtreeBase::Force => {
@@ -326,13 +323,12 @@ fn build_vtree_bisect(
     formula: &CnfFormula,
     parsed: &ParsedSpec<'_>,
     limits: &BuildLimits,
-    effort_scale: f64,
 ) -> Result<VtreeArtifacts, VitriError> {
     let dials = crate::decompose::BisectDials {
         imbalance: parsed.param.imbalance(),
         base_seed: 0,
         deadline: limits.deadline,
     };
-    let built = crate::decompose::vtree_from_hg_bisect(formula, dials, effort_scale);
+    let built = crate::decompose::vtree_from_hg_bisect(formula, dials);
     from_construction(built, parsed).map(|v| VtreeArtifacts::bare(v, parsed))
 }

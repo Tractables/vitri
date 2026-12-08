@@ -5,9 +5,8 @@
 //! [`RunConfig::budget_ms`](crate::config::RunConfig::budget_ms), carried to
 //! each site as an argument — preprocessing passes
 //! [`RunConfig::effective_budget_ms`](crate::config::RunConfig::effective_budget_ms)
-//! into the stage that needs it, and vtree construction carries it in the
-//! build limits `component::build_vtree` assembles. A run with no budget is
-//! deliberately unbounded, not accidentally so.
+//! into the stage that needs it. A run with no budget is deliberately
+//! unbounded, not accidentally so.
 
 /// How long there is until `deadline` — zero once it has passed, which every
 /// consumer reads as "stop now" rather than as "unbounded".
@@ -151,10 +150,9 @@ const ARJUN_BUDGET_CAP_MS: u64 = 900_000;
 /// unbounded, because returning nothing is worse than returning late.
 ///
 /// No env override, by design: an escape hatch here would be a knob whose only
-/// job is to disable a safety net. The individual construction knobs that feed
-/// into how long a candidate takes (`vtree_effort_scale`,
-/// `VITRI_GOATD_REFINE_BUDGET_MS`) keep their own overrides and compose with
-/// this ceiling — a tighter goatd budget still wins, this only imposes a roof.
+/// job is to disable a safety net. `VITRI_GOATD_REFINE_BUDGET_MS` keeps its own
+/// override and composes with this ceiling: a tighter goatd budget still wins,
+/// this only imposes a roof.
 pub(crate) fn vtree_budget_ms(remaining_wall_ms: u64) -> u64 {
     (remaining_wall_ms / 3).clamp(VTREE_BUDGET_FLOOR_MS, VTREE_BUDGET_CAP_MS)
 }
@@ -202,28 +200,3 @@ pub(crate) fn vtree_share_deadline(
     let budget = std::time::Duration::from_millis(vtree_budget_ms(remaining_ms));
     (now + budget).min(run_deadline)
 }
-
-/// Construction-effort multiplier for `budget_ms`, relative to a calibration
-/// baseline timeout. `None` (unbounded) is the baseline, `1.0`.
-///
-/// Two consumers scale by it: the portfolio driver's FlowCutter step and
-/// iteration counts, and the multilevel hypergraph bisector's restart and
-/// V-cycle counts. Both are calibrated for a short budget (~90s), where every
-/// second of construction is a second the caller does not get back. Under a
-/// long budget construction is a small share of the run by comparison, so these
-/// counts grow with the declared budget.
-///
-/// The sub-linear exponent avoids an hour-long budget demanding a linear 40×
-/// blowup while still scaling with the declared budget.
-pub(crate) fn vtree_effort_scale(budget_ms: Option<u64>) -> f64 {
-    match budget_ms {
-        Some(t) => (t as f64 / EFFORT_BASELINE_MS as f64)
-            .powf(EFFORT_EXPONENT)
-            .max(EFFORT_SCALE_MIN),
-        None => 1.0,
-    }
-}
-
-const EFFORT_BASELINE_MS: u64 = 90_000;
-const EFFORT_EXPONENT: f64 = 0.5;
-const EFFORT_SCALE_MIN: f64 = 1.0;

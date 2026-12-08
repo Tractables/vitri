@@ -312,7 +312,6 @@ pub(crate) fn build_vtree_anchored(
     });
     let limits = BuildLimits {
         deadline: config.construction_deadline(started),
-        budget_ms: config.budget_ms,
         candidates: config.candidates,
     };
     // The one parse of the run: everything below reads the typed value, so a
@@ -765,7 +764,6 @@ fn build_uncached_component_artifacts(
             crate::decompose::ConversionRequest::of(
                 crate::decompose::MINFILL_SPEC,
                 req.spec.reading,
-                crate::budget::vtree_effort_scale(req.limits.budget_ms),
                 // No deadline, which is what the function above says
                 // it takes: a component this small is built out of
                 // whatever the run has left.

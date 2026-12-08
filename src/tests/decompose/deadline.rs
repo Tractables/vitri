@@ -46,7 +46,7 @@ fn a_bisection_past_its_deadline_builds_no_vtree() {
         deadline: Some(already_passed()),
     };
 
-    let hg = vtree_from_hg_bisect(&formula, dials, 1.0)
+    let hg = vtree_from_hg_bisect(&formula, dials)
         .expect_err("the hypergraph bisection is past its deadline");
     assert!(hg.contains("deadline"), "{hg}");
 }
@@ -83,7 +83,7 @@ fn an_unbounded_construction_still_builds() {
         base_seed: 0,
         deadline: None,
     };
-    assert!(vtree_from_hg_bisect(&formula, dials, 1.0).is_ok());
+    assert!(vtree_from_hg_bisect(&formula, dials).is_ok());
     assert!(
         vtree_from_elimination(
             &formula,

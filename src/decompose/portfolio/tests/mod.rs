@@ -28,7 +28,6 @@ fn inputs<'a>(formula: &'a CnfFormula, ctx: &SelectionCtx, limits: &BuildLimits)
         goatd: ctx.goatd,
         rank_metric: CandidateRankMetric::Cost,
         memo: None,
-        effort_scale: crate::budget::vtree_effort_scale(limits.budget_ms),
         reading: Reading::default(),
         conversion_trace: false,
     }
