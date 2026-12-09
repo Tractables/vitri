@@ -267,12 +267,9 @@ fn arjun_deadline(config: &RunConfig, started: std::time::Instant) -> ArjunDeadl
         crate::config::PreprocessClock::WallClock => {
             ArjunDeadline::Wall(started + arjun_budget(config))
         }
-        crate::config::PreprocessClock::Deterministic { configured_wall_ms } => {
-            let nominal = arjun_nominal_budget(config);
-            let budget = configured_wall_ms
-                .map(|ms| nominal.min(std::time::Duration::from_millis(ms)))
-                .unwrap_or(nominal);
-            ArjunDeadline::work(budget, config.deadline)
-        }
+        clock @ crate::config::PreprocessClock::Deterministic { .. } => ArjunDeadline::work(
+            clock.limit(arjun_nominal_budget(config), config.deadline),
+            config.deadline,
+        ),
     }
 }

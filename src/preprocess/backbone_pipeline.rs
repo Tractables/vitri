@@ -125,7 +125,7 @@ fn run_backbone_phase(
     meter: &mut super::meter::PreprocessMeter,
 ) -> Result<BackboneStats, (BackboneStats, usize)> {
     // Backbone probing: clamp the phase ceiling to the budget remaining now.
-    let backbone_budget = meter.clamp(backbone_budget, deadline);
+    let backbone_budget = meter.clock.limit(backbone_budget, deadline);
     let bb = engine.run_backbone_with_meter(backbone_budget, meter);
 
     if bb.unsat {
@@ -248,7 +248,7 @@ fn run_sat_equiv_probing(
     mapping2: &Option<equivalence::EquivMapping>,
     meter: &mut super::meter::PreprocessMeter,
 ) -> Option<u64> {
-    let equiv_budget = meter.clamp(equiv_budget?, deadline);
+    let equiv_budget = meter.clock.limit(equiv_budget?, deadline);
     // The engine probes its already-refined classes, in the space it was
     // loaded with, and maps confirmed equivalences through the second
     // Tarjan pass's mapping on emit.

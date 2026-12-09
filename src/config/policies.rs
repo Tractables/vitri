@@ -158,6 +158,22 @@ pub enum PreprocessClock {
     },
 }
 
+impl PreprocessClock {
+    /// What a phase with a `nominal` allowance may spend on this clock: under
+    /// the wall clock, `nominal` cut to what is left of `deadline` now; under
+    /// the deterministic clock, `nominal` cut to the configured wall.
+    pub(crate) fn limit(self, nominal: Duration, deadline: Option<Instant>) -> Duration {
+        match self {
+            PreprocessClock::WallClock => deadline
+                .map(|d| nominal.min(d.saturating_duration_since(Instant::now())))
+                .unwrap_or(nominal),
+            PreprocessClock::Deterministic { configured_wall_ms } => configured_wall_ms
+                .map(|ms| nominal.min(Duration::from_millis(ms)))
+                .unwrap_or(nominal),
+        }
+    }
+}
+
 impl Default for DvePolicy {
     fn default() -> Self {
         DvePolicy {

@@ -264,11 +264,13 @@ pub(crate) fn find(formula: &CnfFormula, vtree: &Vtree, allowance: &Allowance) -
     let open = OpenCounts::new(vtree, &layout, &reach);
 
     let meter = PreprocessMeter::new(allowance.clock).with_backstop(allowance.deadline);
-    let allowed = meter.clamp(allowance.nominal, allowance.deadline);
+    let allowed = allowance.limit();
     // Under the wall clock each solver call stops at its stage's end, so a
     // stage cannot go on past it.
     let bound = if meter.deterministic() {
-        meter.clamp(allowed.saturating_mul(EXTEND_FACTOR), allowance.deadline)
+        allowance
+            .clock
+            .limit(allowed.saturating_mul(EXTEND_FACTOR), allowance.deadline)
     } else {
         Duration::ZERO
     };

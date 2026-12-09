@@ -10,7 +10,7 @@ fn deterministic_marks_read_charged_work_and_configured_clamps() {
     let mut meter = PreprocessMeter::new(PreprocessClock::Deterministic {
         configured_wall_ms: Some(7_000),
     });
-    let budget = meter.clamp(Duration::from_millis(20_000), None);
+    let budget = meter.clock.limit(Duration::from_millis(20_000), None);
     assert_eq!(budget, Duration::from_millis(7_000));
     let mark = meter.begin(PreprocessPhase::Equivalence, budget);
     let per_ms = UNITS_PER_MS;
@@ -48,7 +48,7 @@ fn wall_clock_keeps_remaining_deadline_clamps_and_no_decision_trace() {
     let meter = wall_meter();
     let past = Instant::now() - Duration::from_secs(1);
     assert_eq!(
-        meter.clamp(Duration::from_secs(5), Some(past)),
+        meter.clock.limit(Duration::from_secs(5), Some(past)),
         Duration::ZERO,
     );
     assert!(meter.into_trace().is_none());
@@ -61,7 +61,7 @@ fn a_passed_backstop_spends_every_deterministic_allowance() {
         configured_wall_ms: None,
     })
     .with_backstop(Some(past));
-    let budget = meter.clamp(Duration::from_secs(5), None);
+    let budget = meter.clock.limit(Duration::from_secs(5), None);
     assert_eq!(
         budget,
         Duration::from_secs(5),
