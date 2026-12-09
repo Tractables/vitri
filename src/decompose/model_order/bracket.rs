@@ -198,7 +198,7 @@ impl Tree {
             });
         }
         let n = self.order.len() as u32;
-        Vtree::from_nodes(arena.into_nodes(), *idx.last().unwrap(), n)
+        Vtree::covering(arena.into_nodes(), *idx.last().unwrap(), n)
     }
 
     /// The tree in the text format `vtree N`, then `L id var` and

@@ -135,7 +135,7 @@ impl<'a> Converter<'a> {
 
         let top_items = collect_top_items(component_roots, &td_vtree_idx, &in_any_bag, &mut nodes);
         let root = nodes.combine_balanced(&top_items);
-        (Vtree::from_nodes(nodes.into_nodes(), root, num_vars), meta)
+        (Vtree::covering(nodes.into_nodes(), root, num_vars), meta)
     }
 
     fn hyperedge_source_for(&self, binarize: Binarization) -> Option<HyperedgeSource<'_>> {

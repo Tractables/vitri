@@ -216,8 +216,7 @@ impl ConversionReport {
 /// The decomposition and `num_vars` have to describe the same formula, which a
 /// caller who built the decomposition by hand may not have arranged: a
 /// decomposition with no bags and a formula with no variables are both
-/// [`VitriError::input`], and a tree whose leaves do not cover the formula is
-/// [`VitriError::mismatch`].
+/// [`VitriError::input`].
 pub(crate) fn convert(
     input: ConversionInput<'_>,
     request: ConversionRequest<'_>,
@@ -271,14 +270,6 @@ pub(crate) fn convert(
     };
     if let Some(spec) = request.spec {
         report.emit(spec);
-    }
-
-    if vtree.num_leaves() != input.num_vars {
-        return Err(VitriError::mismatch(format!(
-            "converting the tree decomposition covered {} variables, the formula has {}",
-            vtree.num_leaves(),
-            input.num_vars,
-        )));
     }
     Ok((
         vtree,

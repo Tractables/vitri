@@ -32,7 +32,6 @@
 mod canonical;
 mod learned;
 
-use std::fmt;
 use std::sync::Arc;
 
 use crate::vtree::{VarId, Vtree, VtreeArena, VtreeIdx};
@@ -481,20 +480,6 @@ fn no_component_dominates(formula: &CnfFormula, comps: &[Vec<usize>]) -> bool {
     largest as f64 <= DENSE_SPLIT_MAX_LARGEST_SHARE * covered as f64
 }
 
-/// Vtree-builder invariant: exactly one leaf per variable of the formula the
-/// vtree serves. Catches a malformed vtree at the construction site instead of
-/// downstream in compile, where the symptom (a model count that collapses to 0)
-/// is far harder to trace. `what` names which vtree broke it.
-fn assert_one_leaf_per_var(vtree: &Vtree, num_vars: u32, what: fmt::Arguments<'_>) {
-    assert_eq!(
-        vtree.num_leaves(),
-        num_vars,
-        "{what}: leaf count ({}) ≠ num_vars ({}) — vtree builder produced a malformed vtree",
-        vtree.num_leaves(),
-        num_vars,
-    );
-}
-
 /// The vtree a component at or under [`TINY_COMPONENT_MAX_VARS`] gets: minfill,
 /// which needs no selection context (it ignores the show mask) and no deadline,
 /// so a spent construction budget cannot fail such a component.
@@ -582,11 +567,6 @@ pub(crate) fn build_vtree_split(
         let clauses = req.formula.clauses().len();
         learned.offer("whole formula", req.formula, clauses, clauses, &mut built);
     }
-    assert_one_leaf_per_var(
-        &built.vtree,
-        req.formula.num_vars(),
-        format_args!("vtree for spec {:?}", req.spec.raw),
-    );
     Ok(VtreeBuild {
         vtree: built.vtree,
         components: None,
@@ -703,9 +683,7 @@ pub(crate) fn graft_with_free_vars(comp_vtrees: &[ComponentVtree], num_vars: u32
     let free_vars: Vec<VarId> = VarId::all(num_vars)
         .filter(|v| !in_component[v.idx()])
         .collect();
-    let full_vtree = Arc::new(graft_component_vtrees(comp_vtrees, &free_vars, num_vars));
-    assert_one_leaf_per_var(&full_vtree, num_vars, format_args!("grafted full vtree"));
-    full_vtree
+    Arc::new(graft_component_vtrees(comp_vtrees, &free_vars, num_vars))
 }
 
 /// The artifacts built for the components of one build so far, in canonical
@@ -772,11 +750,6 @@ fn build_or_reuse_component_artifacts(
             &mut built,
         );
     }
-    assert_one_leaf_per_var(
-        &built.vtree,
-        sub_formula.num_vars(),
-        format_args!("component vtree for spec {:?}", req.spec.raw),
-    );
     limits_report.absorb(built.limits.clone());
     let canonical_artifacts = built.relabeled(|v| canon.to_canonical(v));
     cache.built.insert(canon.key, canonical_artifacts);
@@ -862,7 +835,7 @@ fn graft_component_vtrees(
         root = nodes.internal(root, next_root);
     }
 
-    Vtree::from_nodes(nodes.into_nodes(), root, total_vars)
+    Vtree::covering(nodes.into_nodes(), root, total_vars)
 }
 
 #[cfg(test)]

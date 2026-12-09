@@ -515,6 +515,27 @@ impl Vtree {
         Self::reindex_bottomup(root, nodes, var_to_leaf)
     }
 
+    /// [`from_nodes`](Vtree::from_nodes) for a construction that promises one
+    /// leaf for each of the variables `1..=num_vars`.
+    ///
+    /// # Panics
+    ///
+    /// When a variable has no leaf or more than one. The construction broke its
+    /// promise, and a tree missing a variable otherwise fails far from here, as
+    /// a model count that collapses to zero.
+    pub(crate) fn covering(nodes: Vec<VtreeNode>, root: VtreeIdx, num_vars: u32) -> Self {
+        let vtree = Self::from_nodes(nodes, root, num_vars);
+        let missing =
+            VarId::all(num_vars).find(|&v| vtree.leaf_var(vtree.var_to_leaf[v.idx()]) != v);
+        assert!(
+            vtree.num_leaves() == num_vars && missing.is_none(),
+            "a construction promised one leaf for each of {num_vars} variables and built {} \
+             leaves, missing {missing:?}",
+            vtree.num_leaves(),
+        );
+        vtree
+    }
+
     /// A copy of this tree with every leaf renamed through `var`, keeping the
     /// shape. `var` must map the tree's variables one-to-one into the same
     /// variable space (the result is sized like `self`), as a permutation of a
