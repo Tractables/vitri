@@ -30,7 +30,7 @@ use crate::vtree::Vtree;
 
 use super::super::TreeDecomposition;
 use super::super::best::BestBy;
-use super::algo::{ConversionInput, Converter, root_bags};
+use super::convert::{ConversionInput, Converter, root_bags};
 use super::meta::BagMetadata;
 use super::reading::{
     BINARIZATIONS, Binarization, FixedReading, PLACES, Place, Reading, Root, RootPick,

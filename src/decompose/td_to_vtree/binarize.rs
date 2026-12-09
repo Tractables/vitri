@@ -1,15 +1,15 @@
 //! Binarization: turn one bag's already-built child subtrees plus its local
 //! variable leaves into a single binary vtree subtree.
 //!
-//! The last step of each bag's conversion in `algo`, picked by
-//! [`super::Binarization`]. The two combiners here are the ones that read the
-//! CNF: a multilevel hypergraph bisection with clauses as hyperedges, and the
-//! edge-aligned combiner that cuts children by shared local variables and lifts
-//! each shared variable to the lowest ancestor of exactly the branches using
-//! it. The third binarization is [`VtreeArena::combine_balanced`], which reads
-//! no clause.
+//! The last step of each bag's conversion in `convert`, picked by
+//! [`super::Binarization`]. The two binarizations here are the ones that read
+//! the CNF: a multilevel hypergraph bisection with clauses as hyperedges, and
+//! the edge-aligned binarization that cuts children by shared local variables
+//! and lifts each shared variable to the lowest ancestor of exactly the
+//! branches using it. The third binarization is
+//! [`VtreeArena::combine_balanced`], which reads no clause.
 //!
-//! Every combiner consumes each item exactly once: an item dropped on a
+//! Every binarization consumes each item exactly once: an item dropped on a
 //! degenerate split is a variable missing from the finished vtree, which is
 //! what the balanced and midpoint fallbacks exist to prevent. Nodes are
 //! appended to the caller's arena with `parent` left `None`, and the return
@@ -20,7 +20,7 @@ use crate::decompose::BisectionMemo;
 use crate::vtree::{VtreeArena, VtreeIdx};
 use rustc_hash::FxHashSet;
 
-/// Where the hypergraph combiner reads its clauses from, kept for a whole
+/// Where the hypergraph binarization reads its clauses from, kept for a whole
 /// reading: the formula, the clauses each variable occurs in, and a table of
 /// which item covers each variable that one call fills and clears again.
 ///
@@ -199,7 +199,7 @@ fn greedy_gain_bisect(members: &[usize], weights: &[Vec<(usize, u32)>]) -> Vec<b
 /// [`VtreeArena::combine_balanced`] for 3 or fewer items or no hyperedges.
 /// `effort_scale` is the bisector's construction-effort multiplier (see
 /// [`crate::budget::vtree_effort_scale`]).
-pub(super) fn combine_hypergraph_bisect(
+pub(super) fn binarize_hypergraph(
     items: &[VtreeIdx],
     item_vars: &[Vec<u32>],
     source: &mut HyperedgeSource<'_>,
@@ -223,7 +223,7 @@ fn split_by(subset: &[usize], mut to_right: impl FnMut(usize) -> bool) -> (Vec<u
     (left, right)
 }
 
-/// [`combine_hypergraph_bisect`] over the items `members` names, each side of
+/// [`binarize_hypergraph`] over the items `members` names, each side of
 /// a split keeping the order it had in `members`.
 fn bisect_members(
     members: &[usize],
@@ -260,7 +260,7 @@ fn bisect_members(
     nodes.internal(l, r)
 }
 
-/// Edge-aligned faithful combine of one TD node's children subtrees and its
+/// Edge-aligned binarization of one TD node's children subtrees and its
 /// bag-local variable leaves — see [`super::Binarization::Edge`] for the
 /// algorithm.
 ///
@@ -274,7 +274,7 @@ fn bisect_members(
 ///
 /// Deterministic: all ordering is by the caller's (deterministic) item order and
 /// by ascending index on ties.
-pub(super) fn combine_edge_aligned(
+pub(super) fn binarize_edge_aligned(
     child_items: &[VtreeIdx],
     child_sets: &[FxHashSet<u32>],
     leaf_items: &[VtreeIdx],
@@ -352,7 +352,7 @@ fn leaf_child_usage_and_affinity(
     (using, aff)
 }
 
-fn combine_leaf_set(sel: &[usize], leaf_items: &[VtreeIdx], nodes: &mut VtreeArena) -> VtreeIdx {
+fn binarize_leaf_set(sel: &[usize], leaf_items: &[VtreeIdx], nodes: &mut VtreeArena) -> VtreeIdx {
     let items: Vec<VtreeIdx> = sel.iter().map(|&j| leaf_items[j]).collect();
     nodes.combine_balanced(&items)
 }
@@ -393,7 +393,7 @@ fn build_edge_aligned(
 ) -> VtreeIdx {
     if child_subset.is_empty() {
         // Only leaves remain (all interior to this node).
-        return combine_leaf_set(leaf_subset, ctx.leaf_items, nodes);
+        return binarize_leaf_set(leaf_subset, ctx.leaf_items, nodes);
     }
     if child_subset.len() == 1 {
         let c = child_subset[0];
@@ -402,7 +402,7 @@ fn build_edge_aligned(
         }
         // Leaves routed here use only this child (or are interior) — attach
         // them adjacent to the child subtree.
-        let leaves = combine_leaf_set(leaf_subset, ctx.leaf_items, nodes);
+        let leaves = binarize_leaf_set(leaf_subset, ctx.leaf_items, nodes);
         return nodes.internal(leaves, ctx.child_items[c]);
     }
 

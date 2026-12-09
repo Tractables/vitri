@@ -8,13 +8,13 @@
 //! [`Reading`]s of it — see `search`, which every family in this crate reaches
 //! through [`convert_td`].
 
-mod algo;
-mod combiners;
+mod binarize;
+mod convert;
 mod meta;
 mod reading;
 mod search;
 
-pub(crate) use algo::ConversionInput;
+pub(crate) use convert::ConversionInput;
 pub use meta::BagMetadata;
 pub(crate) use reading::{BINARIZATIONS, PLACES, ROOTS};
 pub use reading::{Binarization, Place, Reading, Root};

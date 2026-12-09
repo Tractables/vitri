@@ -112,7 +112,7 @@ fn a_component_centroid_ignores_other_components() {
     );
 
     assert_eq!(
-        crate::decompose::td_to_vtree::algo::centroids(&td),
+        crate::decompose::td_to_vtree::convert::centroids(&td),
         vec![1, 3],
     );
 }
@@ -141,14 +141,14 @@ fn expected_hyperedges(
     expected
 }
 
-/// The hypergraph combiner reads a bag's clauses through the occurrence lists
+/// The hypergraph binarization reads a bag's clauses through the occurrence lists
 /// of its items' variables, or through the whole formula once those are a
 /// large share of it. Either way its hyperedges are the definition's: one per
 /// clause, in clause order, holding the sorted positions of the items the
 /// clause's variables sit in, kept when it holds two or more.
 #[test]
 fn hyperedges_read_through_occurrence_lists_are_the_ones_the_whole_formula_gives() {
-    use super::super::combiners::{HyperedgeSource, clause_occurrences};
+    use super::super::binarize::{HyperedgeSource, clause_occurrences};
     use crate::tests::common::Lcg;
     let mut rng = Lcg::new(11);
     for round in 0..40 {
