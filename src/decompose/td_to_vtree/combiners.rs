@@ -37,17 +37,17 @@ pub(super) struct HyperedgeSource<'a> {
     var_to_item: Vec<u32>,
     /// The clauses one call reads, gathered from the occurrence lists.
     clauses: Vec<u32>,
-    /// Where bisections are kept between calls, when the conversion has a memo.
-    bisections: Option<&'a BisectionMemo>,
+    /// Where bisections are kept between calls.
+    bisections: &'a BisectionMemo,
 }
 
 impl<'a> HyperedgeSource<'a> {
     /// A source over `formula`, whose occurrence lists `occurrences` are,
-    /// keeping its bisections in `bisections` when there is one.
+    /// keeping its bisections in `bisections`.
     pub(super) fn new(
         formula: &'a CnfFormula,
         occurrences: &'a [Vec<u32>],
-        bisections: Option<&'a BisectionMemo>,
+        bisections: &'a BisectionMemo,
     ) -> Self {
         HyperedgeSource {
             formula,
@@ -59,24 +59,16 @@ impl<'a> HyperedgeSource<'a> {
     }
 
     /// The balanced bisection of `hyperedges` over `num_vertices` items, from
-    /// the memo when there is one.
+    /// the memo.
     fn bisect(&self, num_vertices: usize, hyperedges: Vec<Vec<u32>>, effort_scale: f64) -> Vec<u8> {
         let dials = super::super::BisectDials {
             imbalance: super::super::IMBALANCE_BALANCED,
             base_seed: 0,
             deadline: None,
         };
-        match self.bisections {
-            Some(memo) => memo.bisect(num_vertices, hyperedges, dials, effort_scale),
-            None => super::super::multilevel_hg_bisect::multilevel_hg_bisect(
-                num_vertices,
-                &hyperedges,
-                None,
-                dials,
-                effort_scale,
-            ),
-        }
-        .expect("internally built hypergraph bisection input is valid")
+        self.bisections
+            .bisect(num_vertices, hyperedges, dials, effort_scale)
+            .expect("internally built hypergraph bisection input is valid")
     }
 
     /// The hyperedges joining the items `members` names, as positions in
@@ -202,10 +194,11 @@ fn greedy_gain_bisect(members: &[usize], weights: &[Vec<(usize, u32)>]) -> Vec<b
 }
 
 /// Combine items using multilevel hypergraph bisection: clauses touching ≥2
-/// items become hyperedges for the multilevel partitioner. Falls back to
-/// [`VtreeArena::combine_balanced`] for 3 or fewer items, a length-mismatched
-/// `item_vars`, or no hyperedges. `effort_scale` is the bisector's
-/// construction-effort multiplier (see [`crate::budget::vtree_effort_scale`]).
+/// items become hyperedges for the multilevel partitioner. `item_vars[i]` holds
+/// the variables under `items[i]`. Falls back to
+/// [`VtreeArena::combine_balanced`] for 3 or fewer items or no hyperedges.
+/// `effort_scale` is the bisector's construction-effort multiplier (see
+/// [`crate::budget::vtree_effort_scale`]).
 pub(super) fn combine_hypergraph_bisect(
     items: &[VtreeIdx],
     item_vars: &[Vec<u32>],
@@ -213,9 +206,6 @@ pub(super) fn combine_hypergraph_bisect(
     effort_scale: f64,
     nodes: &mut VtreeArena,
 ) -> VtreeIdx {
-    if item_vars.len() != items.len() {
-        return nodes.combine_balanced(items);
-    }
     let members: Vec<usize> = (0..items.len()).collect();
     bisect_members(&members, items, item_vars, source, effort_scale, nodes)
 }

@@ -35,8 +35,7 @@ use builders::{
 use parse::unknown_vtree_type;
 
 pub(crate) use parse::{
-    BALANCED_SPEC, ParsedSpec, VtreeBase, one_of, parse_vtree_spec, spec_has_candidates,
-    spec_string,
+    ParsedSpec, VtreeBase, one_of, parse_vtree_spec, spec_has_candidates, spec_string,
 };
 pub use parse::{
     SpecParamDoc, is_structural_spec, spec_param_docs, validate_vtree_spec, vtree_spec_bases,

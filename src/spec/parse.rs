@@ -41,8 +41,8 @@ use vocabulary::{
 
 pub use vocabulary::vtree_spec_bases;
 pub(crate) use vocabulary::{
-    BALANCED_SPEC, VtreeBase, baseline_spec_names, classify_base, decomposition_spec_names,
-    spec_has_candidates, standalone_spec_names,
+    VtreeBase, baseline_spec_names, classify_base, decomposition_spec_names, spec_has_candidates,
+    standalone_spec_names,
 };
 
 /// The `dim=` range, spelled once from the constant the layout enforces.

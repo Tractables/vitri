@@ -257,7 +257,6 @@ pub(crate) fn vtree_from_force(
         };
         return Ok(crate::component::graft_with_free_vars(
             &components,
-            &named,
             formula.num_vars(),
         ));
     }

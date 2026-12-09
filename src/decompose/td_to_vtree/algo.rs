@@ -139,14 +139,16 @@ impl<'a> Converter<'a> {
     }
 
     fn hyperedge_source_for(&self, binarize: Binarization) -> Option<HyperedgeSource<'_>> {
+        // A search with a formula always has a memo to keep bisections in.
         self.input
             .formula
+            .zip(self.bisections)
             .filter(|_| binarize == Binarization::Hypergraph)
-            .map(|f| {
+            .map(|(f, bisections)| {
                 HyperedgeSource::new(
                     f,
                     self.occurrences.get_or_init(|| clause_occurrences(f)),
-                    self.bisections,
+                    bisections,
                 )
             })
     }
