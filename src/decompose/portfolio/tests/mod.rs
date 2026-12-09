@@ -4,6 +4,7 @@
 mod candidate;
 mod driver;
 mod ranker;
+mod select;
 mod skip;
 
 use crate::candidates::CandidateRankMetric;

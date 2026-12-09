@@ -3,7 +3,7 @@
 
 use crate::cnf::CnfFormula;
 use crate::decompose::portfolio::catalog::{CatalogEntry, Inputs, RunState};
-use crate::decompose::portfolio::driver::{PORTFOLIO_ITERS, PORTFOLIO_STEPS};
+use crate::decompose::portfolio::walk::{PORTFOLIO_ITERS, PORTFOLIO_STEPS};
 use crate::decompose::{
     ConversionRequest, Reading, SelectionCtx, TdConversion, TreeDecomposition, convert_td,
 };

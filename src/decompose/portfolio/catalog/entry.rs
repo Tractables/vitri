@@ -2,7 +2,7 @@
 //! its rows point at.
 //!
 //! A row names a construction and builds it.
-//! The table itself is in [`driver`](super::super::driver), which walks it.
+//! The table itself is in [`table`](super::table).
 
 use crate::decompose::{GraphKind, TdConversion, convert_td};
 
