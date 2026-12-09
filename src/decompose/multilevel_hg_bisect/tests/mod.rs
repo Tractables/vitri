@@ -12,6 +12,7 @@ fn an_invalid_hypergraph_imbalance_returns_the_backend_error() {
             base_seed: 0,
             deadline: None,
         },
+        1.0,
     )
     .expect_err("the imbalance exceeds one half");
 
@@ -57,7 +58,7 @@ fn a_bisection_memo_returns_and_charges_what_a_direct_bisection_does() {
     let memo = BisectionMemo::default();
     for round in 0..2 {
         for (index, (n, edges)) in hypergraphs.iter().enumerate() {
-            let direct = charged(&|| multilevel_hg_bisect(*n, edges, None, dials).unwrap());
+            let direct = charged(&|| multilevel_hg_bisect(*n, edges, None, dials, 1.0).unwrap());
             let kept = charged(&|| memo.bisect(*n, edges.clone(), dials).unwrap());
             assert_eq!(kept, direct, "hypergraph {index}, round {round}");
         }
