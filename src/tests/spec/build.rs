@@ -35,6 +35,7 @@ fn every_name_the_crate_advertises_validates_and_builds() {
             spec: &parse_ok(spec),
             ctx: &SelectionCtx::plain(),
             limits: &BuildLimits::default(),
+            part: Part::Whole,
         })
         .unwrap_or_else(|e| panic!("{spec} is advertised and must build: {e}"))
         .vtree;
@@ -56,6 +57,7 @@ fn spec_dispatch_builds_the_force_specs() {
             spec: &parse_ok(spec),
             ctx: &SelectionCtx::plain(),
             limits: &BuildLimits::default(),
+            part: Part::Whole,
         })
         .unwrap_or_else(|e| panic!("{spec} must build: {e}"))
         .vtree;
@@ -64,6 +66,7 @@ fn spec_dispatch_builds_the_force_specs() {
             spec: &parse_ok(spec),
             ctx: &SelectionCtx::plain(),
             limits: &BuildLimits::default(),
+            part: Part::Whole,
         })
         .unwrap_or_else(|e| panic!("{spec} must build: {e}"))
         .vtree;
@@ -92,6 +95,7 @@ fn spec_dispatch_builds_a_flowcutter_reading() {
         spec: &parse_ok(spec),
         ctx: &SelectionCtx::plain(),
         limits: &BuildLimits::default(),
+        part: Part::Whole,
     })
     .unwrap_or_else(|e| panic!("{spec} must build: {e}"))
     .vtree;
@@ -122,6 +126,7 @@ fn an_unknown_base_fails_validation_and_build() {
         spec: &parse_ok("nonsense"),
         ctx: &SelectionCtx::plain(),
         limits: &BuildLimits::default(),
+        part: Part::Whole,
     })
     .map(|_| ())
     .expect_err("an unknown base cannot build")
@@ -145,6 +150,7 @@ fn the_minfill_spec_is_the_internal_minfill() {
         spec: &parse_ok("minfill-primal"),
         ctx: &SelectionCtx::plain(),
         limits: &BuildLimits::default(),
+        part: Part::Whole,
     })
     .expect("the minfill-primal spec must build")
     .vtree;
@@ -177,6 +183,7 @@ fn spec_dispatch_builds_every_elimination_spec() {
                 spec: &parse_ok(&spec),
                 ctx: &SelectionCtx::plain(),
                 limits: &BuildLimits::default(),
+                part: Part::Whole,
             })
             .unwrap_or_else(|e| panic!("{spec} must build: {e}"))
             .vtree;
@@ -204,6 +211,7 @@ fn the_retired_per_order_spelling_is_rejected() {
             spec: &parse_ok(spec),
             ctx: &SelectionCtx::plain(),
             limits: &BuildLimits::default(),
+            part: Part::Whole,
         })
         .map(|_| ())
         .expect_err("the retired spelling cannot build")
@@ -235,6 +243,7 @@ fn spec_dispatch_builds_all_simple_specs() {
             spec: &parse_ok(spec),
             ctx: &SelectionCtx::plain(),
             limits: &BuildLimits::default(),
+            part: Part::Whole,
         })
         .unwrap_or_else(|e| panic!("{spec} must build: {e}"))
         .vtree;
@@ -261,6 +270,7 @@ fn the_unrefined_goatd_spelling_builds_the_unrefined_construction() {
         spec: &parse_ok(spec),
         ctx: &SelectionCtx::plain(),
         limits: &BuildLimits::default(),
+        part: Part::Whole,
     })
     .unwrap_or_else(|e| panic!("{spec} must build: {e}"))
     .vtree;
@@ -305,6 +315,7 @@ fn a_conversion_key_written_on_an_elimination_spec_changes_the_tree_it_builds() 
             spec: &parse_ok(spec),
             ctx: &SelectionCtx::plain(),
             limits: &BuildLimits::default(),
+            part: Part::Whole,
         })
         .unwrap_or_else(|e| panic!("{spec} must build: {e}"))
         .vtree

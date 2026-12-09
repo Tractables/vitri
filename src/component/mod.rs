@@ -46,7 +46,7 @@ use crate::decompose::{BuildLimits, SelectionCtx};
 use crate::diagnostics::diag;
 use crate::error::VitriError;
 use crate::spec::{
-    BuildRequest, SelectionRecord, VtreeArtifacts, VtreeBase, build_one_vtree_artifacts,
+    BuildRequest, Part, SelectionRecord, VtreeArtifacts, VtreeBase, build_one_vtree_artifacts,
     parse_vtree_spec,
 };
 
@@ -327,6 +327,7 @@ pub(crate) fn build_vtree_anchored(
         spec: &parsed,
         ctx: selection,
         limits: &limits,
+        part: Part::Whole,
     };
     let learned = config
         .model_order(projected)
@@ -559,13 +560,10 @@ pub(crate) fn build_vtree_split(
         return build_per_component(req, &comps, learned);
     }
 
-    // Nothing was split, so the portfolio's pick line is about the whole
-    // formula.
-    crate::score::agg::set_component(None);
     let mut built = build_one_vtree_artifacts(req)?;
     if let Some(learned) = learned {
         let clauses = req.formula.clauses().len();
-        learned.offer("whole formula", req.formula, clauses, clauses, &mut built);
+        learned.offer(req.part, req.formula, clauses, clauses, &mut built);
     }
     Ok(VtreeBuild {
         vtree: built.vtree,
@@ -607,13 +605,12 @@ fn build_per_component(
     let mut cache = ComponentCache::default();
     let mut clauses_left: usize = comps.iter().map(|c| c.len()).sum();
     for (index, comp_indices) in comps.iter().enumerate() {
-        // Which component the portfolio's pick line is about. This numbering
-        // is the one the written `components/compNNN` files carry, since both
-        // walk `comps` in order.
-        crate::score::agg::set_component(Some(index));
+        let req = BuildRequest {
+            part: Part::Component(index),
+            ..req
+        };
         let learned = learned.map(|learned| LearnedTurn {
             learned,
-            index,
             clauses: comp_indices.len(),
             clauses_left,
         });
@@ -694,12 +691,11 @@ struct ComponentCache {
     hits: usize,
 }
 
-/// One component's turn at the learned trees' allowance: component `index`,
-/// with `clauses` of the `clauses_left` clauses still to be built over.
+/// One component's turn at the learned trees' allowance, with `clauses` of
+/// the `clauses_left` clauses still to be built over.
 #[derive(Clone, Copy)]
 struct LearnedTurn<'a> {
     learned: &'a Learned<'a>,
-    index: usize,
     clauses: usize,
     clauses_left: usize,
 }
@@ -743,7 +739,7 @@ fn build_or_reuse_component_artifacts(
         build_uncached_component_artifacts(sub_formula, local_show, req, comp_deadline, tiny)?;
     if let Some(turn) = learned {
         turn.learned.offer(
-            &format!("component {}", turn.index),
+            req.part,
             sub_formula,
             turn.clauses,
             turn.clauses_left,
@@ -794,6 +790,7 @@ fn build_uncached_component_artifacts(
             spec: req.spec,
             ctx: &comp_ctx,
             limits: &comp_limits,
+            part: req.part,
         })
     }
 }

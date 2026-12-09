@@ -28,8 +28,7 @@ use crate::decompose::{BuildLimits, GraphKind, SelectionCtx, SelectionObjective,
 use crate::diagnostics::diag;
 use crate::error::VitriError;
 use crate::score::VtreeScores;
-use crate::score::agg::component_label;
-use crate::spec::{SelectionRecord, VtreeArtifacts};
+use crate::spec::{Part, SelectionRecord, VtreeArtifacts};
 use std::sync::Arc;
 
 use super::catalog::{
@@ -87,10 +86,11 @@ impl Selection {
 }
 
 /// The position of the candidate `rule` selects, `None` when there is none.
-pub(super) fn select(cands: &[ScoredCandidate], rule: Selection) -> Option<usize> {
+/// `part` names the part of the formula in the line the ranker reports.
+pub(super) fn select(cands: &[ScoredCandidate], rule: Selection, part: Part) -> Option<usize> {
     match rule {
         Selection::Cost => greedy_index(cands.iter().map(|c| c.stats.cost)),
-        Selection::Ranked { margin } => select_agg(cands, margin),
+        Selection::Ranked { margin } => select_agg(cands, margin, part),
         Selection::PeakBand { tolerance } => select_peak_band(cands, tolerance),
     }
 }
@@ -138,7 +138,11 @@ fn ranker_field(cands: &[ScoredCandidate], margin: Option<f64>) -> Option<(usize
 /// The ranker's pick, and the diagnostics line that reports it against the
 /// cost's, so a run under a trace is readable for moved picks. A field of one
 /// is the cost pick, and the ranker has scored nothing.
-pub(super) fn select_agg(cands: &[ScoredCandidate], margin: Option<f64>) -> Option<usize> {
+pub(super) fn select_agg(
+    cands: &[ScoredCandidate],
+    margin: Option<f64>,
+    part: Part,
+) -> Option<usize> {
     let agg_of = |c: &ScoredCandidate| c.agg.as_ref().and_then(crate::score::agg::AggScore::scalar);
     let (at_cost, field) = ranker_field(cands, margin)?;
     let k = field.iter().filter(|&&e| e).count();
@@ -160,9 +164,8 @@ pub(super) fn select_agg(cands: &[ScoredCandidate], margin: Option<f64>) -> Opti
     let picked = &cands[at];
     let by_cost = &cands[at_cost];
     crate::diagnostics::diag!(
-        "[agg-pick] {component} picked {pspec} agg={pagg} cost={pcost:.6} \
+        "[agg-pick] {part} picked {pspec} agg={pagg} cost={pcost:.6} \
          margin={margin} eligible={k}/{n} ; cost pick {cspec} agg={cagg} cost={ccost:.6}",
-        component = component_label(),
         pspec = candidate_spec(picked.name, picked.param),
         pagg = shown(picked),
         pcost = picked.stats.cost,
@@ -296,6 +299,7 @@ fn flowcutter_effort(effort_scale: f64) -> (i64, i32) {
 fn ranker_for(
     ctx: &SelectionCtx,
     peak_mode: bool,
+    part: Part,
 ) -> Result<(Option<Arc<crate::score::agg::AggModel>>, Option<f64>), VitriError> {
     let loaded = crate::score::agg::load(&ctx.portfolio.ranker)?;
     let margin = if loaded.is_some() {
@@ -304,10 +308,7 @@ fn ranker_for(
         None
     };
     if peak_mode && loaded.is_some() {
-        diag!(
-            "[agg-pick] {} projected selection; the ranker does not decide this component",
-            component_label(),
-        );
+        diag!("[agg-pick] {part} projected selection; the ranker does not decide this component",);
     }
     Ok((loaded, margin))
 }
@@ -324,6 +325,7 @@ pub(crate) fn vtree_from_portfolio(
     reading: crate::decompose::Reading,
     ctx: &SelectionCtx,
     limits: &BuildLimits,
+    part: Part,
 ) -> Result<VtreeArtifacts, VitriError> {
     let num_vars = formula.num_vars();
     if num_vars == 0 {
@@ -340,7 +342,7 @@ pub(crate) fn vtree_from_portfolio(
     let t_build_real = std::time::Instant::now();
     let peak_mode = ctx.objective.is_peak();
 
-    let (loaded_agg, agg_margin) = ranker_for(ctx, peak_mode)?;
+    let (loaded_agg, agg_margin) = ranker_for(ctx, peak_mode, part)?;
     let score_agg = (!peak_mode).then_some(loaded_agg.as_deref()).flatten();
     let rule = if peak_mode {
         Selection::PeakBand {
@@ -376,7 +378,7 @@ pub(crate) fn vtree_from_portfolio(
     {
         score_ranked_candidates(model, &inp, &mut cands);
     }
-    let winner = select(&cands, rule);
+    let winner = select(&cands, rule, part);
 
     finish_portfolio_run(
         cands,

@@ -489,34 +489,5 @@ fn margin_from_value(raw: Option<&str>, ranker_on: bool) -> Result<Option<f64>, 
     Ok(Some(margin))
 }
 
-// ---------------------------------------------------------------------------
-// Which component the pick line is about
-// ---------------------------------------------------------------------------
-
-thread_local! {
-    /// Which independent component the build is on, as
-    /// [`crate::component::build_vtree_split`] numbers them — which is the same
-    /// numbering the written `components/compNNN` files carry. The library has
-    /// no component identity of its own, and the pick line has to be joinable
-    /// to an offline table by component, so the loop that splits the formula
-    /// records the number here; the whole-formula path resets it.
-    static COMPONENT: std::cell::Cell<Option<usize>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// Record which component the build about to run is on; `None` for a build over
-/// a whole formula that was never split.
-pub(crate) fn set_component(index: Option<usize>) {
-    COMPONENT.with(|slot| slot.set(index));
-}
-
-/// What the pick line calls the component it is about.
-pub(crate) fn component_label() -> String {
-    COMPONENT.with(|slot| match slot.get() {
-        Some(index) => format!("comp{index:03}"),
-        None => "whole".to_string(),
-    })
-}
-
 #[cfg(test)]
 mod tests;

@@ -13,6 +13,7 @@ use crate::decompose::portfolio::catalog::run::{GOATD_BUDGET_FLOOR_MS, LATER_FLO
 use crate::decompose::portfolio::driver::*;
 use crate::score::VtreeScores;
 use crate::score::agg::AggScore;
+use crate::spec::Part;
 use crate::vtree::Vtree;
 use std::sync::Arc;
 
@@ -30,6 +31,7 @@ fn build_standalone_spec(formula: &crate::cnf::CnfFormula, spec: &str) -> Arc<Vt
         spec: &parsed,
         ctx: &SelectionCtx::plain(),
         limits: &BuildLimits::default(),
+        part: Part::Whole,
     })
     .unwrap_or_else(|e| panic!("{spec} must build: {e}"))
     .vtree
@@ -44,8 +46,14 @@ fn peak_mode_selection_pin() {
     ctx.goatd.polishing = crate::decompose::GoatdPolishing::legacy(true, true);
     ctx.portfolio.skip = Vec::new();
     // Same portfolio params as the `portfolio` spec builds with.
-    let built = vtree_from_portfolio(&formula, Reading::default(), &ctx, &BuildLimits::default())
-        .expect("portfolio");
+    let built = vtree_from_portfolio(
+        &formula,
+        Reading::default(),
+        &ctx,
+        &BuildLimits::default(),
+        Part::Whole,
+    )
+    .expect("portfolio");
     assert_eq!(
         built.selection.winning_spec.as_deref(),
         Some("goatd-incidence"),
@@ -83,6 +91,7 @@ fn an_expired_deadline_still_builds_a_minfill_tree() {
         Reading::default(),
         &SelectionCtx::plain(),
         &limits,
+        Part::Whole,
     )
     .expect("a spent deadline must still hand back a vtree");
     assert_eq!(
@@ -113,14 +122,19 @@ fn a_generous_deadline_preserves_the_fixed_schedule_candidates() {
     let formula = budget_fixture();
     let mut ctx = SelectionCtx::plain();
     ctx.portfolio.skip.push("goatd-incidence");
-    let unbounded =
-        vtree_from_portfolio(&formula, Reading::default(), &ctx, &BuildLimits::default())
-            .expect("portfolio (no deadline)");
+    let unbounded = vtree_from_portfolio(
+        &formula,
+        Reading::default(),
+        &ctx,
+        &BuildLimits::default(),
+        Part::Whole,
+    )
+    .expect("portfolio (no deadline)");
     let limits = BuildLimits {
         deadline: Some(Instant::now() + Duration::from_secs(3600)),
         ..BuildLimits::default()
     };
-    let bounded = vtree_from_portfolio(&formula, Reading::default(), &ctx, &limits)
+    let bounded = vtree_from_portfolio(&formula, Reading::default(), &ctx, &limits, Part::Whole)
         .expect("portfolio (generous deadline)");
     assert_eq!(
         bounded.selection.winning_spec, unbounded.selection.winning_spec,
@@ -175,14 +189,14 @@ fn the_aggregate_ranker_picks_against_the_cost_and_only_when_it_is_on() {
     let mut wide = sc(10.0, 2.0, 35.2466, "flowcutter-primal");
     wide.agg = Some(AggScore::Scalar(51.25));
     let cands = vec![cheap, wide];
-    let ranked = |margin| select(&cands, Selection::Ranked { margin });
+    let ranked = |margin| select(&cands, Selection::Ranked { margin }, Part::Whole);
     assert_eq!(ranked(None), Some(1));
     // The two costs are 1.28 apart.
     assert_eq!(ranked(Some(0.5)), Some(0));
     assert_eq!(ranked(Some(2.0)), Some(1));
     // Off, the cost decides and nothing else.
     assert_eq!(
-        select(&cands, Selection::Cost),
+        select(&cands, Selection::Cost, Part::Whole),
         Some(0),
         "the cost pick is the first candidate",
     );
@@ -198,8 +212,8 @@ fn the_cost_rule_takes_the_first_of_the_lowest() {
         sc(10.0, 1.0, 31.0, "tighter_but_costlier"),
         sc(10.0, 9.0, 30.0, "tied_later"),
     ];
-    assert_eq!(select(&cands, Selection::Cost), Some(0));
-    assert_eq!(select(&[], Selection::Cost), None);
+    assert_eq!(select(&cands, Selection::Cost, Part::Whole), Some(0));
+    assert_eq!(select(&[], Selection::Cost, Part::Whole), None);
 }
 
 /// Band selection: among candidates within the peak band it picks minimum
@@ -213,7 +227,7 @@ fn the_peak_band_takes_the_tightest_spread_within_the_band() {
         sc(11.0, 4.0, 100.0, "in_lo_stddev"), // in band (11.0 <= 11.0), lower stddev → winner
         sc(20.0, 1.0, 100.0, "out_lowest"),   // out of band; lowest stddev but excluded
     ];
-    let pick = select(&cands, Selection::PeakBand { tolerance: 0.10 });
+    let pick = select(&cands, Selection::PeakBand { tolerance: 0.10 }, Part::Whole);
     assert_eq!(
         pick.map(|at| cands[at].name),
         Some("in_lo_stddev"),
