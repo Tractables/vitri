@@ -1,9 +1,9 @@
 //! Preprocessing pipelines.
 //!
-//! A pipeline is a `&[Stage]` list run by the single
+//! A pipeline is a `&[Pass]` list run by the single
 //! [`run_pipeline_with_meter`] driver, which owns what each composition would
 //! otherwise repeat: the UNSAT early-exit, the stats merge, the deadline
-//! threading. The simplification algorithms live in the [`Stage`] bodies, never
+//! threading. The simplification algorithms live in the [`Pass`] bodies, never
 //! hand-stitched into the wrappers.
 //!
 //! Two wrappers name lists. [`preprocess_eq_iter_with_mapping_and_meter`] — the
@@ -12,7 +12,7 @@
 //! the simplified formula, stats, and an optional [`equivalence::EquivMapping`]
 //! for equivalence-aware vtree construction.
 //! `backbone_pipeline::preprocess_backbone_eq_iter_with_meter` runs
-//! `[Tarjan, Probe]` and chains that wrapper afterwards; its `Probe` stage body
+//! `[Tarjan, Probe]` and chains that wrapper afterwards; its `Probe` pass body
 //! lives in `backbone_pipeline.rs` (see that module's doc).
 
 use super::cadical;
@@ -20,7 +20,7 @@ use super::equivalence;
 use crate::cnf::{Clause, CnfFormula, Literal};
 use crate::diagnostics::diag;
 
-/// What one stage, or a whole pipeline, did to the clause set — the counts the
+/// What one pass, or a whole pipeline, did to the clause set — the counts the
 /// run's preprocessing summary is written from.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PreprocessStats {
@@ -34,7 +34,7 @@ pub(crate) struct PreprocessStats {
 /// from. They are always measured together, over the same clauses, so they
 /// travel as one value.
 ///
-/// `pub(super)` so stage bodies in sibling modules (e.g. `backbone_pipeline`'s
+/// `pub(super)` so pass bodies in sibling modules (e.g. `backbone_pipeline`'s
 /// `Probe` body) share this ONE definition instead of duplicating it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ClauseCounts {
@@ -76,66 +76,66 @@ pub(super) fn unsat_stats(before: ClauseCounts, forced_vars: usize) -> Preproces
 }
 
 // ===========================================================================
-// The `Stage` enum + the single `run_pipeline` driver.
+// The `Pass` enum + the single `run_pipeline` driver.
 // ===========================================================================
 
-/// One preprocessing stage: consumes a formula, returns a further-reduced one
-/// as a [`StageOutcome`]. The unit of stats, UNSAT-exit, and deadline handling.
+/// One preprocessing pass: consumes a formula, returns a further-reduced one
+/// as a [`PassResult`]. The unit of stats, UNSAT-exit, and deadline handling.
 ///
 /// New behavior = a new variant in this ONE file, exhaustively matched by
-/// [`run_stage`] — no forked pipeline copies.
-pub(super) enum Stage {
+/// [`run_pass`] — no forked pipeline copies.
+pub(super) enum Pass {
     /// SCC literal-equivalence extraction. Free (no SAT solve), UNSAT when a
     /// variable is equivalent to its own negation. Stats-neutral — see
-    /// [`stage_tarjan`] for why.
+    /// [`tarjan_pass`] for why.
     Tarjan,
     /// Freeze-only CaDiCaL simplification of every variable, UNSAT on empty
-    /// clause. Deadline-only bounding — see [`stage_cadical_simplify`].
+    /// clause. Deadline-only bounding — see [`cadical_simplify_pass`].
     CadicalSimplify,
     /// Unified SAT probing (`ProbeEngine`, ONE CaDiCaL session): backbone probing,
     /// backbone-unit injection + unit propagation, a post-backbone Tarjan pass,
-    /// then SAT equivalence probing. The four are internal to this ONE stage
+    /// then SAT equivalence probing. The four are internal to this ONE pass
     /// because splitting them into separate list entries would force
     /// solver-session state through the pipeline driver. `backbone`/`equiv` are
     /// the two internal phase budgets — see
-    /// [`super::backbone_pipeline::stage_probe`] for the clamping rule. The
-    /// stage input is what a preceding [`Stage::Tarjan`] produced.
-    /// Body: [`super::backbone_pipeline::stage_probe`].
+    /// [`super::backbone_pipeline::probe_pass`] for the clamping rule. The
+    /// pass input is what a preceding [`Pass::Tarjan`] produced.
+    /// Body: [`super::backbone_pipeline::probe_pass`].
     Probe {
         backbone: std::time::Duration,
         equiv: Option<std::time::Duration>,
     },
 }
 
-/// The result of running one [`Stage`]. Uniform across stages so the pipeline
-/// driver can merge/early-exit without knowing which stage produced it.
-pub(super) struct StageOutcome {
-    /// The further-reduced formula. Every stage here is count-neutral — the
+/// The result of running one [`Pass`]. Uniform across passes so the pipeline
+/// driver can merge/early-exit without knowing which pass produced it.
+pub(super) struct PassResult {
+    /// The further-reduced formula. Every pass here is count-neutral — the
     /// equivalence reduction rides `mapping`, the free-variable lift rides
-    /// `simplify.rs` — so a stage hands back a formula and nothing else about
+    /// `simplify.rs` — so a pass hands back a formula and nothing else about
     /// the count.
     pub formula: CnfFormula,
-    /// Per-stage stats; the pipeline driver folds these into one
+    /// Per-pass stats; the pipeline driver folds these into one
     /// [`PreprocessStats`].
     pub stats: PreprocessStats,
     /// When set, the formula is UNSAT and the pipeline driver stops executing
-    /// stages.
+    /// passes.
     pub unsat: bool,
     /// Vtree-usable equivalence mapping; the pipeline driver keeps
     /// last-writer-wins.
-    /// `None` for stages that emit no mapping (e.g. `CadicalSimplify`).
+    /// `None` for passes that emit no mapping (e.g. `CadicalSimplify`).
     pub mapping: Option<equivalence::EquivMapping>,
-    /// Backbone/equiv probing stats; last-writer-wins. `None` for stages that do
+    /// Backbone/equiv probing stats; last-writer-wins. `None` for passes that do
     /// no probing.
     pub backbone: Option<super::BackboneStats>,
 }
 
-impl StageOutcome {
-    /// The outcome of a stage that derived a contradiction: `formula` is the
-    /// refutation it reports. No stage runs after one, so there is no mapping
+impl PassResult {
+    /// The outcome of a pass that derived a contradiction: `formula` is the
+    /// refutation it reports. No pass runs after one, so there is no mapping
     /// to carry and nothing left to carry it to.
     pub(super) fn refuted(formula: CnfFormula, stats: PreprocessStats) -> Self {
-        StageOutcome {
+        PassResult {
             formula,
             stats,
             unsat: true,
@@ -144,7 +144,7 @@ impl StageOutcome {
         }
     }
 
-    /// Attach the probing counts a stage had already collected when it returned.
+    /// Attach the probing counts a pass had already collected when it returned.
     pub(super) fn with_backbone(mut self, backbone: super::BackboneStats) -> Self {
         self.backbone = Some(backbone);
         self
@@ -158,23 +158,23 @@ impl StageOutcome {
 /// which re-derives its stats against its own input rather than handing this
 /// one on, but reports them in the same four slots.
 pub(crate) struct PipelineOutput {
-    /// The reduced formula after the last stage that ran.
+    /// The reduced formula after the last pass that ran.
     pub formula: CnfFormula,
-    /// Every stage's stats folded into one, by `merge_stats`:
-    /// `original_clauses` from the FIRST stage's input, the rest summed.
+    /// Every pass's stats folded into one, by `merge_stats`:
+    /// `original_clauses` from the FIRST pass's input, the rest summed.
     pub stats: PreprocessStats,
     /// The variable renaming to compose back to the input numbering, carried
-    /// from the last stage that produced one. `None` if no stage did.
+    /// from the last pass that produced one. `None` if no pass did.
     pub mapping: Option<equivalence::EquivMapping>,
-    /// Backbone / equivalence probing counters from the last stage that
+    /// Backbone / equivalence probing counters from the last pass that
     /// probed. `None` if none did.
     pub backbone: Option<super::BackboneStats>,
 }
 
-/// Fold one stage's stats into the running total — the ONE cross-stage merge
-/// site (the per-stage `diff_stats`/`unsat_stats` build a single stage's
+/// Fold one pass's stats into the running total — the ONE cross-pass merge
+/// site (the per-pass `diff_stats`/`unsat_stats` build a single pass's
 /// numbers; this composes them): `original_clauses` is pinned to the FIRST
-/// stage's input, the rest sum.
+/// pass's input, the rest sum.
 fn merge_stats(acc: Option<PreprocessStats>, next: PreprocessStats) -> PreprocessStats {
     match acc {
         None => next,
@@ -187,40 +187,40 @@ fn merge_stats(acc: Option<PreprocessStats>, next: PreprocessStats) -> Preproces
     }
 }
 
-/// Dispatch one [`Stage`] against the current formula. Exhaustive over `Stage`;
+/// Dispatch one [`Pass`] against the current formula. Exhaustive over `Pass`;
 /// each new variant lands its body here (or in a helper it calls). `deadline`
-/// is threaded to every stage for a final shape — `Tarjan` ignores it.
-fn run_stage(
-    stage: &Stage,
+/// is threaded to every pass for a final shape — `Tarjan` ignores it.
+fn run_pass(
+    pass: &Pass,
     formula: &CnfFormula,
     deadline: Option<std::time::Instant>,
     meter: &mut super::meter::PreprocessMeter,
-) -> StageOutcome {
-    match stage {
-        Stage::Tarjan => stage_tarjan(formula),
-        Stage::CadicalSimplify => stage_cadical_simplify(formula, deadline, meter),
-        Stage::Probe { backbone, equiv } => {
-            super::backbone_pipeline::stage_probe(formula, *backbone, *equiv, deadline, meter)
+) -> PassResult {
+    match pass {
+        Pass::Tarjan => tarjan_pass(formula),
+        Pass::CadicalSimplify => cadical_simplify_pass(formula, deadline, meter),
+        Pass::Probe { backbone, equiv } => {
+            super::backbone_pipeline::probe_pass(formula, *backbone, *equiv, deadline, meter)
         }
     }
 }
 
-/// `Stage::Tarjan` body — the exact former equivalence-extraction step
+/// `Pass::Tarjan` body — the exact former equivalence-extraction step
 /// (`equivalence::extract_equivalences_with_mapping`): substitute each SCC
 /// equivalence class by a representative, emit the vtree-usable `mapping`, and
 /// UNSAT-exit when a variable is equivalent to its own negation.
 ///
 /// **Neutral stats:** the equivalence reduction never appears in the
 /// clause/literal counters — it is carried by `mapping` and applied at
-/// vtree/TDD-expansion time — so this stage contributes zero
+/// vtree/TDD-expansion time — so this pass contributes zero
 /// eliminated/shortened/forced and pins `original_clauses` to its OUTPUT clause
 /// count, the formula CaDiCaL actually consumes. That makes the merged
 /// `original_clauses` CaDiCaL's own baseline. Free (no SAT solve).
-fn stage_tarjan(formula: &CnfFormula) -> StageOutcome {
+fn tarjan_pass(formula: &CnfFormula) -> PassResult {
     let (eq_result, mapping) = equivalence::extract_equivalences_with_mapping(formula);
 
     if eq_result.is_unsat {
-        return StageOutcome::refuted(
+        return PassResult::refuted(
             eq_result.formula,
             unsat_stats(ClauseCounts::of(formula.clauses()), 0),
         );
@@ -239,7 +239,7 @@ fn stage_tarjan(formula: &CnfFormula) -> StageOutcome {
         original_clauses: eq_result.formula.clauses().len(),
         ..Default::default()
     };
-    StageOutcome {
+    PassResult {
         formula: eq_result.formula,
         stats,
         unsat: false,
@@ -248,18 +248,18 @@ fn stage_tarjan(formula: &CnfFormula) -> StageOutcome {
     }
 }
 
-/// `Stage::CadicalSimplify` body: freeze-only CaDiCaL simplification of every
+/// `Pass::CadicalSimplify` body: freeze-only CaDiCaL simplification of every
 /// variable
 /// (`cadical::preprocess_cadical_with_meter(formula, 3, deadline, meter)`),
 /// UNSAT-exit on empty
 /// clause, diff stats otherwise. Deadline-only bounding: `deadline` is threaded
 /// straight into `preprocess_cadical_with_meter`, which clamps to the remaining
 /// budget (`None` = unbounded). No own budget.
-fn stage_cadical_simplify(
+fn cadical_simplify_pass(
     formula: &CnfFormula,
     deadline: Option<std::time::Instant>,
     meter: &mut super::meter::PreprocessMeter,
-) -> StageOutcome {
+) -> PassResult {
     let before = ClauseCounts::of(formula.clauses());
 
     let (result, forced_count) =
@@ -267,14 +267,14 @@ fn stage_cadical_simplify(
 
     // Empty clause signals UNSAT (via `traverse_clauses`).
     if result.is_refuted() {
-        return StageOutcome::refuted(
+        return PassResult::refuted(
             CnfFormula::contradiction(formula.num_vars()),
             unsat_stats(before, forced_count),
         );
     }
 
     let stats = diff_stats(before, ClauseCounts::of(result.clauses()), forced_count);
-    StageOutcome {
+    PassResult {
         formula: result,
         stats,
         unsat: false,
@@ -283,32 +283,32 @@ fn stage_cadical_simplify(
     }
 }
 
-/// The ONE pipeline driver: run `stages` in order against `formula`, owning the
-/// cross-stage obligations exactly once.
+/// The ONE pipeline driver: run `passes` in order against `formula`, owning the
+/// cross-pass obligations exactly once.
 ///
-/// - **Per-stage dispatch** via [`run_stage`].
+/// - **Per-pass dispatch** via [`run_pass`].
 /// - **UNSAT early-exit:** the first `outcome.unsat` stops execution; the unsat
-///   formula + stats-merged-so-far are returned (later stages do not run).
+///   formula + stats-merged-so-far are returned (later passes do not run).
 /// - **Stats merge:** a single fold through [`merge_stats`].
-/// - **Mapping / backbone:** last-writer-wins across stages.
-/// - **Deadline threading:** `deadline` is passed to every stage; free stages
+/// - **Mapping / backbone:** last-writer-wins across passes.
+/// - **Deadline threading:** `deadline` is passed to every pass; free passes
 ///   ignore it.
 pub(super) fn run_pipeline_with_meter(
     formula: &CnfFormula,
-    stages: &[Stage],
+    passes: &[Pass],
     deadline: Option<std::time::Instant>,
     meter: &mut super::meter::PreprocessMeter,
 ) -> PipelineOutput {
     // `None` while still pointing at the caller's input (avoids cloning it);
-    // becomes `Some(reduced)` after the first stage consumes it.
+    // becomes `Some(reduced)` after the first pass consumes it.
     let mut current: Option<CnfFormula> = None;
     let mut merged: Option<PreprocessStats> = None;
     let mut mapping: Option<equivalence::EquivMapping> = None;
     let mut backbone: Option<super::BackboneStats> = None;
 
-    for stage in stages {
+    for pass in passes {
         let input: &CnfFormula = current.as_ref().unwrap_or(formula);
-        let outcome = run_stage(stage, input, deadline, meter);
+        let outcome = run_pass(pass, input, deadline, meter);
 
         merged = Some(merge_stats(merged, outcome.stats));
         if outcome.mapping.is_some() {
@@ -326,9 +326,9 @@ pub(super) fn run_pipeline_with_meter(
     }
 
     PipelineOutput {
-        // Empty `stages` is the only path that never set `current` — return the
+        // Empty `passes` is the only path that never set `current` — return the
         // input unchanged (an honest degenerate case; every caller passes at
-        // least one stage).
+        // least one pass).
         formula: current.unwrap_or_else(|| formula.clone()),
         stats: merged.unwrap_or_default(),
         mapping,
@@ -342,10 +342,10 @@ pub(super) fn run_pipeline_with_meter(
 ///
 /// A composition of driver runs with one pipeline-level branch (the "did pass 2
 /// find equivalences" decision stays in the wrapper — it is control flow, not a
-/// stage):
+/// pass):
 /// - Pass 1: `run_pipeline([Tarjan, CadicalSimplify])`; UNSAT short-circuits.
 /// - Re-extract equivalences on the pass-1 result (a direct extraction, so the
-///   pass-2 log line is preserved). The Tarjan stage keeps every partner bound
+///   pass-2 log line is preserved). The Tarjan pass keeps every partner bound
 ///   to its representative by two binary clauses, so this finds pass 1's own
 ///   classes again; none that pass 1 did not have ([`has_new_class`]) ⇒ the
 ///   pass-1 result is final.
@@ -357,7 +357,7 @@ pub(super) fn run_pipeline_with_meter(
 /// Combined stats: `merge_stats(pass1, pass2)` pins `original_clauses` to pass 1
 /// and sums the rest (the pass-1 result is itself the `[Tarjan, CadicalSimplify]`
 /// merge; the final `[Tarjan]` run's stats are discarded). `deadline` bounds each
-/// CaDiCaL pass. No stage here probes, so the backbone slot stays empty.
+/// CaDiCaL pass. No pass here probes, so the backbone slot stays empty.
 pub(super) fn preprocess_eq_iter_with_mapping_and_meter(
     formula: &CnfFormula,
     deadline: Option<std::time::Instant>,
@@ -365,7 +365,7 @@ pub(super) fn preprocess_eq_iter_with_mapping_and_meter(
 ) -> PipelineOutput {
     let p1 = run_pipeline_with_meter(
         formula,
-        &[Stage::Tarjan, Stage::CadicalSimplify],
+        &[Pass::Tarjan, Pass::CadicalSimplify],
         deadline,
         meter,
     );
@@ -374,7 +374,7 @@ pub(super) fn preprocess_eq_iter_with_mapping_and_meter(
         return p1;
     }
 
-    // Direct extraction, not a `Stage::Tarjan` run, so the eq_iter-specific log
+    // Direct extraction, not a `Pass::Tarjan` run, so the eq_iter-specific log
     // line below is preserved.
     let (eq2, m2) = equivalence::extract_equivalences_with_mapping(&p1.formula);
     if !m2.is_some_and(|found| has_new_class(&found, p1.mapping.as_ref())) {
@@ -388,10 +388,10 @@ pub(super) fn preprocess_eq_iter_with_mapping_and_meter(
         eq2.formula.clauses().len()
     );
 
-    let p2 = run_pipeline_with_meter(&eq2.formula, &[Stage::CadicalSimplify], deadline, meter);
+    let p2 = run_pipeline_with_meter(&eq2.formula, &[Pass::CadicalSimplify], deadline, meter);
     let combined = merge_stats(Some(p1.stats), p2.stats);
 
-    let pf = run_pipeline_with_meter(&p2.formula, &[Stage::Tarjan], deadline, meter);
+    let pf = run_pipeline_with_meter(&p2.formula, &[Pass::Tarjan], deadline, meter);
     PipelineOutput {
         stats: combined,
         ..pf

@@ -22,7 +22,7 @@
 //!      class merges.
 //!
 //! **Variable space.** The engine is loaded once, with the output of
-//! [`Stage::Tarjan`](super::pipelines::Stage), and never rebuilt. It works on
+//! [`Pass::Tarjan`](super::pipelines::Pass), and never rebuilt. It works on
 //! the variables that occur in a clause of that formula only, renumbered
 //! `1..=K` in their original order: a variable no clause mentions is neither a
 //! backbone nor equivalent to anything, and loading it would leave the solver
