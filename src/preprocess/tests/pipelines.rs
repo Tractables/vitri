@@ -8,7 +8,7 @@ use crate::tests::common::clause;
 /// `[Tarjan, CadicalSimplify]` on a formula with a known equivalence (x1 ≡ x2)
 /// produces the vtree-usable mapping and simplifies.
 /// The equivalence assertion (x1 and x2 share a representative) is
-/// CaDiCaL-independent — it comes from the Tarjan stage.
+/// CaDiCaL-independent — it comes from the Tarjan pass.
 #[test]
 fn eq_then_cadical_extracts_mapping() {
     // x1 ≡ x2 via (¬x1 ∨ x2) ∧ (x1 ∨ ¬x2), plus two more clauses so the
@@ -25,7 +25,7 @@ fn eq_then_cadical_extracts_mapping() {
 
     let out = run_pipeline_with_meter(
         &formula,
-        &[Stage::Tarjan, Stage::CadicalSimplify],
+        &[Pass::Tarjan, Pass::CadicalSimplify],
         None,
         &mut wall_meter(),
     );
@@ -42,7 +42,7 @@ fn eq_then_cadical_extracts_mapping() {
     assert!(!out.formula.clauses().iter().any(|c| c.literals.is_empty()));
 }
 
-/// The Tarjan stage keeps each partner bound to its representative by two
+/// The Tarjan pass keeps each partner bound to its representative by two
 /// binary clauses, so re-running Tarjan over pass 1's result finds pass 1's own
 /// class `x1 ≡ x2` again. That class is not new, and
 /// `preprocess_eq_iter_with_mapping_and_meter` runs no second CaDiCaL pass for
@@ -68,7 +68,7 @@ fn eq_iter_runs_no_second_pass_for_a_class_pass_one_already_found() {
     let mut pass_one = deterministic();
     let p1 = run_pipeline_with_meter(
         &formula,
-        &[Stage::Tarjan, Stage::CadicalSimplify],
+        &[Pass::Tarjan, Pass::CadicalSimplify],
         None,
         &mut pass_one,
     );
@@ -105,7 +105,7 @@ fn wrappers_preserve_unsat() {
 
     let p = run_pipeline_with_meter(
         &tarjan_unsat,
-        &[Stage::Tarjan, Stage::CadicalSimplify],
+        &[Pass::Tarjan, Pass::CadicalSimplify],
         None,
         &mut wall_meter(),
     );
@@ -131,7 +131,7 @@ fn wrappers_preserve_unsat() {
         CnfFormula::from_parts(1, vec![clause(&[(1, true)]), clause(&[(1, false)])]);
     let pf = run_pipeline_with_meter(
         &cadical_unsat,
-        &[Stage::CadicalSimplify],
+        &[Pass::CadicalSimplify],
         None,
         &mut wall_meter(),
     );

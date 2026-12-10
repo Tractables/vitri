@@ -29,7 +29,7 @@ use crate::spec::{Part, VtreeArtifacts};
 use super::catalog::{Inputs, RunState, catalog_with_knobs, walk_order};
 use super::report::finish_portfolio_run;
 use super::select::{Selection, ranker_field, ranker_for, score_ranked_candidates, select};
-use super::walk::{flowcutter_effort, walk_catalog};
+use super::walk::{PORTFOLIO_ITERS, PORTFOLIO_STEPS, walk_catalog};
 
 /// The catalog minus the entries the knobs skip, built in order and scored.
 /// Plain mode selects with the ranker, or on the structural cost alone under
@@ -53,9 +53,6 @@ pub(crate) fn vtree_from_portfolio(
         ));
     }
 
-    let effort_scale = crate::budget::vtree_effort_scale(limits.budget_ms);
-    let (reduced_steps, iters) = flowcutter_effort(effort_scale);
-
     // A MEASUREMENT: it backs the wall this build reports when it is done.
     let t_build_real = std::time::Instant::now();
     let peak_mode = ctx.objective.is_peak();
@@ -75,9 +72,9 @@ pub(crate) fn vtree_from_portfolio(
     // Every candidate converts a decomposition of this one formula, and their
     // readings meet many of the same trees and bags.
     let memo = crate::decompose::ConversionMemo::new(formula);
-    let inp = build_portfolio_inputs(formula, reading, ctx, limits, effort_scale, &memo);
+    let inp = build_portfolio_inputs(formula, reading, ctx, limits, &memo);
 
-    let mut run = RunState::new(reduced_steps, iters);
+    let mut run = RunState::new(PORTFOLIO_STEPS, PORTFOLIO_ITERS);
 
     // The construction budget this call was admitted under, read once before
     // anything is built, from the same source the loop below reads. `None` = no
@@ -114,7 +111,6 @@ fn build_portfolio_inputs<'a>(
     reading: crate::decompose::Reading,
     ctx: &'a SelectionCtx,
     limits: &BuildLimits,
-    effort_scale: f64,
     memo: &'a crate::decompose::ConversionMemo,
 ) -> Inputs<'a> {
     Inputs {
@@ -125,7 +121,6 @@ fn build_portfolio_inputs<'a>(
         deadline: limits.deadline,
         candidate_capacity: limits.candidates,
         goatd: ctx.goatd,
-        effort_scale,
         rank_metric: rank_metric_for(&ctx.objective),
         reading,
         conversion_trace: ctx.conversion.trace,

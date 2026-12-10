@@ -88,7 +88,8 @@ pub(super) fn preprocess_dve_equivalence_free<'f>(
     );
     let num_vars = formula.num_vars() as usize;
     let time_limit_ms = meter
-        .clamp(std::time::Duration::from_millis(time_limit_ms), None)
+        .clock
+        .limit(std::time::Duration::from_millis(time_limit_ms), None)
         .as_millis()
         .min(u64::MAX as u128) as u64;
     let mark = meter.begin(

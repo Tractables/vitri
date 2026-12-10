@@ -82,7 +82,7 @@ elapsed:      60 ms
 A compiler reads `reduced.cnf` with `vtree.vtree`. Its count of the reduced
 formula, times the factor on the `reduced` line, is the count of the input;
 `preprocess.json` records that factor. `--budget-ms` is a time budget for the
-whole run, not a hard limit, and the constructions scale their effort to it.
+whole run, not a hard limit.
 The tutorial compiles the bundle and checks the count.
 
 What vitri does:

@@ -17,12 +17,12 @@ use super::{BisectionSolver, local_index};
 /// The imbalance a bare `hypergraph-bisect` spec means.
 pub(crate) const IMBALANCE_BALANCED: f64 = 0.03;
 
+/// The partitioner's effort in the `hypergraph-bisect` spec, which scales its
+/// restarts and V-cycles by the square root. Other bisections run at `1.0`.
+const CLAUSE_BISECTION_EFFORT: f64 = 2.6;
+
 /// One cut of a hypergraph under goatd's multilevel partitioner: the side bit
 /// of each vertex, with as few hyperedges as possible spanning both sides.
-///
-/// `effort_scale` is this run's construction-effort multiplier
-/// ([`crate::budget::vtree_effort_scale`]); `1.0` is the calibrated baseline.
-/// The hypergraph partitioner is the one bisection that spends it.
 ///
 /// # Errors
 ///
@@ -33,7 +33,7 @@ pub(crate) fn multilevel_hg_bisect(
     hyperedges: &[Vec<u32>],
     hyperedge_weights: Option<&[u32]>,
     dials: BisectDials,
-    effort_scale: f64,
+    effort: f64,
 ) -> Result<Vec<u8>, String> {
     let num_vertices = u32::try_from(num_vertices)
         .map_err(|_| "hypergraph vertex count does not fit in u32".to_string())?;
@@ -42,7 +42,7 @@ pub(crate) fn multilevel_hg_bisect(
             .map_err(|error| error.to_string())?;
     let config =
         ::goatd::partition::HypergraphBisectionConfig::new(dials.imbalance, dials.base_seed)
-            .with_effort(effort_scale);
+            .with_effort(effort);
     ::goatd::partition::multilevel_hypergraph_bisect(&hypergraph, config)
         .map(::goatd::partition::Bisection::into_parts)
         .map_err(|error| error.to_string())
@@ -56,10 +56,9 @@ const MEMO_PIN_CAP: usize = 1 << 23;
 /// Unweighted bisections already made, so a hypergraph met again is not
 /// bisected again.
 ///
-/// A bisection is a function of the hypergraph, the dials and the effort
-/// alone: the partitioner reads no clock and draws from the stream
+/// A bisection is a function of the hypergraph and the dials alone: the partitioner reads no clock and draws from the stream
 /// `base_seed` names, and the dials' deadline does not reach it. A hypergraph
-/// met again under the same dials and effort is therefore answered with the
+/// met again under the same dials is therefore answered with the
 /// partition the first call returned, and the construction meter is charged
 /// what that call charged, so a metered build spends the same work either way.
 #[derive(Default)]
@@ -76,14 +75,13 @@ struct BisectionKey {
     num_vertices: usize,
     imbalance: u64,
     base_seed: u64,
-    effort_scale: u64,
     hyperedges: Vec<Vec<u32>>,
 }
 
 impl BisectionMemo {
     /// [`multilevel_hg_bisect`] of the unweighted hypergraph `hyperedges`
     /// over `num_vertices` vertices: the kept partition when this hypergraph
-    /// was bisected before under the same dials and effort, a fresh one
+    /// was bisected before under the same dials, a fresh one
     /// otherwise.
     ///
     /// # Errors
@@ -94,13 +92,11 @@ impl BisectionMemo {
         num_vertices: usize,
         hyperedges: Vec<Vec<u32>>,
         dials: BisectDials,
-        effort_scale: f64,
     ) -> Result<Vec<u8>, String> {
         let key = BisectionKey {
             num_vertices,
             imbalance: dials.imbalance.to_bits(),
             base_seed: dials.base_seed,
-            effort_scale: effort_scale.to_bits(),
             hyperedges,
         };
         if let Some((part, units)) = self.kept.borrow().get(&key) {
@@ -108,7 +104,7 @@ impl BisectionMemo {
             return Ok(part.clone());
         }
         let before = super::meter::units_spent();
-        let part = multilevel_hg_bisect(num_vertices, &key.hyperedges, None, dials, effort_scale)?;
+        let part = multilevel_hg_bisect(num_vertices, &key.hyperedges, None, dials, 1.0)?;
         let units = super::meter::units_spent() - before;
         let pins = self.pins.get() + key.hyperedges.iter().map(Vec::len).sum::<usize>();
         if pins <= MEMO_PIN_CAP {
@@ -123,8 +119,6 @@ impl BisectionMemo {
 /// is chosen to leave as few clauses as possible spanning both sides.
 pub(crate) struct HypergraphBisectSolver {
     pub dials: BisectDials,
-    /// See [`multilevel_hg_bisect`].
-    pub effort_scale: f64,
 }
 
 impl BisectionSolver for HypergraphBisectSolver {
@@ -159,7 +153,7 @@ impl BisectionSolver for HypergraphBisectSolver {
             &hyperedges,
             Some(&weights),
             self.dials,
-            self.effort_scale,
+            CLAUSE_BISECTION_EFFORT,
         )?;
         Ok(Bisection::from_side_bits(vars, &parts))
     }
@@ -180,11 +174,7 @@ impl BisectionSolver for HypergraphBisectSolver {
 pub(crate) fn vtree_from_hg_bisect(
     formula: &CnfFormula,
     dials: BisectDials,
-    effort_scale: f64,
 ) -> Result<Arc<Vtree>, String> {
-    let mut solver = HypergraphBisectSolver {
-        dials,
-        effort_scale,
-    };
+    let mut solver = HypergraphBisectSolver { dials };
     super::run_bisection(formula, &mut solver)
 }

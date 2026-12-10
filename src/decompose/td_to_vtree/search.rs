@@ -115,8 +115,6 @@ pub(crate) struct ConversionRequest<'a> {
     pub spec: Option<&'a str>,
     /// Which of the three dimensions the caller named. The rest are searched.
     pub reading: Reading,
-    /// Effort multiplier for the one binarization that spends a scalable budget.
-    pub effort_scale: f64,
     /// Construction-clock deadline, checked between readings after the first.
     pub deadline: Option<Instant>,
     /// Independent real-time cutoff, including when construction work is metered.
@@ -132,14 +130,13 @@ pub(crate) struct ConversionRequest<'a> {
 }
 
 impl<'a> ConversionRequest<'a> {
-    /// A conversion asked for from outside any construction: at baseline
-    /// effort, reporting nothing, under whatever the caller named and whatever
-    /// bound it gave. The public entry point is one such caller.
+    /// A conversion asked for from outside any construction: reporting
+    /// nothing, under whatever the caller named and whatever bound it gave. The
+    /// public entry point is one such caller.
     pub(crate) fn open(reading: Reading, deadline: Option<Instant>) -> ConversionRequest<'static> {
         ConversionRequest {
             spec: None,
             reading,
-            effort_scale: 1.0,
             deadline,
             real_deadline: None,
             trace: false,
@@ -154,14 +151,12 @@ impl<'a> ConversionRequest<'a> {
     pub(crate) fn of(
         spec: &'a str,
         reading: Reading,
-        effort_scale: f64,
         deadline: Option<Instant>,
         trace: bool,
     ) -> ConversionRequest<'a> {
         ConversionRequest {
             spec: Some(spec),
             reading,
-            effort_scale,
             deadline,
             real_deadline: None,
             trace,
@@ -401,7 +396,7 @@ impl Search<'_, '_> {
         // makes the deadline test above a bound on the search's own work.
         crate::decompose::meter::charge(self.reading_units);
         let started = Instant::now();
-        let (vtree, meta) = self.converter.build(reading, self.request.effort_scale);
+        let (vtree, meta) = self.converter.build(reading);
         // Without a formula every reading is unscorable and the first is kept.
         let score = self
             .converter

@@ -51,7 +51,7 @@ impl Allowance {
     /// allowance, clamped to the run's deadline (under the wall clock, to what
     /// is left of it now).
     pub(crate) fn limit(&self) -> Duration {
-        PreprocessMeter::new(self.clock).clamp(self.nominal, self.deadline)
+        self.clock.limit(self.nominal, self.deadline)
     }
 
     /// The wall instant work begun at `started` within the allowance stops at.

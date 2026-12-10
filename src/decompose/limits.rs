@@ -22,16 +22,6 @@ pub(crate) struct BuildLimits {
     /// components: the component loop hands each component a share of the SAME
     /// budget.
     pub deadline: Option<std::time::Instant>,
-    /// The whole run's wall-clock budget in milliseconds, the hint every
-    /// construction-effort dial scales from through
-    /// [`crate::budget::vtree_effort_scale`]. `None` is the calibration
-    /// baseline: every dial keeps the count it was tuned at.
-    ///
-    /// Distinct from `deadline`, which cuts construction off at an absolute
-    /// instant: this says how long the WHOLE run has, so a build under an
-    /// hour-long budget can afford more restarts than the same build under a
-    /// two-minute one.
-    pub budget_ms: Option<u64>,
     /// How many scored candidates the portfolio should RETAIN for export
     /// ([`crate::candidates`]) —
     /// [`RunConfig::candidates`](crate::config::RunConfig::candidates), where

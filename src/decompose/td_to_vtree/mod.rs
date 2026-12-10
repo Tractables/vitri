@@ -63,10 +63,6 @@ pub fn td_to_vtree(td: &TreeDecomposition, num_vars: u32) -> Result<Vtree, Vitri
 /// readings and only once one has been adopted, so an already-expired deadline
 /// still returns the first reading's tree.
 ///
-/// Runs at the baseline construction effort. The binarizations that bisect scale how
-/// hard they search with the wall-clock hint a whole run was given, which a
-/// single conversion of a decomposition already in hand has no share of.
-///
 /// # Errors
 ///
 /// A decomposition with no bags, and a formula with no variables, are both

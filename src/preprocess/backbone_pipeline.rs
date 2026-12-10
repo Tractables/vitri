@@ -1,11 +1,11 @@
 //! Backbone-enhanced iterative equivalence preprocessing pipeline.
 //!
-//! Tarjan stage + unified `Probe` stage + the eq_iter pipeline, composed on the
-//! shared pipeline driver; this file owns the `Probe` stage body ([`stage_probe`])
+//! Tarjan pass + unified `Probe` pass + the eq_iter pipeline, composed on the
+//! shared pipeline driver; this file owns the `Probe` pass body ([`probe_pass`])
 //! and the backbone-level wrapper ([`preprocess_backbone_eq_iter_with_meter`])
 //! that names the `[Tarjan, Probe]` list and chains the eq_iter wrapper. The
 //! pipeline the wrapper expresses:
-//! 1. Tarjan SCC on original formula (free) — the shared [`Stage::Tarjan`]
+//! 1. Tarjan SCC on original formula (free) — the shared [`Pass::Tarjan`]
 //! 2. SAT-based backbone probing on Tarjan-reduced formula (budgeted) — Probe
 //! 3. Inject backbone units + unit propagation (free) — Probe
 //! 4. Tarjan SCC again (free) — catch equivs from new binary clauses — Probe
@@ -15,7 +15,7 @@
 use super::PipelineOutput;
 use super::cadical_ffi::note_solver_unavailable;
 use super::equivalence;
-use super::pipelines::{ClauseCounts, Stage, StageOutcome, diff_stats, unsat_stats};
+use super::pipelines::{ClauseCounts, Pass, PassResult, diff_stats, unsat_stats};
 use super::probe_engine::ProbeEngine;
 use super::unit_propagation;
 use crate::cnf::{Clause, CnfFormula};
@@ -30,24 +30,24 @@ pub(crate) struct BackboneStats {
     pub equivalence_ms: Option<u64>,
 }
 
-/// `Stage::Probe` body, run as ONE stage on the shared pipeline driver: the
-/// stage input `formula` is the Tarjan-reduced formula. Holds ONE CaDiCaL
+/// `Pass::Probe` body, run as ONE pass on the shared pipeline driver: the
+/// pass input `formula` is the Tarjan-reduced formula. Holds ONE CaDiCaL
 /// session ([`ProbeEngine`]) across the internal formula rewrite (backbone →
 /// unit-prop → post-backbone Tarjan → equiv probing), which is why these four
-/// sub-phases stay internal rather than becoming separate pipeline-stage
+/// sub-phases stay internal rather than becoming separate pipeline-pass
 /// entries.
 ///
 /// **Budgets:** `backbone_budget` and `equiv_budget` are two SEQUENTIAL
 /// internal budgets; each is clamped to the budget remaining at ITS OWN phase
 /// start (a single entry-time clamp would widen the second). `None` deadline =
 /// no clamp.
-pub(super) fn stage_probe(
+pub(super) fn probe_pass(
     formula: &CnfFormula,
     backbone_budget: std::time::Duration,
     equiv_budget: Option<std::time::Duration>,
     deadline: Option<std::time::Instant>,
     meter: &mut super::meter::PreprocessMeter,
-) -> StageOutcome {
+) -> PassResult {
     let input = ClauseCounts::of(formula.clauses());
     let num_vars = formula.num_vars();
 
@@ -56,8 +56,8 @@ pub(super) fn stage_probe(
     let mut f = formula.clone();
 
     let Some(mut engine) = ProbeEngine::new(&f) else {
-        note_solver_unavailable("probe", "the stage is skipped");
-        return StageOutcome {
+        note_solver_unavailable("probe", "the pass is skipped");
+        return PassResult {
             formula: f,
             stats: diff_stats(input, input, 0),
             unsat: false,
@@ -101,14 +101,14 @@ pub(super) fn stage_probe(
 
     // Success: the probe can ADD clauses (backbone units + biconditionals), so
     // `diff_stats`'s saturating_sub keeps eliminated/shortened at 0 when the
-    // formula grew. Stats are diffed against the STAGE INPUT (post-Tarjan); the
+    // formula grew. Stats are diffed against the PASS INPUT (post-Tarjan); the
     // wrapper re-derives the whole-pipeline numbers against the original formula.
     let stats = diff_stats(
         input,
         ClauseCounts::of(f.clauses()),
         backbone_stats.backbone_found,
     );
-    StageOutcome {
+    PassResult {
         formula: f,
         stats,
         unsat: false,
@@ -125,7 +125,7 @@ fn run_backbone_phase(
     meter: &mut super::meter::PreprocessMeter,
 ) -> Result<BackboneStats, (BackboneStats, usize)> {
     // Backbone probing: clamp the phase ceiling to the budget remaining now.
-    let backbone_budget = meter.clamp(backbone_budget, deadline);
+    let backbone_budget = meter.clock.limit(backbone_budget, deadline);
     let bb = engine.run_backbone_with_meter(backbone_budget, meter);
 
     if bb.unsat {
@@ -170,7 +170,7 @@ fn run_backbone_phase(
     Ok(stats)
 }
 
-/// Every way [`stage_probe`] refutes reports the same thing: the contradiction
+/// Every way [`probe_pass`] refutes reports the same thing: the contradiction
 /// over the input's variables, the whole input counted as removed, and the
 /// backbone work done before the refutation. Equivalence probing never reaches
 /// a refutation, so its time is always absent here.
@@ -179,8 +179,8 @@ fn refuted_probe_outcome(
     input: ClauseCounts,
     backbone: BackboneStats,
     forced: usize,
-) -> StageOutcome {
-    StageOutcome::refuted(
+) -> PassResult {
+    PassResult::refuted(
         CnfFormula::contradiction(num_vars),
         unsat_stats(input, forced),
     )
@@ -248,7 +248,7 @@ fn run_sat_equiv_probing(
     mapping2: &Option<equivalence::EquivMapping>,
     meter: &mut super::meter::PreprocessMeter,
 ) -> Option<u64> {
-    let equiv_budget = meter.clamp(equiv_budget?, deadline);
+    let equiv_budget = meter.clock.limit(equiv_budget?, deadline);
     // The engine probes its already-refined classes, in the space it was
     // loaded with, and maps confirmed equivalences through the second
     // Tarjan pass's mapping on emit.
@@ -270,19 +270,19 @@ fn run_sat_equiv_probing(
 
 /// Backbone-enhanced iterative equivalence preprocessing.
 ///
-/// Thin wrapper over the shared pipeline driver: `[Stage::Tarjan, Stage::Probe]`
+/// Thin wrapper over the shared pipeline driver: `[Pass::Tarjan, Pass::Probe]`
 /// followed by `preprocess_eq_iter_with_mapping`.
 ///
 /// `deadline` is the whole-run wall-clock deadline derived from the caller's
 /// budget. Each SAT-bounded phase's ceiling must never outlive it — the
-/// backbone/equiv budgets clamp inside `stage_probe`, and the trailing CaDiCaL
+/// backbone/equiv budgets clamp inside `probe_pass`, and the trailing CaDiCaL
 /// passes clamp inside the eq_iter wrapper. `None` = no clamp.
 ///
 /// **Stats law:** the returned stats diff against the ORIGINAL (pre-Tarjan)
-/// formula — NOT the pipeline driver's stage-merge — so the backbone level always
+/// formula — NOT the pipeline driver's pass-merge — so the backbone level always
 /// reports relative to its input; `forced_vars` = backbone found + eq_iter's
 /// forced. On UNSAT, the whole-formula counts are all eliminated with
-/// `forced_vars` sourced from the Probe stage's merged stats.
+/// `forced_vars` sourced from the Probe pass's merged stats.
 pub(crate) fn preprocess_backbone_eq_iter_with_meter(
     formula: &CnfFormula,
     backbone_budget: std::time::Duration,
@@ -292,12 +292,12 @@ pub(crate) fn preprocess_backbone_eq_iter_with_meter(
 ) -> PipelineOutput {
     let original = ClauseCounts::of(formula.clauses());
 
-    // Phases 1-5: Tarjan (the shared stage) then the unified Probe stage.
+    // Phases 1-5: Tarjan (the shared pass) then the unified Probe pass.
     let p = super::pipelines::run_pipeline_with_meter(
         formula,
         &[
-            Stage::Tarjan,
-            Stage::Probe {
+            Pass::Tarjan,
+            Pass::Probe {
                 backbone: backbone_budget,
                 equiv: equiv_budget,
             },
@@ -309,7 +309,7 @@ pub(crate) fn preprocess_backbone_eq_iter_with_meter(
 
     if p.formula.is_refuted() {
         // UNSAT: whole-diff stats against the ORIGINAL formula; forced_vars
-        // comes through the stage stats merge (Tarjan contributes 0; Probe
+        // comes through the pass stats merge (Tarjan contributes 0; Probe
         // emits the per-exit-point value).
         return PipelineOutput {
             formula: CnfFormula::contradiction(formula.num_vars()),
@@ -333,7 +333,7 @@ pub(crate) fn preprocess_backbone_eq_iter_with_meter(
         };
     }
 
-    // After the two stages: CaDiCaL simplify + iterative Tarjan; the deadline threads
+    // After the two passes: CaDiCaL simplify + iterative Tarjan; the deadline threads
     // through to its passes.
     let eq_iter =
         super::pipelines::preprocess_eq_iter_with_mapping_and_meter(&p.formula, deadline, meter);

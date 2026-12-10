@@ -60,14 +60,14 @@ impl<'a> HyperedgeSource<'a> {
 
     /// The balanced bisection of `hyperedges` over `num_vertices` items, from
     /// the memo.
-    fn bisect(&self, num_vertices: usize, hyperedges: Vec<Vec<u32>>, effort_scale: f64) -> Vec<u8> {
+    fn bisect(&self, num_vertices: usize, hyperedges: Vec<Vec<u32>>) -> Vec<u8> {
         let dials = super::super::BisectDials {
             imbalance: super::super::IMBALANCE_BALANCED,
             base_seed: 0,
             deadline: None,
         };
         self.bisections
-            .bisect(num_vertices, hyperedges, dials, effort_scale)
+            .bisect(num_vertices, hyperedges, dials)
             .expect("internally built hypergraph bisection input is valid")
     }
 
@@ -197,17 +197,14 @@ fn greedy_gain_bisect(members: &[usize], weights: &[Vec<(usize, u32)>]) -> Vec<b
 /// items become hyperedges for the multilevel partitioner. `item_vars[i]` holds
 /// the variables under `items[i]`. Falls back to
 /// [`VtreeArena::combine_balanced`] for 3 or fewer items or no hyperedges.
-/// `effort_scale` is the bisector's construction-effort multiplier (see
-/// [`crate::budget::vtree_effort_scale`]).
 pub(super) fn binarize_hypergraph(
     items: &[VtreeIdx],
     item_vars: &[Vec<u32>],
     source: &mut HyperedgeSource<'_>,
-    effort_scale: f64,
     nodes: &mut VtreeArena,
 ) -> VtreeIdx {
     let members: Vec<usize> = (0..items.len()).collect();
-    bisect_members(&members, items, item_vars, source, effort_scale, nodes)
+    bisect_members(&members, items, item_vars, source, nodes)
 }
 
 fn split_by(subset: &[usize], mut to_right: impl FnMut(usize) -> bool) -> (Vec<usize>, Vec<usize>) {
@@ -230,7 +227,6 @@ fn bisect_members(
     items: &[VtreeIdx],
     item_vars: &[Vec<u32>],
     source: &mut HyperedgeSource<'_>,
-    effort_scale: f64,
     nodes: &mut VtreeArena,
 ) -> VtreeIdx {
     let balanced = |nodes: &mut VtreeArena| {
@@ -246,7 +242,7 @@ fn bisect_members(
         return balanced(nodes);
     }
 
-    let part = source.bisect(members.len(), hyperedges, effort_scale);
+    let part = source.bisect(members.len(), hyperedges);
     let (left, right) = split_by(members, |position| part[position] != 0);
 
     // Fallback if partition is degenerate
@@ -254,8 +250,8 @@ fn bisect_members(
         return balanced(nodes);
     }
 
-    let l = bisect_members(&left, items, item_vars, source, effort_scale, nodes);
-    let r = bisect_members(&right, items, item_vars, source, effort_scale, nodes);
+    let l = bisect_members(&left, items, item_vars, source, nodes);
+    let r = bisect_members(&right, items, item_vars, source, nodes);
 
     nodes.internal(l, r)
 }

@@ -156,7 +156,7 @@ pub(super) struct DvePassDecisions {
 }
 
 pub(super) struct PreprocessMeter {
-    clock: PreprocessClock,
+    pub(super) clock: PreprocessClock,
     /// The run's wall deadline, which stops a deterministic chain even with
     /// work left; see [`Self::with_backstop`].
     backstop: Option<Instant>,
@@ -197,20 +197,6 @@ impl PreprocessMeter {
     #[inline]
     pub(super) fn deterministic(&self) -> bool {
         matches!(self.clock, PreprocessClock::Deterministic { .. })
-    }
-
-    /// Clamp `nominal` against the appropriate enclosing wall. Wall-clock mode
-    /// reads what remains at this phase's start; deterministic mode reads only
-    /// the configured wall value captured in the run configuration.
-    pub(super) fn clamp(&self, nominal: Duration, deadline: Option<Instant>) -> Duration {
-        match self.clock {
-            PreprocessClock::WallClock => deadline
-                .map(|d| nominal.min(d.saturating_duration_since(Instant::now())))
-                .unwrap_or(nominal),
-            PreprocessClock::Deterministic { configured_wall_ms } => configured_wall_ms
-                .map(|ms| nominal.min(Duration::from_millis(ms)))
-                .unwrap_or(nominal),
-        }
     }
 
     pub(super) fn begin(&self, phase: PreprocessPhase, budget: Duration) -> PhaseMark {

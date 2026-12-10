@@ -6,24 +6,10 @@ use crate::diagnostics::diag;
 
 use super::catalog::{CatalogEntry, Inputs, LAST_RESORT, RunState, work_ms_since};
 
-/// FlowCutter's step budget for each decomposition entry, before the effort
-/// scale.
+/// FlowCutter's step budget for each decomposition entry.
 pub(super) const PORTFOLIO_STEPS: i64 = 150_000;
-/// FlowCutter iterations for each decomposition entry, before the effort scale.
+/// FlowCutter iterations for each decomposition entry.
 pub(super) const PORTFOLIO_ITERS: i32 = 15;
-
-/// The FlowCutter search this build runs its decomposition entries at: the
-/// steps and the iterations over them, both scaled by `effort_scale`.
-///
-/// Each scales by the square root of the multiplier, so the work the pair
-/// stands for grows with it rather than with its square.
-pub(super) fn flowcutter_effort(effort_scale: f64) -> (i64, i32) {
-    let root = effort_scale.sqrt();
-    (
-        (PORTFOLIO_STEPS as f64 * root) as i64,
-        (f64::from(PORTFOLIO_ITERS) * root).round().max(1.0) as i32,
-    )
-}
 
 /// The most edges, repeats included, the primal graph of a portfolio build may
 /// list ([`primal_edge_count`](crate::decompose::td_parse::primal_edge_count)).

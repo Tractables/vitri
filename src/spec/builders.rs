@@ -20,12 +20,10 @@ pub(super) fn conversion_request<'a>(
     parsed: &'a ParsedSpec<'a>,
     ctx: &SelectionCtx,
     limits: &BuildLimits,
-    effort_scale: f64,
 ) -> ConversionRequest<'a> {
     ConversionRequest::of(
         parsed.base,
         parsed.reading,
-        effort_scale,
         limits.deadline,
         ctx.conversion.trace,
     )

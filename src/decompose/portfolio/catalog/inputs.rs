@@ -27,10 +27,6 @@ pub(crate) struct Inputs<'a> {
     /// What this run ranks candidates by — both the deferred selection among
     /// them and the order an exported set is published in.
     pub(crate) rank_metric: CandidateRankMetric,
-    /// This build's construction-effort multiplier
-    /// ([`crate::budget::vtree_effort_scale`]), computed once from the budget
-    /// hint on the selection context.
-    pub(crate) effort_scale: f64,
     /// Which dimensions of the conversion the run named. Every candidate that
     /// converts a decomposition inherits it, so one run reads every candidate's
     /// decomposition under the same rule.
@@ -47,13 +43,7 @@ impl<'a> Inputs<'a> {
     pub(crate) fn conversion(&self, spec: &'static str) -> ConversionRequest<'a> {
         ConversionRequest {
             memo: self.memo,
-            ..ConversionRequest::of(
-                spec,
-                self.reading,
-                self.effort_scale,
-                self.deadline,
-                self.conversion_trace,
-            )
+            ..ConversionRequest::of(spec, self.reading, self.deadline, self.conversion_trace)
         }
     }
 }

@@ -35,9 +35,7 @@ use super::reading::{Binarization, FixedReading, Place, RootPick};
 ///
 /// These three are fixed for a whole conversion — a search that reads one
 /// decomposition a dozen ways varies only the reading, and carrying the fixed
-/// part as one value is what makes that visible at each of its call sites. What
-/// the conversion may spend is the request's
-/// ([`ConversionRequest::effort_scale`](super::ConversionRequest::effort_scale)).
+/// part as one value is what makes that visible at each of its call sites.
 #[derive(Clone, Copy)]
 pub(crate) struct ConversionInput<'a> {
     /// The decomposition to convert.
@@ -76,10 +74,7 @@ impl<'a> Converter<'a> {
     }
 
     /// Build one reading together with the metadata of its bag assignment.
-    ///
-    /// `effort_scale` is what [`Binarization::Hypergraph`] may spend, the one
-    /// binarization with a scalable budget.
-    pub(super) fn build(&self, reading: FixedReading, effort_scale: f64) -> (Vtree, BagMetadata) {
+    pub(super) fn build(&self, reading: FixedReading) -> (Vtree, BagMetadata) {
         let ConversionInput {
             td,
             num_vars,
@@ -124,14 +119,8 @@ impl<'a> Converter<'a> {
 
         // --- Step 2: build the vtree bottom-up ---------------------------------
         let mut nodes = VtreeArena::new();
-        let td_vtree_idx = self.build_bag_subtrees(
-            order,
-            parent_td,
-            &vars_at,
-            reading.binarize,
-            effort_scale,
-            &mut nodes,
-        );
+        let td_vtree_idx =
+            self.build_bag_subtrees(order, parent_td, &vars_at, reading.binarize, &mut nodes);
 
         let top_items = collect_top_items(component_roots, &td_vtree_idx, &in_any_bag, &mut nodes);
         let root = nodes.combine_balanced(&top_items);
@@ -159,7 +148,6 @@ impl<'a> Converter<'a> {
         parent_td: &[Option<usize>],
         vars_at: &[Vec<u32>],
         binarize: Binarization,
-        effort_scale: f64,
         nodes: &mut VtreeArena,
     ) -> Vec<Option<VtreeIdx>> {
         let ConversionInput {
@@ -220,7 +208,6 @@ impl<'a> Converter<'a> {
                     },
                     binarize,
                     hyperedge_source.as_mut(),
-                    effort_scale,
                     primal_adj,
                     nodes,
                 )
@@ -405,7 +392,6 @@ fn binarize_bag(
     bag: BagItems<'_>,
     binarize: Binarization,
     hyperedges: Option<&mut HyperedgeSource<'_>>,
-    effort_scale: f64,
     edge_primal_adj: Option<&[Vec<u32>]>,
     nodes: &mut VtreeArena,
 ) -> VtreeIdx {
@@ -436,7 +422,7 @@ fn binarize_bag(
                 bag.child_items.len(),
                 bag.vars_here.len()
             );
-            binarize_hypergraph(&items, &item_vars, source, effort_scale, nodes)
+            binarize_hypergraph(&items, &item_vars, source, nodes)
         }
         (Binarization::Edge, _, Some(edge_primal_adj)) => binarize_edge_aligned(
             bag.child_items,
