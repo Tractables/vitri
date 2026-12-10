@@ -7,7 +7,7 @@ use crate::config::RunConfig;
 use crate::decompose::BuildLimits;
 use crate::decompose::SelectionCtx;
 use crate::error::VitriError;
-use crate::spec::{BuildRequest, parse_vtree_spec};
+use crate::spec::{BuildRequest, Part, parse_vtree_spec};
 use crate::tests::common::{assert_covers_all_vars, chain_components};
 use crate::vtree::{VarId, VtreeNode};
 
@@ -95,6 +95,7 @@ fn build_projected_portfolio(formula: &CnfFormula, outer_mask: &ShowMask) -> Vtr
             spec: &parsed,
             ctx: &SelectionCtx::projected(std::rc::Rc::new(outer_mask.clone())),
             limits: &BuildLimits::default(),
+            part: Part::Whole,
         },
         ComponentPolicy::Split,
         None,
@@ -762,6 +763,7 @@ fn build_minfill(formula: &CnfFormula, ctx: &SelectionCtx) -> VtreeBuild {
             spec: &parsed,
             ctx,
             limits: &BuildLimits::default(),
+            part: Part::Whole,
         },
         ComponentPolicy::Split,
         None,

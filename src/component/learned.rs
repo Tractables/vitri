@@ -49,10 +49,10 @@ impl<'a> Learned<'a> {
     /// share is that fraction of what is left of the allowance, the split
     /// construction's deadline gets too, and no more than is left before that
     /// deadline. Formulas of [`model_order::MIN_VARS`] variables or fewer are
-    /// not offered one.
+    /// not offered one. `part` names the formula in the lines this reports.
     pub(super) fn offer(
         &self,
-        what: &str,
+        part: crate::spec::Part,
         formula: &CnfFormula,
         clauses: usize,
         clauses_left: usize,
@@ -71,9 +71,13 @@ impl<'a> Learned<'a> {
                     .map_or(Duration::MAX, crate::budget::remaining),
             );
         let started = Instant::now();
-        let Some(verdict) =
-            model_order::challenge(what, formula, &artifacts.vtree, share, self.config)
-        else {
+        let Some(verdict) = model_order::challenge(
+            &part.to_string(),
+            formula,
+            &artifacts.vtree,
+            share,
+            self.config,
+        ) else {
             return;
         };
         let ms = started.elapsed().as_millis() as u64;

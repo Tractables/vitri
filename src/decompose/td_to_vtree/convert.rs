@@ -1,7 +1,7 @@
 //! The tree-decomposition → vtree conversion itself: root each component of the
 //! decomposition, assign every variable to exactly one bag, then build the
 //! vtree bottom-up over the bags in reverse BFS order, handing each bag's
-//! already-built child subtrees and its local leaves to a combiner.
+//! already-built child subtrees and its local leaves to a binarization.
 //!
 //! Every construction in this crate that starts from a decomposition ends up
 //! here; the search in `search` drives it once per reading. The tree comes back
@@ -9,8 +9,8 @@
 //!
 //! One variable, one bag, one leaf. A variable occurring in several bags is
 //! assigned to a single one, so a bag's assigned-variable set and its bag-vertex
-//! set are different things — separator-aware combiners need the second, which
-//! is why it is tracked separately. Variables in no bag at all become top-level
+//! set are different things — separator-aware binarizations need the second,
+//! which is why it is tracked separately. Variables in no bag at all become top-level
 //! leaves beside the component roots.
 
 use std::cell::OnceCell;
@@ -23,8 +23,8 @@ use crate::vtree::{VarId, Vtree, VtreeArena, VtreeIdx};
 
 use super::super::TreeDecomposition;
 use super::super::td_parse::primal_adjacency;
-use super::combiners::{
-    HyperedgeSource, clause_occurrences, combine_edge_aligned, combine_hypergraph_bisect,
+use super::binarize::{
+    HyperedgeSource, binarize_edge_aligned, binarize_hypergraph, clause_occurrences,
 };
 use super::meta::BagMetadata;
 use super::reading::{Binarization, FixedReading, Place, RootPick};
@@ -48,7 +48,7 @@ pub(crate) struct ConversionInput<'a> {
     pub num_vars: u32,
     /// The formula the decomposition describes, when the caller still holds it.
     /// `None` leaves the clause-aware heuristics nothing to order by, and they
-    /// fall back to the plain balanced combiner.
+    /// fall back to the plain balanced binarization.
     pub formula: Option<&'a CnfFormula>,
 }
 
@@ -56,11 +56,11 @@ pub(crate) struct ConversionInput<'a> {
 /// share, each built the first time a reading needs it.
 pub(super) struct Converter<'a> {
     pub(super) input: ConversionInput<'a>,
-    /// The clause-neighbour graph the deep placement and the edge combiner read.
+    /// The clause-neighbour graph the deep placement and the edge binarization read.
     primal_adj: OnceCell<Vec<Vec<u32>>>,
-    /// The clauses each variable occurs in, which the hypergraph combiner reads.
+    /// The clauses each variable occurs in, which the hypergraph binarization reads.
     occurrences: OnceCell<Vec<Vec<u32>>>,
-    /// Where the hypergraph combiner keeps its bisections, when the search
+    /// Where the hypergraph binarization keeps its bisections, when the search
     /// has somewhere to keep them.
     bisections: Option<&'a BisectionMemo>,
 }
@@ -135,18 +135,20 @@ impl<'a> Converter<'a> {
 
         let top_items = collect_top_items(component_roots, &td_vtree_idx, &in_any_bag, &mut nodes);
         let root = nodes.combine_balanced(&top_items);
-        (Vtree::from_nodes(nodes.into_nodes(), root, num_vars), meta)
+        (Vtree::covering(nodes.into_nodes(), root, num_vars), meta)
     }
 
     fn hyperedge_source_for(&self, binarize: Binarization) -> Option<HyperedgeSource<'_>> {
+        // A search with a formula always has a memo to keep bisections in.
         self.input
             .formula
+            .zip(self.bisections)
             .filter(|_| binarize == Binarization::Hypergraph)
-            .map(|f| {
+            .map(|(f, bisections)| {
                 HyperedgeSource::new(
                     f,
                     self.occurrences.get_or_init(|| clause_occurrences(f)),
-                    self.bisections,
+                    bisections,
                 )
             })
     }
@@ -169,7 +171,7 @@ impl<'a> Converter<'a> {
         let mut hyperedge_source = self.hyperedge_source_for(binarize);
         let n = td.bags().len();
         let mut td_vtree_idx: Vec<Option<VtreeIdx>> = vec![None; n];
-        // Only the hypergraph combiner reads assigned-variable lists.
+        // Only the hypergraph binarization reads assigned-variable lists.
         let track_assigned_vars = binarize == Binarization::Hypergraph && formula.is_some();
         let mut td_vars = if track_assigned_vars {
             vec![Vec::new(); n]
@@ -208,7 +210,7 @@ impl<'a> Converter<'a> {
             }
 
             td_vtree_idx[t] = (!child_items.is_empty() || !var_items.is_empty()).then(|| {
-                combine_bag(
+                binarize_bag(
                     BagItems {
                         child_items: &child_items,
                         child_var_sets,
@@ -289,7 +291,7 @@ fn union_bag_vertices(
     num_vars: u32,
 ) -> FxHashSet<u32> {
     // Child memberships have been read. Reuse the largest allocation;
-    // set iteration order never determines a combiner decision.
+    // set iteration order never determines a binarization decision.
     let mut bag_union = child_bag_var_sets
         .iter()
         .enumerate()
@@ -379,7 +381,7 @@ fn assign_var_bags(
     var_bag
 }
 
-/// One TD node's pieces, as the combiners read them.
+/// One TD node's pieces, as the binarizations read them.
 struct BagItems<'a> {
     /// Each child subtree's vtree root, in TD adjacency order.
     child_items: &'a [VtreeIdx],
@@ -394,12 +396,12 @@ struct BagItems<'a> {
     vars_here: &'a [u32],
 }
 
-/// Combine one TD node's items into a single vtree subtree, by the rule `binarize`
-/// names. A binarization that needs clause structure falls back to the plain balanced
-/// combine without a formula. `hyperedges` is present exactly when
+/// Binarize one TD node's items into a single vtree subtree, by the rule
+/// `binarize` names. A binarization that needs clause structure falls back to
+/// the plain balanced one without a formula. `hyperedges` is present exactly when
 /// [`Binarization::Hypergraph`] runs with a formula, and `edge_primal_adj` is
 /// present when [`Binarization::Edge`] runs with a formula.
-fn combine_bag(
+fn binarize_bag(
     bag: BagItems<'_>,
     binarize: Binarization,
     hyperedges: Option<&mut HyperedgeSource<'_>>,
@@ -408,7 +410,7 @@ fn combine_bag(
     nodes: &mut VtreeArena,
 ) -> VtreeIdx {
     // Children then leaves, which is the order the balanced and hypergraph
-    // combiners read; the edge combiner takes them separately.
+    // binarizations read; the edge binarization takes them separately.
     let all_items = || {
         let mut items = Vec::with_capacity(bag.child_items.len() + bag.var_items.len());
         items.extend_from_slice(bag.child_items);
@@ -434,9 +436,9 @@ fn combine_bag(
                 bag.child_items.len(),
                 bag.vars_here.len()
             );
-            combine_hypergraph_bisect(&items, &item_vars, source, effort_scale, nodes)
+            binarize_hypergraph(&items, &item_vars, source, effort_scale, nodes)
         }
-        (Binarization::Edge, _, Some(edge_primal_adj)) => combine_edge_aligned(
+        (Binarization::Edge, _, Some(edge_primal_adj)) => binarize_edge_aligned(
             bag.child_items,
             bag.child_bag_var_sets,
             bag.var_items,

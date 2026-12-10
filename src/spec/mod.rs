@@ -35,8 +35,7 @@ use builders::{
 use parse::unknown_vtree_type;
 
 pub(crate) use parse::{
-    BALANCED_SPEC, ParsedSpec, VtreeBase, one_of, parse_vtree_spec, spec_has_candidates,
-    spec_string,
+    ParsedSpec, VtreeBase, one_of, parse_vtree_spec, spec_has_candidates, spec_string,
 };
 pub use parse::{
     SpecParamDoc, is_structural_spec, spec_param_docs, validate_vtree_spec, vtree_spec_bases,
@@ -199,14 +198,34 @@ impl VtreeArtifacts {
     }
 }
 
-/// One vtree construction, as the four things that describe it: the formula to
-/// build over, the parsed spec naming the construction, what selection is to
-/// optimize for, and what it may spend.
+/// Which part of a formula a build is over, as the lines it reports name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// A formula that was not split: `whole`.
+    Whole,
+    /// Independent component `index` of a split formula: `comp007`, the name
+    /// the written `components/compNNN` files carry, since both number the
+    /// components in the order the split found them.
+    Component(usize),
+}
+
+impl std::fmt::Display for Part {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Part::Whole => f.write_str("whole"),
+            Part::Component(index) => write!(f, "comp{index:03}"),
+        }
+    }
+}
+
+/// One vtree construction, as the five things that describe it: the formula
+/// to build over, the parsed spec naming the construction, what selection is
+/// to optimize for, what it may spend, and which part of the formula it is.
 ///
-/// The four travel together from the entry point down to the dispatch below. A
-/// component build re-points the formula, the selection context and the limits
-/// at that component's own and carries the same spec — which is the whole of
-/// what building a component differs in.
+/// The five travel together from the entry point down to the dispatch below. A
+/// component build re-points the formula, the selection context, the limits
+/// and the part at that component's own and carries the same spec — which is
+/// the whole of what building a component differs in.
 #[derive(Clone, Copy)]
 pub(crate) struct BuildRequest<'a> {
     /// The formula to build over — a component's LOCAL formula on the
@@ -218,6 +237,8 @@ pub(crate) struct BuildRequest<'a> {
     pub ctx: &'a SelectionCtx,
     /// What the construction may spend.
     pub limits: &'a BuildLimits,
+    /// Which part of the formula this is, for the lines the build reports.
+    pub part: Part,
 }
 
 /// Dispatch a parsed `--vtree` spec to the matching construction backend and
@@ -241,6 +262,7 @@ pub(crate) fn build_one_vtree_artifacts(
         spec: parsed,
         ctx,
         limits,
+        part,
     } = req;
     let num_vars = formula.num_vars();
     // ONE effort multiplier for the whole build, from the budget hint the
@@ -278,7 +300,7 @@ pub(crate) fn build_one_vtree_artifacts(
             .map(|b| VtreeArtifacts::from_td(b, parsed)),
 
         // --- Portfolio vtrees -----------------------------------------
-        VtreeBase::Portfolio => build_vtree_portfolio(formula, parsed, ctx, limits),
+        VtreeBase::Portfolio => build_vtree_portfolio(formula, parsed, ctx, limits, part),
 
         // --- One elimination order (minfill, mindegree, …) -------------
         VtreeBase::Elimination { name, incidence } => {

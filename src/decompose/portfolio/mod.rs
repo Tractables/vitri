@@ -3,6 +3,9 @@
 
 mod catalog;
 mod driver;
+mod report;
+mod select;
+mod walk;
 
 #[cfg(test)]
 mod tests;
@@ -160,7 +163,7 @@ fn trace_from_env(default: TraceLevel) -> Result<TraceLevel, crate::error::Vitri
 /// base name is refused, and so is a list naming every built-in entry, which
 /// would leave the portfolio nothing to build.
 fn parse_skip_names(raw: &str) -> Result<Vec<&'static str>, crate::error::VitriError> {
-    let known: Vec<&'static str> = driver::CATALOG.iter().map(|c| c.name).collect();
+    let known: Vec<&'static str> = catalog::CATALOG.iter().map(|c| c.name).collect();
     let mut names = Vec::new();
     for piece in raw.split(';') {
         let piece = piece.trim();

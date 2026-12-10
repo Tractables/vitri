@@ -257,7 +257,6 @@ pub(crate) fn vtree_from_force(
         };
         return Ok(crate::component::graft_with_free_vars(
             &components,
-            &named,
             formula.num_vars(),
         ));
     }
@@ -328,7 +327,7 @@ fn build_force_tree(
             cut_tree(layout, cfg.dim, &all, &mut nodes)
         }
     };
-    Arc::new(Vtree::from_nodes(nodes.into_nodes(), root, num_vars))
+    Arc::new(Vtree::covering(nodes.into_nodes(), root, num_vars))
 }
 
 /// Reweight from the PREVIOUS round's overloaded internal LCA nodes.

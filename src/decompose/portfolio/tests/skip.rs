@@ -1,6 +1,6 @@
 //! `VITRI_PORTFOLIO_SKIP`: parsing the variable, and the catalog it shrinks.
 
-use crate::decompose::portfolio::driver::{CATALOG, catalog_with_knobs};
+use crate::decompose::portfolio::catalog::{CATALOG, catalog_with_knobs};
 use crate::decompose::portfolio::{PortfolioKnobs, parse_skip_names};
 
 /// The default builds the whole catalog, and so does an empty variable.

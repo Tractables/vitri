@@ -32,7 +32,6 @@
 mod canonical;
 mod learned;
 
-use std::fmt;
 use std::sync::Arc;
 
 use crate::vtree::{VarId, Vtree, VtreeArena, VtreeIdx};
@@ -47,8 +46,8 @@ use crate::decompose::{BuildLimits, SelectionCtx};
 use crate::diagnostics::diag;
 use crate::error::VitriError;
 use crate::spec::{
-    BALANCED_SPEC, BuildRequest, SelectionRecord, VtreeArtifacts, VtreeBase,
-    build_one_vtree_artifacts, parse_vtree_spec,
+    BuildRequest, Part, SelectionRecord, VtreeArtifacts, VtreeBase, build_one_vtree_artifacts,
+    parse_vtree_spec,
 };
 
 // ── Component descriptors ────────────────────────────────────────────────────
@@ -328,6 +327,7 @@ pub(crate) fn build_vtree_anchored(
         spec: &parsed,
         ctx: selection,
         limits: &limits,
+        part: Part::Whole,
     };
     let learned = config
         .model_order(projected)
@@ -481,24 +481,9 @@ fn no_component_dominates(formula: &CnfFormula, comps: &[Vec<usize>]) -> bool {
     largest as f64 <= DENSE_SPLIT_MAX_LARGEST_SHARE * covered as f64
 }
 
-/// Vtree-builder invariant: exactly one leaf per variable of the formula the
-/// vtree serves. Catches a malformed vtree at the construction site instead of
-/// downstream in compile, where the symptom (a model count that collapses to 0)
-/// is far harder to trace. `what` names which vtree broke it.
-fn assert_one_leaf_per_var(vtree: &Vtree, num_vars: u32, what: fmt::Arguments<'_>) {
-    assert_eq!(
-        vtree.num_leaves(),
-        num_vars,
-        "{what}: leaf count ({}) ≠ num_vars ({}) — vtree builder produced a malformed vtree",
-        vtree.num_leaves(),
-        num_vars,
-    );
-}
-
 /// The vtree a component at or under [`TINY_COMPONENT_MAX_VARS`] gets: minfill,
 /// which needs no selection context (it ignores the show mask) and no deadline,
-/// so a spent construction budget cannot fail such a component. Its own fallback
-/// stands in on the rare case minfill itself errors.
+/// so a spent construction budget cannot fail such a component.
 ///
 /// One candidate, so no candidate set — the component's own vtree is that
 /// candidate — but the construction still names itself, and minfill's bag
@@ -507,36 +492,17 @@ fn tiny_component_artifacts(
     sub: &CnfFormula,
     request: crate::decompose::ConversionRequest<'_>,
 ) -> VtreeArtifacts {
-    let (vtree, selection) = match crate::decompose::vtree_from_minfill(
+    let built = crate::decompose::vtree_from_minfill(
         sub,
         crate::decompose::INTERNAL_ELIMINATION_SEED,
         request,
-    ) {
-        Ok(b) => (
-            b.vtree,
-            SelectionRecord {
-                winning_spec: Some(crate::decompose::MINFILL_SPEC.to_string()),
-                scores: None,
-                td_meta: b.td.meta,
-            },
-        ),
-        // A balanced vtree over the same variables rather than a failed build:
-        // the component is small enough that the shape hardly matters, and the
-        // run has a vtree for every component either way. The diagnostic is how
-        // a reader finds out which construction they actually got.
-        Err(error) => {
-            crate::diagnostics::diag!(
-                "minfill on a tiny component failed ({error}); using a balanced vtree"
-            );
-            (
-                Arc::new(Vtree::balanced(sub.num_vars())),
-                SelectionRecord {
-                    winning_spec: Some(BALANCED_SPEC.to_string()),
-                    scores: None,
-                    td_meta: None,
-                },
-            )
-        }
+    )
+    .expect("min-fill on a formula's primal graph under a bounded budget is never refused");
+    let vtree = built.vtree;
+    let selection = SelectionRecord {
+        winning_spec: Some(crate::decompose::MINFILL_SPEC.to_string()),
+        scores: None,
+        td_meta: built.td.meta,
     };
     VtreeArtifacts {
         vtree,
@@ -594,19 +560,11 @@ pub(crate) fn build_vtree_split(
         return build_per_component(req, &comps, learned);
     }
 
-    // Nothing was split, so the portfolio's pick line is about the whole
-    // formula.
-    crate::score::agg::set_component(None);
     let mut built = build_one_vtree_artifacts(req)?;
     if let Some(learned) = learned {
         let clauses = req.formula.clauses().len();
-        learned.offer("whole formula", req.formula, clauses, clauses, &mut built);
+        learned.offer(req.part, req.formula, clauses, clauses, &mut built);
     }
-    assert_one_leaf_per_var(
-        &built.vtree,
-        req.formula.num_vars(),
-        format_args!("vtree for spec {:?}", req.spec.raw),
-    );
     Ok(VtreeBuild {
         vtree: built.vtree,
         components: None,
@@ -644,24 +602,25 @@ fn build_per_component(
     // construction wall, and counting the cached copy would report time that
     // was never spent.
     let mut limits_report = crate::decompose::BuildLimitsReport::default();
-    let mut in_component = vec![false; req.formula.num_vars() as usize];
     let mut cache = ComponentCache::default();
     let mut clauses_left: usize = comps.iter().map(|c| c.len()).sum();
     for (index, comp_indices) in comps.iter().enumerate() {
-        // Which component the portfolio's pick line is about. This numbering
-        // is the one the written `components/compNNN` files carry, since both
-        // walk `comps` in order.
-        crate::score::agg::set_component(Some(index));
+        let req = BuildRequest {
+            part: Part::Component(index),
+            ..req
+        };
         let learned = learned.map(|learned| LearnedTurn {
             learned,
-            index,
             clauses: comp_indices.len(),
             clauses_left,
         });
         let comp_deadline =
             take_component_deadline(req.limits.deadline, comp_indices.len(), &mut clauses_left);
-        let (sub_formula, comp_show, local_to_outer) =
-            prepare_component_view(req.formula, comp_indices, req.ctx, &mut in_component);
+        let LocalView {
+            formula: sub_formula,
+            show: comp_show,
+            local_to_outer,
+        } = local_view(req.formula, comp_indices, req.ctx.objective.show_mask());
         let artifacts = build_or_reuse_component_artifacts(
             &sub_formula,
             comp_show.as_ref(),
@@ -680,7 +639,7 @@ fn build_per_component(
         candidate_sets.push(artifacts.candidate_set);
     }
     Ok(VtreeBuild {
-        vtree: graft_with_free_vars(&comp_vtrees, &in_component, req.formula.num_vars()),
+        vtree: graft_with_free_vars(&comp_vtrees, req.formula.num_vars()),
         components: Some(comp_vtrees),
         selections,
         candidate_sets,
@@ -711,36 +670,17 @@ fn take_component_deadline(
     comp_deadline
 }
 
-fn prepare_component_view(
-    formula: &CnfFormula,
-    comp_indices: &[usize],
-    ctx: &SelectionCtx,
-    in_component: &mut [bool],
-) -> (CnfFormula, Option<ShowSet<Local>>, Vec<VarId>) {
-    let LocalView {
-        formula: sub_formula,
-        show: comp_show,
-        local_to_outer,
-    } = local_view(formula, comp_indices, ctx.objective.show_mask());
-    for &v in &local_to_outer {
+/// The vtrees of `comp_vtrees` grafted into one over `num_vars`, with every
+/// variable no component holds hung on above them.
+pub(crate) fn graft_with_free_vars(comp_vtrees: &[ComponentVtree], num_vars: u32) -> Arc<Vtree> {
+    let mut in_component = vec![false; num_vars as usize];
+    for v in comp_vtrees.iter().flat_map(|c| &c.local_to_outer) {
         in_component[v.idx()] = true;
     }
-    (sub_formula, comp_show, local_to_outer)
-}
-
-/// The vtrees of `comp_vtrees` grafted into one over `num_vars`, with every
-/// variable `in_component` does not mark hung on above them.
-pub(crate) fn graft_with_free_vars(
-    comp_vtrees: &[ComponentVtree],
-    in_component: &[bool],
-    num_vars: u32,
-) -> Arc<Vtree> {
     let free_vars: Vec<VarId> = VarId::all(num_vars)
         .filter(|v| !in_component[v.idx()])
         .collect();
-    let full_vtree = Arc::new(graft_component_vtrees(comp_vtrees, &free_vars, num_vars));
-    assert_one_leaf_per_var(&full_vtree, num_vars, format_args!("grafted full vtree"));
-    full_vtree
+    Arc::new(graft_component_vtrees(comp_vtrees, &free_vars, num_vars))
 }
 
 /// The artifacts built for the components of one build so far, in canonical
@@ -751,12 +691,11 @@ struct ComponentCache {
     hits: usize,
 }
 
-/// One component's turn at the learned trees' allowance: component `index`,
-/// with `clauses` of the `clauses_left` clauses still to be built over.
+/// One component's turn at the learned trees' allowance, with `clauses` of
+/// the `clauses_left` clauses still to be built over.
 #[derive(Clone, Copy)]
 struct LearnedTurn<'a> {
     learned: &'a Learned<'a>,
-    index: usize,
     clauses: usize,
     clauses_left: usize,
 }
@@ -800,18 +739,13 @@ fn build_or_reuse_component_artifacts(
         build_uncached_component_artifacts(sub_formula, local_show, req, comp_deadline, tiny)?;
     if let Some(turn) = learned {
         turn.learned.offer(
-            &format!("component {}", turn.index),
+            req.part,
             sub_formula,
             turn.clauses,
             turn.clauses_left,
             &mut built,
         );
     }
-    assert_one_leaf_per_var(
-        &built.vtree,
-        sub_formula.num_vars(),
-        format_args!("component vtree for spec {:?}", req.spec.raw),
-    );
     limits_report.absorb(built.limits.clone());
     let canonical_artifacts = built.relabeled(|v| canon.to_canonical(v));
     cache.built.insert(canon.key, canonical_artifacts);
@@ -856,6 +790,7 @@ fn build_uncached_component_artifacts(
             spec: req.spec,
             ctx: &comp_ctx,
             limits: &comp_limits,
+            part: req.part,
         })
     }
 }
@@ -897,7 +832,7 @@ fn graft_component_vtrees(
         root = nodes.internal(root, next_root);
     }
 
-    Vtree::from_nodes(nodes.into_nodes(), root, total_vars)
+    Vtree::covering(nodes.into_nodes(), root, total_vars)
 }
 
 #[cfg(test)]

@@ -134,10 +134,11 @@ pub(super) fn build_vtree_portfolio(
     parsed: &ParsedSpec<'_>,
     ctx: &SelectionCtx,
     limits: &BuildLimits,
+    part: super::Part,
 ) -> Result<VtreeArtifacts, VitriError> {
     // The portfolio's seed rides on `ctx` (`SelectionCtx::portfolio`, default 0)
     // — only the goatd candidate consumes it, FlowCutter seeds internally.
-    crate::decompose::vtree_from_portfolio(formula, parsed.reading, ctx, limits)
+    crate::decompose::vtree_from_portfolio(formula, parsed.reading, ctx, limits, part)
 }
 
 /// The graph view a base named, as the decomposers take it.

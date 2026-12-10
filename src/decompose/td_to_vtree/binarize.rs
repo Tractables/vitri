@@ -1,15 +1,15 @@
 //! Binarization: turn one bag's already-built child subtrees plus its local
 //! variable leaves into a single binary vtree subtree.
 //!
-//! The last step of each bag's conversion in `algo`, picked by
-//! [`super::Binarization`]. The two combiners here are the ones that read the
-//! CNF: a multilevel hypergraph bisection with clauses as hyperedges, and the
-//! edge-aligned combiner that cuts children by shared local variables and lifts
-//! each shared variable to the lowest ancestor of exactly the branches using
-//! it. The third binarization is [`VtreeArena::combine_balanced`], which reads
-//! no clause.
+//! The last step of each bag's conversion in `convert`, picked by
+//! [`super::Binarization`]. The two binarizations here are the ones that read
+//! the CNF: a multilevel hypergraph bisection with clauses as hyperedges, and
+//! the edge-aligned binarization that cuts children by shared local variables
+//! and lifts each shared variable to the lowest ancestor of exactly the
+//! branches using it. The third binarization is
+//! [`VtreeArena::combine_balanced`], which reads no clause.
 //!
-//! Every combiner consumes each item exactly once: an item dropped on a
+//! Every binarization consumes each item exactly once: an item dropped on a
 //! degenerate split is a variable missing from the finished vtree, which is
 //! what the balanced and midpoint fallbacks exist to prevent. Nodes are
 //! appended to the caller's arena with `parent` left `None`, and the return
@@ -20,7 +20,7 @@ use crate::decompose::BisectionMemo;
 use crate::vtree::{VtreeArena, VtreeIdx};
 use rustc_hash::FxHashSet;
 
-/// Where the hypergraph combiner reads its clauses from, kept for a whole
+/// Where the hypergraph binarization reads its clauses from, kept for a whole
 /// reading: the formula, the clauses each variable occurs in, and a table of
 /// which item covers each variable that one call fills and clears again.
 ///
@@ -37,17 +37,17 @@ pub(super) struct HyperedgeSource<'a> {
     var_to_item: Vec<u32>,
     /// The clauses one call reads, gathered from the occurrence lists.
     clauses: Vec<u32>,
-    /// Where bisections are kept between calls, when the conversion has a memo.
-    bisections: Option<&'a BisectionMemo>,
+    /// Where bisections are kept between calls.
+    bisections: &'a BisectionMemo,
 }
 
 impl<'a> HyperedgeSource<'a> {
     /// A source over `formula`, whose occurrence lists `occurrences` are,
-    /// keeping its bisections in `bisections` when there is one.
+    /// keeping its bisections in `bisections`.
     pub(super) fn new(
         formula: &'a CnfFormula,
         occurrences: &'a [Vec<u32>],
-        bisections: Option<&'a BisectionMemo>,
+        bisections: &'a BisectionMemo,
     ) -> Self {
         HyperedgeSource {
             formula,
@@ -59,24 +59,16 @@ impl<'a> HyperedgeSource<'a> {
     }
 
     /// The balanced bisection of `hyperedges` over `num_vertices` items, from
-    /// the memo when there is one.
+    /// the memo.
     fn bisect(&self, num_vertices: usize, hyperedges: Vec<Vec<u32>>, effort_scale: f64) -> Vec<u8> {
         let dials = super::super::BisectDials {
             imbalance: super::super::IMBALANCE_BALANCED,
             base_seed: 0,
             deadline: None,
         };
-        match self.bisections {
-            Some(memo) => memo.bisect(num_vertices, hyperedges, dials, effort_scale),
-            None => super::super::multilevel_hg_bisect::multilevel_hg_bisect(
-                num_vertices,
-                &hyperedges,
-                None,
-                dials,
-                effort_scale,
-            ),
-        }
-        .expect("internally built hypergraph bisection input is valid")
+        self.bisections
+            .bisect(num_vertices, hyperedges, dials, effort_scale)
+            .expect("internally built hypergraph bisection input is valid")
     }
 
     /// The hyperedges joining the items `members` names, as positions in
@@ -202,20 +194,18 @@ fn greedy_gain_bisect(members: &[usize], weights: &[Vec<(usize, u32)>]) -> Vec<b
 }
 
 /// Combine items using multilevel hypergraph bisection: clauses touching ≥2
-/// items become hyperedges for the multilevel partitioner. Falls back to
-/// [`VtreeArena::combine_balanced`] for 3 or fewer items, a length-mismatched
-/// `item_vars`, or no hyperedges. `effort_scale` is the bisector's
-/// construction-effort multiplier (see [`crate::budget::vtree_effort_scale`]).
-pub(super) fn combine_hypergraph_bisect(
+/// items become hyperedges for the multilevel partitioner. `item_vars[i]` holds
+/// the variables under `items[i]`. Falls back to
+/// [`VtreeArena::combine_balanced`] for 3 or fewer items or no hyperedges.
+/// `effort_scale` is the bisector's construction-effort multiplier (see
+/// [`crate::budget::vtree_effort_scale`]).
+pub(super) fn binarize_hypergraph(
     items: &[VtreeIdx],
     item_vars: &[Vec<u32>],
     source: &mut HyperedgeSource<'_>,
     effort_scale: f64,
     nodes: &mut VtreeArena,
 ) -> VtreeIdx {
-    if item_vars.len() != items.len() {
-        return nodes.combine_balanced(items);
-    }
     let members: Vec<usize> = (0..items.len()).collect();
     bisect_members(&members, items, item_vars, source, effort_scale, nodes)
 }
@@ -233,7 +223,7 @@ fn split_by(subset: &[usize], mut to_right: impl FnMut(usize) -> bool) -> (Vec<u
     (left, right)
 }
 
-/// [`combine_hypergraph_bisect`] over the items `members` names, each side of
+/// [`binarize_hypergraph`] over the items `members` names, each side of
 /// a split keeping the order it had in `members`.
 fn bisect_members(
     members: &[usize],
@@ -270,7 +260,7 @@ fn bisect_members(
     nodes.internal(l, r)
 }
 
-/// Edge-aligned faithful combine of one TD node's children subtrees and its
+/// Edge-aligned binarization of one TD node's children subtrees and its
 /// bag-local variable leaves — see [`super::Binarization::Edge`] for the
 /// algorithm.
 ///
@@ -284,7 +274,7 @@ fn bisect_members(
 ///
 /// Deterministic: all ordering is by the caller's (deterministic) item order and
 /// by ascending index on ties.
-pub(super) fn combine_edge_aligned(
+pub(super) fn binarize_edge_aligned(
     child_items: &[VtreeIdx],
     child_sets: &[FxHashSet<u32>],
     leaf_items: &[VtreeIdx],
@@ -362,7 +352,7 @@ fn leaf_child_usage_and_affinity(
     (using, aff)
 }
 
-fn combine_leaf_set(sel: &[usize], leaf_items: &[VtreeIdx], nodes: &mut VtreeArena) -> VtreeIdx {
+fn binarize_leaf_set(sel: &[usize], leaf_items: &[VtreeIdx], nodes: &mut VtreeArena) -> VtreeIdx {
     let items: Vec<VtreeIdx> = sel.iter().map(|&j| leaf_items[j]).collect();
     nodes.combine_balanced(&items)
 }
@@ -403,7 +393,7 @@ fn build_edge_aligned(
 ) -> VtreeIdx {
     if child_subset.is_empty() {
         // Only leaves remain (all interior to this node).
-        return combine_leaf_set(leaf_subset, ctx.leaf_items, nodes);
+        return binarize_leaf_set(leaf_subset, ctx.leaf_items, nodes);
     }
     if child_subset.len() == 1 {
         let c = child_subset[0];
@@ -412,7 +402,7 @@ fn build_edge_aligned(
         }
         // Leaves routed here use only this child (or are interior) — attach
         // them adjacent to the child subtree.
-        let leaves = combine_leaf_set(leaf_subset, ctx.leaf_items, nodes);
+        let leaves = binarize_leaf_set(leaf_subset, ctx.leaf_items, nodes);
         return nodes.internal(leaves, ctx.child_items[c]);
     }
 

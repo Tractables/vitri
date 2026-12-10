@@ -183,7 +183,7 @@ pub(crate) fn run_bisection<S: BisectionSolver>(
     let all_vars: Vec<u32> = (0..num_vars).collect();
     let mut nodes = VtreeArena::new();
     let root = bisect_recursive_generic(&all_vars, formula, &mut nodes, solver)?;
-    Ok(std::sync::Arc::new(Vtree::from_nodes(
+    Ok(std::sync::Arc::new(Vtree::covering(
         nodes.into_nodes(),
         root,
         num_vars,
