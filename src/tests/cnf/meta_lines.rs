@@ -369,3 +369,38 @@ fn a_weight_token_that_names_no_rational_is_refused_by_name() {
         "the offending token must appear, got: {err}",
     );
 }
+
+/// A weight token with no digits (`.`, `-`, `e5`, `+.`) is refused, not read
+/// as 0.
+#[test]
+fn weight_without_digits_is_refused() {
+    for bad in [".", "-", "e5", "+.", "--1"] {
+        let text = format!("p cnf 1 0\nc t wmc\nc p weight 1 {bad} 0\nc p weight -1 1 0\n");
+        let r = CnfFormula::from_dimacs(text.as_bytes());
+        assert!(
+            r.is_err(),
+            "weight token {bad:?} must be refused, got {r:?}"
+        );
+    }
+}
+
+/// An exponent near `i64::MIN`, or one so large that the power of ten would
+/// not fit in memory, is refused rather than overflowing or allocating.
+#[test]
+fn weight_exponent_out_of_range_is_refused() {
+    for bad in [
+        "1.5e-9223372036854775808",
+        "1e1000000000000",
+        "1e10001",
+        "1e-10001",
+    ] {
+        let text = format!("p cnf 1 0\nc t wmc\nc p weight 1 {bad} 0\nc p weight -1 1 0\n");
+        let r = CnfFormula::from_dimacs(text.as_bytes());
+        assert!(
+            r.is_err(),
+            "weight token {bad:?} must be refused, got {r:?}"
+        );
+    }
+    let text = "p cnf 1 0\nc t wmc\nc p weight 1 1e-300 0\nc p weight -1 25e-1 0\n";
+    CnfFormula::from_dimacs(text.as_bytes()).expect("ordinary exponents are read");
+}

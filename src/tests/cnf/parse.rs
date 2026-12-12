@@ -210,3 +210,20 @@ fn test_parse_no_duplicate_vars_in_clause() {
         );
     }
 }
+
+/// `i32::MIN` parses as an `i32` but names no variable: it is refused with the
+/// line, not turned into a literal.
+#[test]
+fn i32_min_clause_literal_is_an_error() {
+    let r = CnfFormula::from_dimacs("p cnf 1 1\n-2147483648 0\n".as_bytes());
+    assert!(r.is_err(), "an out-of-range literal must be refused: {r:?}");
+}
+
+/// The header's clause count is advisory: a huge one sizes nothing and does
+/// not stop the parse.
+#[test]
+fn huge_header_clause_count_is_advisory() {
+    let (formula, _) = CnfFormula::from_dimacs("p cnf 1 1000000000000000000\n1 0\n".as_bytes())
+        .expect("an advisory clause count must not stop the parse");
+    assert_eq!(formula.clauses().len(), 1);
+}

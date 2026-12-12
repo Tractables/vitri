@@ -14,7 +14,7 @@ use num_rational::BigRational;
 use crate::error::VitriError;
 
 use super::weights::LiteralWeight;
-use super::{Clause, CnfFormula, CnfMeta, Literal, Mode, ShowSet, Space, WeightTable};
+use super::{Clause, CnfFormula, CnfMeta, Literal, Mode, ShowSet, Space, VarId, WeightTable};
 
 /// An exact rational as `"numerator/denominator"` — the inverse of
 /// [`parse_weight`], and the spelling every written weight uses.
@@ -26,7 +26,8 @@ pub(crate) fn rational_string(r: &BigRational) -> String {
 
 /// Parse a weight token into an exact rational — the spellings a DIMACS
 /// `c p weight` line uses: a fraction `a/b`, a decimal with an optional
-/// `e`/`E` exponent, or a plain integer. Surrounding whitespace is ignored.
+/// `e`/`E` exponent of at most 10000 either way, or a plain integer. A mantissa
+/// needs at least one digit. Surrounding whitespace is ignored.
 ///
 /// Exact throughout: a competition instance's weights are rationals, and
 /// rounding one through an `f64` changes the count it produces. A caller that
@@ -39,6 +40,11 @@ pub(crate) fn rational_string(r: &BigRational) -> String {
 pub fn parse_rational_weight(s: &str) -> Result<BigRational, VitriError> {
     parse_weight(s).map_err(VitriError::input)
 }
+
+/// The widest decimal exponent a weight may carry. Far past any floating-point
+/// format (binary128 reaches about 10^4932), and small enough that the power of
+/// ten it asks for stays a few kilobytes.
+const MAX_WEIGHT_EXPONENT: u64 = 10_000;
 
 /// Parse an exact rational weight token: a fraction `a/b`, a decimal
 /// `[-]d.ddd` (optionally with a `e`/`E` exponent), or a plain integer.
@@ -70,18 +76,21 @@ pub(crate) fn parse_weight(s: &str) -> Result<BigRational, String> {
         ),
         None => (s, 0i64),
     };
-    let neg = mantissa.starts_with('-');
-    let mant = mantissa.trim_start_matches(['+', '-']);
+    if exp.unsigned_abs() > MAX_WEIGHT_EXPONENT {
+        return Err(format!("weight exponent out of range: {s}"));
+    }
+    let (neg, mant) = match mantissa.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, mantissa.strip_prefix('+').unwrap_or(mantissa)),
+    };
     let (int_part, frac_part) = match mant.split_once('.') {
         Some((i, f)) => (i, f),
         None => (mant, ""),
     };
-    let digits: String = format!("{int_part}{frac_part}");
-    let digits = if digits.is_empty() {
-        "0".to_string()
-    } else {
-        digits
-    };
+    let digits = format!("{int_part}{frac_part}");
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("invalid weight value: {s}"));
+    }
     let mut num: BigInt = digits
         .parse()
         .map_err(|_| format!("invalid weight value: {s}"))?;
@@ -243,7 +252,7 @@ impl CnfFormula {
             let line_num = idx + 1;
             match line.as_bytes()[0] {
                 b'c' => meta_lines.read_comment(line, line_num, &mut widest)?,
-                b'p' => header = Some(read_problem_line(line, line_num, &mut clauses)?),
+                b'p' => header = Some(read_problem_line(line, line_num)?),
                 _ => read_clause_line(
                     line,
                     line_num,
@@ -398,12 +407,9 @@ impl MetaLines {
 }
 
 /// Read the `p cnf <vars> <clauses>` header, returning the declared variable
-/// count. The clause count only sizes `clauses`: extra clauses are accepted.
-fn read_problem_line(
-    line: &str,
-    line_num: usize,
-    clauses: &mut Vec<Clause>,
-) -> Result<u32, String> {
+/// count. The clause count is advisory: it has to be a number, but it sizes
+/// nothing, and more or fewer clauses are accepted.
+fn read_problem_line(line: &str, line_num: usize) -> Result<u32, String> {
     let parts: Vec<&str> = line.split_whitespace().collect();
     if parts.len() < 4 || parts[1] != "cnf" {
         return Err(format!("line {line_num}: invalid problem line: {line}"));
@@ -412,10 +418,9 @@ fn read_problem_line(
         .parse()
         .map_err(|_| format!("line {}: invalid variable count: {}", line_num, parts[2]))?;
     super::validate_num_vars(num_vars).map_err(|e| format!("line {line_num}: {e}"))?;
-    let nc: usize = parts[3]
-        .parse()
+    parts[3]
+        .parse::<usize>()
         .map_err(|_| format!("line {}: invalid clause count: {}", line_num, parts[3]))?;
-    clauses.reserve(nc);
     Ok(num_vars)
 }
 
@@ -454,7 +459,12 @@ fn read_clause_line(
             close_clause(current_clause, clauses);
         } else {
             WidestId::note(widest, "clause literal", i64::from(val), line_num);
-            current_clause.push(Literal::from(val));
+            let Some(var) = VarId::try_from_dimacs(val) else {
+                return Err(format!(
+                    "line {line_num}: clause literal {val} names no variable"
+                ));
+            };
+            current_clause.push(Literal::new(var, val > 0));
         }
     }
     Ok(())
