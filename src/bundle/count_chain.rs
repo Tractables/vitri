@@ -1,10 +1,10 @@
 //! `--mode mc` and `--mode wmc`: the count-preserving chain.
 
-use num_traits::One;
+use num_traits::{One, Zero};
 
 use rustc_hash::FxHashMap;
 
-use super::stage::{ArjunOutcome, arjun_stage, simplify_outcome};
+use super::stage::{ArjunOutcome, arjun_stage, simplify_outcome, zero_weight_refutation};
 use super::*;
 use crate::preprocess::GateMarks;
 use crate::preprocess::marks::{GateSplit, Held, split_marked};
@@ -506,6 +506,14 @@ pub(super) fn weighted_arjun_stage(
         |ar| {
             if !arjun_keep_reduction(ArjunKeep::weighted_for(formula.num_vars(), ar)) {
                 return Some(DiscardReason::WeightedUnusable);
+            }
+            // Ahead of the growth gate, which a configuration may overrule.
+            let zero_weight = weights
+                .as_pairs()
+                .iter()
+                .any(|(p, n)| p.is_zero() || n.is_zero());
+            if let Some(why) = zero_weight_refutation(zero_weight, formula, &ar.formula, config) {
+                return Some(why);
             }
             grew_clause_count(
                 config

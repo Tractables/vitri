@@ -89,6 +89,11 @@ pub enum DiscardReason {
     /// The reduction did not keep as a variable one that constraints it was
     /// not given read, so they could not be written over its result.
     LostHeldVariable,
+    /// A weighted reduction, whose literals of weight 0 Arjun refutes with unit
+    /// clauses, had no model while the formula it was given has one (or the
+    /// check did not finish before the run's deadline). Its count was right,
+    /// but it would have read as a proof of unsatisfiability.
+    ZeroWeightRefutation,
 }
 
 impl DiscardReason {
@@ -101,6 +106,7 @@ impl DiscardReason {
             DiscardReason::WeightedUnusable => "lossy or inert",
             DiscardReason::NonInjectiveMap => "non-injective variable map",
             DiscardReason::LostHeldVariable => "it removed a held variable",
+            DiscardReason::ZeroWeightRefutation => "its zero weights refuted a satisfiable formula",
         }
     }
 }

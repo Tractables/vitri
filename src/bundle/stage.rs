@@ -273,3 +273,57 @@ fn arjun_deadline(config: &RunConfig, started: std::time::Instant) -> ArjunDeadl
         ),
     }
 }
+
+/// Why a weighted reduction must go although it keeps the count: it refuted a
+/// satisfiable formula.
+///
+/// Arjun turns a literal that weighs 0 into a unit clause refuting it. The
+/// weighted count stays, satisfiability need not: a formula whose every model
+/// sets such a literal comes back unsatisfiable, and the record would then
+/// claim a refutation the clauses do not make. So when `zero_weight` says some
+/// literal weighs 0, the reduction is kept only if it has a model, or if
+/// `formula`, the formula Arjun was handed, has none either. Both checks run
+/// under the run's deadline; one that does not finish discards the reduction
+/// rather than claim a refutation.
+pub(super) fn zero_weight_refutation(
+    zero_weight: bool,
+    formula: &CnfFormula,
+    reduced: &CnfFormula,
+    config: &RunConfig,
+) -> Option<DiscardReason> {
+    if !zero_weight {
+        return None;
+    }
+    let deadline = config.resolved_deadline(std::time::Instant::now());
+    let kept = satisfiable(reduced, deadline) == Some(true)
+        || satisfiable(formula, deadline) == Some(false);
+    (!kept).then_some(DiscardReason::ZeroWeightRefutation)
+}
+
+/// Whether `formula` has a model, or `None` when the solver is unavailable or
+/// `deadline` passes first.
+fn satisfiable(formula: &CnfFormula, deadline: Option<std::time::Instant>) -> Option<bool> {
+    use crate::sat::{Bounded, CaDiCal, Status, WallClockTerminator};
+    if crate::cnf::contains_empty_clause(formula.clauses()) {
+        return Some(false);
+    }
+    let mut solver = CaDiCal::new()?;
+    for clause in formula.clauses() {
+        for lit in &clause.literals {
+            solver.add(lit.to_dimacs());
+        }
+        solver.add(0);
+    }
+    let status = match deadline {
+        Some(deadline) => {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            Bounded::new(&mut solver, WallClockTerminator::new(left)).solve()
+        }
+        None => solver.solve(),
+    };
+    match status {
+        Status::Satisfiable => Some(true),
+        Status::Unsatisfiable => Some(false),
+        Status::Unknown => None,
+    }
+}
