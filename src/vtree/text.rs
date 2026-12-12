@@ -15,15 +15,16 @@ impl Vtree {
     /// Parse the `.vtree` text format — the one the SDD library reads.
     ///
     /// Format: `vtree N` header, then N lines of `L <id> <var>` or `I <id> <left> <right>`.
-    /// The last node listed is assumed to be the root.
+    /// The last node listed is assumed to be the root. Lines starting with `c`
+    /// are comments, as in the files the SDD library writes.
     ///
     /// # Errors
     ///
     /// [`VitriError::Input`] describing what is wrong with `s`: a missing or
     /// invalid header, a malformed node line, an unparseable id, a node id
-    /// outside the range the header declares, a leaf naming variable `0`, a
-    /// variable carried by two leaves, or node lines that do not describe a
-    /// single tree.
+    /// outside the range the header declares, fewer node lines than the header
+    /// declares, a node id given twice, a leaf naming variable `0`, a variable
+    /// carried by two leaves, or node lines that do not describe a single tree.
     pub fn from_vtree_text(s: &str) -> Result<Self, VitriError> {
         Self::parse_vtree_text(s).map_err(VitriError::input)
     }
@@ -31,7 +32,10 @@ impl Vtree {
     /// The parse itself, reporting a plain sentence. Private: the sentence
     /// becomes a [`VitriError`] at the one public entry point above.
     fn parse_vtree_text(s: &str) -> Result<Self, String> {
-        let mut lines = s.lines();
+        let mut lines = s
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('c'));
 
         let header = lines.next().ok_or("empty vtree file")?;
         let n: usize = header
@@ -44,6 +48,15 @@ impl Vtree {
             return Err("header declares 0 nodes; a vtree has at least one".to_string());
         }
 
+        // Each node takes a line, so the header cannot declare more nodes than
+        // there are lines; checked before the table is sized from it.
+        let lines: Vec<&str> = lines.collect();
+        if n > lines.len() {
+            return Err(format!(
+                "header declares {n} nodes; the file defines only {}",
+                lines.len()
+            ));
+        }
         let mut nodes = vec![None; n];
         let mut num_vars: u32 = 0;
         let mut last_id = 0usize;
@@ -63,11 +76,14 @@ impl Vtree {
             }
         };
 
-        for line in lines {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
+        let check_new = |nodes: &[Option<VtreeNode>], id: usize| -> Result<(), String> {
+            match nodes[id] {
+                Some(_) => Err(format!("node id {id} is given twice")),
+                None => Ok(()),
             }
+        };
+
+        for line in lines {
             let parts: Vec<&str> = line.split_whitespace().collect();
             match parts[0] {
                 "L" => {
@@ -78,6 +94,7 @@ impl Vtree {
                         .parse()
                         .map_err(|_| format!("bad id: {}", parts[1]))?;
                     check_id("node id", id)?;
+                    check_new(&nodes, id)?;
                     let var_number: u32 = parts[2]
                         .parse()
                         .map_err(|_| format!("bad var: {}", parts[2]))?;
@@ -100,6 +117,7 @@ impl Vtree {
                         .parse()
                         .map_err(|_| format!("bad id: {}", parts[1]))?;
                     check_id("node id", id)?;
+                    check_new(&nodes, id)?;
                     let left: u32 = parts[2]
                         .parse()
                         .map_err(|_| format!("bad left: {}", parts[2]))?;
