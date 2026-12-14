@@ -293,3 +293,5 @@ fn property_equivalent_cnf_preserves_the_truth_table_without_reconstruction() {
         assert_cnf_equivalent(&rt);
     }
 }
+
+mod wider_generator;

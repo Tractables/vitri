@@ -1,6 +1,6 @@
 //! `--mode pmc` and `--mode pwmc`: the projection-preserving chain.
 
-use super::stage::{ArjunOutcome, arjun_stage};
+use super::stage::{ArjunOutcome, arjun_stage, zero_weight_refutation};
 use super::*;
 
 use crate::cnf::{Original, ShowSet, WeightTable, Weights};
@@ -349,6 +349,13 @@ pub(super) fn projected_arjun_stage(
                 )
             },
             |ar| {
+                let zero_weight = weight_pairs
+                    .iter()
+                    .any(|(_, w)| num_traits::Zero::is_zero(w));
+                if let Some(why) = zero_weight_refutation(zero_weight, formula, &ar.formula, config)
+                {
+                    return Some(why);
+                }
                 projection_gain_discard(
                     arjun_keep_reduction(ArjunKeep::weighted_projection_for(
                         orig_show.len(),

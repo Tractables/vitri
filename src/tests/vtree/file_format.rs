@@ -259,7 +259,7 @@ fn each_rejected_vtree_file_names_the_id_or_token_the_file_contradicts() {
         (
             "vtree 2\nL 0 1\n",
             "a node the header declared but no line defines",
-            &["node 1"],
+            &["2 nodes", "only 1"],
         ),
         (
             "vtree 3\nL 0 1\nI 1 0 0\nI 2 1 0\n",
@@ -332,4 +332,41 @@ fn a_sequence_of_rotations_still_writes_a_file_that_reads_back_as_the_same_tree(
         loaded.same_tree(&vtree),
         "the file must describe the tree that wrote it",
     );
+}
+
+/// The SDD library writes a block of `c` comment lines above the header, and
+/// its reader skips them; so does this one.
+#[test]
+fn reads_sdd_comment_lines() {
+    let sdd_written = "c ids of vtree nodes start at 0\n\
+                       c ids of variables start at 1\n\
+                       c vtree nodes appear bottom-up, children before parents\n\
+                       c\n\
+                       c file syntax:\n\
+                       c vtree number-of-nodes-in-vtree\n\
+                       c L id-of-leaf-vtree-node id-of-variable\n\
+                       c I id-of-internal-vtree-node id-of-left-child id-of-right-child\n\
+                       c\n\
+                       vtree 3\n\
+                       L 0 1\n\
+                       L 2 2\n\
+                       I 1 0 2\n";
+    let v = Vtree::from_vtree_text(sdd_written).expect("an SDD-written vtree parses");
+    assert_eq!(v.num_leaves(), 2);
+}
+
+/// A node id given twice is refused rather than replacing the first node,
+/// which would drop that node's variable from the tree.
+#[test]
+fn refuses_a_repeated_node_id() {
+    let r = Vtree::from_vtree_text("vtree 3\nL 0 1\nL 1 2\nL 0 3\nI 2 0 1\n");
+    assert!(r.is_err(), "a repeated node id must be refused");
+}
+
+/// A header declaring more nodes than there are lines is refused before any
+/// table is sized from it.
+#[test]
+fn refuses_a_header_larger_than_the_file() {
+    let r = Vtree::from_vtree_text("vtree 1000000000000000000\nL 0 1\n");
+    assert!(r.is_err(), "a bad header must be refused");
 }

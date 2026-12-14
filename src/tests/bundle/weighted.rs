@@ -272,3 +272,35 @@ fn round_trip_weighted_unsat() {
     );
     rt.assert_sound();
 }
+
+/// A literal weighing 0 makes the weighted count of a satisfiable formula 0,
+/// and Arjun refutes such literals with unit clauses. The record must not then
+/// call the instance unsatisfiable, and the reduced formula must keep a model
+/// that lifts back. The first case was found by a randomized sweep: its
+/// all-false assignment is a model.
+#[test]
+fn zero_weight_variable_does_not_make_a_satisfiable_instance_unsat() {
+    let found = "p cnf 4 5\nc t wmc\n\
+                 c p weight 1 0/1 0\nc p weight -1 0/1 0\n\
+                 c p weight 2 3/2 0\nc p weight -2 2/3 0\n\
+                 c p weight 3 -1/2 0\nc p weight -3 0/1 0\n\
+                 c p weight 4 2/3 0\nc p weight -4 0/1 0\n\
+                 -3 2 0\n1 -3 -4 0\n-2 -1 0\n-1 -2 3 0\n-2 -4 0\n";
+    let minimal = "p cnf 2 1\nc t wmc\nc p weight 1 0 0\nc p weight -1 0 0\n1 2 0\n";
+    let projected = "p cnf 2 1\nc t pwmc\nc p show 1 2 0\n\
+                     c p weight 1 0 0\nc p weight -1 0 0\n1 2 0\n";
+    for (tag, dimacs) in [
+        ("found", found),
+        ("minimal", minimal),
+        ("projected", projected),
+    ] {
+        let rt = round_trip(&format!("zero-weight-{tag}"), dimacs);
+        rt.assert_lift_exact();
+        assert!(
+            brute_force_mc(&rt.original) == BigUint::ZERO || !rt.record.unsat,
+            "[{tag}] the record says unsat but the input has models: {}",
+            rt.record.to_json_string()
+        );
+        rt.assert_models_lift_back();
+    }
+}
