@@ -620,10 +620,19 @@ fn seed_backbone_candidates(
 /// no probe names it again (a confirmed member, and the representative when
 /// its class ends): while frozen, CaDiCaL cannot substitute a proven
 /// equivalence away, and every later probe searches the larger formula.
+///
+/// Most class variables may already be eliminated when the phase starts.
+/// CaDiCaL restores an eliminated variable's clauses one polarity at a time,
+/// when a call first names that literal, each time with a scan of the whole
+/// extension stack. Naming both polarities here (the freeze names `lit`, the
+/// melt of the second freeze names `-lit`) restores all of them in the next
+/// solve's single scan.
 fn freeze_classes(partition: &Partition, solver: &mut ProbeSolver<'_>) {
     for class in partition.classes.iter().filter(|c| c.len() >= 2) {
         for &lit in class {
             solver.freeze(lit);
+            solver.freeze(-lit);
+            solver.melt(-lit);
         }
     }
 }
