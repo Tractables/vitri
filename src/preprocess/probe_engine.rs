@@ -538,6 +538,7 @@ impl ProbeEngine {
         self.partition.top = usize::MAX;
 
         let mut solver = ProbeSolver::for_phase(&mut self.solver, meter, budget);
+        freeze_classes(&self.partition, &mut solver);
         let mut session = ProbeSession {
             partition: &mut self.partition,
             solver: &mut solver,
@@ -608,6 +609,20 @@ fn seed_backbone_candidates(
         fb.cmp(&fa)
     });
     (fixed_found, flippable_eliminated, candidates)
+}
+
+/// Freeze the variables of every class an equivalence probe can take. Each
+/// probe assumes two of their literals, and CaDiCaL scans its whole extension
+/// stack before each solve that names a literal elimination took out, which on
+/// some formulas costs more than the probes' search. The backbone phase is
+/// left unfrozen: its solves search harder and run faster on the eliminated
+/// formula than the scans they save.
+fn freeze_classes(partition: &Partition, solver: &mut ProbeSolver<'_>) {
+    for class in partition.classes.iter().filter(|c| c.len() >= 2) {
+        for &lit in class {
+            solver.freeze(lit);
+        }
+    }
 }
 
 /// Name confirmed equivalences in the loaded formula's variables, then map
