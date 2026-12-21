@@ -54,6 +54,8 @@ bool cadical_shim_flippable (cadical_shim_solver *, int lit);
 // preprocessing model-count preserving, so the Rust side freezes every
 // occurring variable before simplifying.
 void cadical_shim_freeze (cadical_shim_solver *, int lit);
+// Undoes one `cadical_shim_freeze` of the variable.
+void cadical_shim_melt (cadical_shim_solver *, int lit);
 
 // Forces the initial decision phase of a variable.
 void cadical_shim_phase (cadical_shim_solver *, int lit);

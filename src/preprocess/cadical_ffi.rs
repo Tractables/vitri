@@ -76,6 +76,7 @@ mod ffi {
         pub(super) fn cadical_shim_unphase(s: *mut Solver, lit: c_int);
         pub(super) fn cadical_shim_propagate(s: *mut Solver) -> c_int;
         pub(super) fn cadical_shim_freeze(s: *mut Solver, lit: c_int);
+        pub(super) fn cadical_shim_melt(s: *mut Solver, lit: c_int);
         pub(super) fn cadical_shim_reserve(s: *mut Solver, min_max_var: c_int);
         pub(super) fn cadical_shim_limit(s: *mut Solver, name: *const c_char, val: c_int) -> bool;
         pub(super) fn cadical_shim_set_option(
@@ -328,6 +329,15 @@ impl CaDiCal {
     pub fn freeze(&mut self, lit: i32) {
         // SAFETY: live handle (§ Safety); the shim marks the variable.
         unsafe { ffi::cadical_shim_freeze(self.handle, lit) }
+    }
+
+    /// Undo one [`freeze`](Self::freeze) of `lit`'s variable; CaDiCaL counts
+    /// freezes, and the variable is eliminable again once every freeze is
+    /// undone.
+    pub fn melt(&mut self, lit: i32) {
+        // SAFETY: live handle (§ Safety); the shim decrements the variable's
+        // freeze count, which a matching `freeze` raised.
+        unsafe { ffi::cadical_shim_melt(self.handle, lit) }
     }
 
     /// Pre-size the solver for `min_max_var` variables, so adding them does

@@ -345,6 +345,7 @@ fn run_steps(tree: &Tree<'_>, spend: &mut StepSpend, allowed: Duration) -> (Vec<
     let Some(batch) = draw_models(&mut solver, n, spend) else {
         return (Vec::new(), false);
     };
+    freeze_occurring(&mut solver, formula);
     spend.disarm();
     let mut rank = Rank::new(formula, &batch);
     let mut pairs = pair_cells(tree, &batch, &mut rank, spend);
@@ -1378,6 +1379,21 @@ fn add_formula(solver: &mut CaDiCal, formula: &CnfFormula) {
             solver.add(lit.to_dimacs());
         }
         solver.add(0);
+    }
+}
+
+/// Freeze every variable a clause of `formula` holds, so no later call
+/// eliminates one. The proofs assume candidate literals, and CaDiCaL scans its
+/// whole extension stack before each call that names a literal elimination
+/// took out. Freezing after the models are drawn keeps the models as an
+/// unfrozen session finds them. A variable no clause holds is left alone:
+/// freezing it would make the solver decide it.
+fn freeze_occurring(solver: &mut CaDiCal, formula: &CnfFormula) {
+    let freq = crate::cnf::occ::frequency(formula.clauses(), formula.num_vars() as usize);
+    for (v, &f) in freq.iter().enumerate() {
+        if f > 0 {
+            solver.freeze(VarId::from_idx(v).to_dimacs());
+        }
     }
 }
 
