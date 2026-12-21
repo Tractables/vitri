@@ -190,6 +190,10 @@ void cadical_shim_freeze (cadical_shim_solver *s, int lit) {
   unwrap (s)->solver.freeze (lit);
 }
 
+void cadical_shim_melt (cadical_shim_solver *s, int lit) {
+  unwrap (s)->solver.melt (lit);
+}
+
 void cadical_shim_phase (cadical_shim_solver *s, int lit) {
   unwrap (s)->solver.phase (lit);
 }
