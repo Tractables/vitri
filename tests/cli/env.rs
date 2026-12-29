@@ -386,6 +386,32 @@ fn help_answers_under_a_malformed_knob() {
     assert!(r.stderr.is_empty(), "help belongs on stdout: {}", r.stderr);
 }
 
+/// `VITRI_ARJUN_BVE_GROW` is parsed both on the Rust boundary (which trims
+/// surrounding whitespace) and inside the C++ Arjun shim. Trailing whitespace
+/// must be accepted on both sides rather than failing the heavy stage.
+#[test]
+fn bve_grow_with_trailing_whitespace_is_accepted_by_the_arjun_shim() {
+    let t = Scratch::new("bvegrowspace");
+    let input = t.file("in.cnf", IRREDUCIBLE_5);
+    for (tag, val) in [("trailing", "5 "), ("both", " 5 \t")] {
+        let out = t.out(tag);
+        let r = run_with_env(
+            &[s(&input), "-o", s(&out), "--mode", "mc"],
+            &[
+                ("VITRI_ARJUN_BVE_GROW", val),
+                ("VITRI_ARJUN_EXPORT_LEARNED_CLAUSES", "1"),
+            ],
+        )
+        .exit(0);
+        r.assert_stderr("learnt clauses");
+        assert!(
+            !r.stderr.contains("heavy stage failed"),
+            "VITRI_ARJUN_BVE_GROW={val:?} failed the Arjun shim:\n{}",
+            r.stderr,
+        );
+    }
+}
+
 /// The documented exception to that rule: `VITRI_BUDGET_MS` is a FALLBACK
 /// under a budget the caller may set instead, and a hint it cannot parse
 /// leaves the run unbounded exactly as an unset variable does. It is the one

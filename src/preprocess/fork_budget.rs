@@ -264,6 +264,11 @@ pub(super) fn fork_with_kill_deadline<T: ForkPayload>(
     }
     let (rd, wr) = (fds[0], fds[1]);
 
+    // SAFETY: no arguments, no preconditions. Captured before `fork` so the
+    // child can detect reparenting to either init or a subreaper if the parent
+    // dies before `PR_SET_PDEATHSIG` takes effect.
+    let parent_pid = unsafe { libc::getpid() };
+
     // SAFETY: the fork itself (§ Safety). Both returned branches are handled,
     // and the child branch never falls through to parent code.
     let pid = unsafe { libc::fork() };
@@ -278,7 +283,7 @@ pub(super) fn fork_with_kill_deadline<T: ForkPayload>(
     }
 
     if pid == 0 {
-        run_child_and_exit(rd, wr, f);
+        run_child_and_exit(rd, wr, parent_pid, f);
     }
 
     // ---- parent ----
@@ -293,13 +298,14 @@ pub(super) fn fork_with_kill_deadline<T: ForkPayload>(
 fn run_child_and_exit<T: ForkPayload>(
     rd: std::os::raw::c_int,
     wr: std::os::raw::c_int,
+    parent_pid: libc::pid_t,
     f: impl FnOnce() -> Option<T>,
 ) -> ! {
     // SAFETY: descriptors (§ Safety) — the child's copy of the read end,
     // unused here. Closing it is what lets the parent see EOF once the
     // child is gone.
     unsafe { libc::close(rd) };
-    tie_lifetime_to_parent();
+    tie_lifetime_to_parent(parent_pid);
     let code = child_body(wr, f);
     // `_exit`, never `exit`: the parent image's atexit handlers and static
     // destructors must not run in this copy.
@@ -316,15 +322,16 @@ fn run_child_and_exit<T: ForkPayload>(
 /// burner in a process nobody is watching any more. Linux-only (`prctl`); elsewhere the parent
 /// SIGKILL still bounds the normal path, only the orphan case is uncovered.
 #[cfg(all(unix, target_os = "linux"))]
-fn tie_lifetime_to_parent() {
+pub(super) fn tie_lifetime_to_parent(parent_pid: libc::pid_t) {
     // SAFETY: the two-argument form of `prctl`; `PR_SET_PDEATHSIG` takes a
     // signal number by value, passes no pointer, and affects only this
     // process.
     unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) };
     // `prctl` races a parent that died between `fork` and here: the death signal
-    // would then never be delivered. Re-parenting to init is the tell.
+    // would then never be delivered. Re-parenting (to init or a subreaper) is
+    // the tell.
     // SAFETY: no arguments, no preconditions.
-    if unsafe { libc::getppid() } == 1 {
+    if unsafe { libc::getppid() } != parent_pid {
         // SAFETY: `_exit` has no precondition and diverges; the child leaves
         // without touching the parent's shutdown path.
         unsafe { libc::_exit(0) };
@@ -332,7 +339,7 @@ fn tie_lifetime_to_parent() {
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn tie_lifetime_to_parent() {}
+pub(super) fn tie_lifetime_to_parent(_parent_pid: libc::pid_t) {}
 
 /// Child half: run the closure, encode `Option<T>`, write it, report via exit
 /// code. Returns the exit code; never returns to the caller's control flow.

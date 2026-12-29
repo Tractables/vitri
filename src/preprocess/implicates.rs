@@ -1732,6 +1732,17 @@ fn propagation_pass(
 /// guarded by a selector of its lowest common ancestor, and a node's selector
 /// switches on its children's, so assuming a node's selector switches on
 /// exactly the clauses inside it.
+/// First selector variable id for `local_check`, if every selector
+/// `num_vars + 1 ..= num_vars + num_nodes` fits in positive DIMACS `i32` ids.
+pub(super) fn selector_base(num_vars: u32, num_nodes: usize) -> Option<i32> {
+    let base = i32::try_from(num_vars).ok()?.checked_add(1)?;
+    if num_nodes > 0 {
+        let last_offset = i32::try_from(num_nodes - 1).ok()?;
+        base.checked_add(last_offset)?;
+    }
+    Some(base)
+}
+
 fn local_check(
     formula: &CnfFormula,
     vtree: &Vtree,
@@ -1745,11 +1756,13 @@ fn local_check(
     if proven.is_empty() {
         return emitted;
     }
+    let Some(base) = selector_base(formula.num_vars(), vtree.num_nodes()) else {
+        return emitted;
+    };
     let Some(mut solver) = CaDiCal::new() else {
         return emitted;
     };
-    let base = formula.num_vars() as i32 + 1;
-    let select = |t: VtreeIdx| base + t.0 as i32;
+    let select = |t: VtreeIdx| base + i32::try_from(t.0).expect("selector_base checked num_nodes");
     for t in 0..vtree.num_nodes() {
         let t = VtreeIdx(t as u32);
         if let Some(p) = vtree.node(t).parent() {

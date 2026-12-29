@@ -24,6 +24,11 @@ pub(super) fn run() {
             "a_child_reaped_by_someone_else_still_delivers_its_payload",
             reaped_elsewhere_still_delivers,
         ),
+        #[cfg(target_os = "linux")]
+        (
+            "a_child_reparented_to_a_non_init_parent_exits_immediately",
+            reparented_to_subreaper_exits_immediately,
+        ),
     ] {
         #[cfg(target_os = "linux")]
         assert_eq!(
@@ -134,5 +139,36 @@ fn killed_and_reaped() {
     assert_eq!(
         std::io::Error::last_os_error().raw_os_error(),
         Some(libc::ECHILD)
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn reparented_to_subreaper_exits_immediately() {
+    // Pass an expected parent PID that cannot match this test process's PID:
+    // the forked child's real ppid is this process (!= 1), matching a child
+    // reparented to a non-init subreaper. `tie_lifetime_to_parent` must exit 0
+    // before reaching the sentinel `_exit(42)`.
+    let dead_parent: libc::pid_t = 0;
+    // SAFETY: single-threaded test binary (asserted in `run`); child immediately
+    // invokes `tie_lifetime_to_parent` and `_exit`.
+    let pid = unsafe { libc::fork() };
+    assert!(pid >= 0, "fork failed");
+    if pid == 0 {
+        super::fork_budget::tie_lifetime_to_parent(dead_parent);
+        // SAFETY: unreachable when reparenting is detected; distinct exit code
+        // catches the old `getppid() == 1` check.
+        unsafe { libc::_exit(42) };
+    }
+    let mut status = 0;
+    // SAFETY: `status` is writable and `pid` is our direct child.
+    assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+    assert!(
+        libc::WIFEXITED(status),
+        "child did not exit normally: {status}"
+    );
+    assert_eq!(
+        libc::WEXITSTATUS(status),
+        0,
+        "child kept running after reparenting to a non-init parent"
     );
 }

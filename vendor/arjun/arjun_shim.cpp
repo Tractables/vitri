@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <cctype>
 #include <cerrno>
 #include <climits>
 #include <cstdint>
@@ -38,7 +39,9 @@ static bool parse_whole_number(const char *v, long lo, long hi, long *out) {
     char *end = nullptr;
     errno = 0;
     const long parsed = strtol(v, &end, 10);
-    if (errno != 0 || end == v || *end != '\0') return false;
+    if (errno != 0 || end == v) return false;
+    while (*end != '\0' && std::isspace(static_cast<unsigned char>(*end))) ++end;
+    if (*end != '\0') return false;
     if (parsed < lo || parsed > hi) return false;
     *out = parsed;
     return true;

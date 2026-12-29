@@ -112,11 +112,24 @@ pub(super) fn is_ve_candidate(graph: Option<&PrimalGraph>, freq: &[u32], var: us
 /// and another way in the reader.
 #[derive(Clone, Copy)]
 pub(crate) struct DualLayout {
-    pub(crate) num_vars: usize,
-    pub(crate) num_candidates: usize,
+    num_vars: usize,
+    num_candidates: usize,
 }
 
 impl DualLayout {
+    /// Build a layout if every original, primed, and indicator DIMACS variable
+    /// id fits in `1..=i32::MAX`.
+    pub(crate) fn new(num_vars: usize, num_candidates: usize) -> Option<Self> {
+        let total = num_candidates
+            .checked_mul(2)
+            .and_then(|extra| num_vars.checked_add(extra))?;
+        i32::try_from(total).ok()?;
+        Some(Self {
+            num_vars,
+            num_candidates,
+        })
+    }
+
     /// The original copy of the variable at index `v` ([`VarId::idx`]).
     #[inline]
     pub(crate) fn original_dimacs(self, v: u32) -> i32 {
@@ -126,19 +139,23 @@ impl DualLayout {
     /// The primed copy of the `i`-th candidate.
     #[inline]
     pub(crate) fn primed_dimacs(self, i: usize) -> i32 {
-        (self.num_vars + i + 1) as i32
+        debug_assert!(i < self.num_candidates);
+        i32::try_from(self.num_vars + i + 1).expect("DualLayout::new checked the ceiling")
     }
 
     /// The XOR indicator of the `i`-th candidate.
     #[inline]
     pub(crate) fn indicator_dimacs(self, i: usize) -> i32 {
-        (self.num_vars + self.num_candidates + i + 1) as i32
+        debug_assert!(i < self.num_candidates);
+        i32::try_from(self.num_vars + self.num_candidates + i + 1)
+            .expect("DualLayout::new checked the ceiling")
     }
 
     /// How many variables the dual formula spans.
     #[inline]
-    pub(crate) fn total_vars(self) -> usize {
-        self.num_vars + 2 * self.num_candidates
+    pub(crate) fn total_vars(self) -> i32 {
+        i32::try_from(self.num_vars + 2 * self.num_candidates)
+            .expect("DualLayout::new checked the ceiling")
     }
 }
 
@@ -173,12 +190,9 @@ pub(crate) fn build_dual_cnf_with_indicators(
         return None;
     }
 
-    let layout = DualLayout {
-        num_vars,
-        num_candidates: candidates.len(),
-    };
+    let layout = DualLayout::new(num_vars, candidates.len())?;
     let mut solver = CaDiCal::new()?;
-    solver.reserve(layout.total_vars() as i32);
+    solver.reserve(layout.total_vars());
 
     // Original clauses: every literal uses its native DIMACS var (1-indexed).
     for clause in clauses {

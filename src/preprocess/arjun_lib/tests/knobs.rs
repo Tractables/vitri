@@ -164,6 +164,10 @@ fn a_clause_growth_budget_outside_the_vendored_range_is_refused() {
     );
     assert_eq!(bve_grow_value(Some("6")).expect("six clauses of growth"), 6);
     assert_eq!(
+        bve_grow_value(Some("5 ")).expect("trailing whitespace is trimmed"),
+        5
+    );
+    assert_eq!(
         bve_grow_value(Some("2147483647")).expect("the top of the range"),
         i32::MAX
     );

@@ -142,3 +142,45 @@ fn the_embedding_is_the_layout_the_construction_starts_from() {
     assert_eq!(embedded.dim, cfg.dim);
     assert_eq!(embedded.coords, expected);
 }
+
+#[test]
+fn side_cmp_is_a_strict_weak_order_for_every_orientation_rule() {
+    use std::cmp::Ordering;
+
+    let pts = vec![
+        vec![0.0, 0.0],
+        vec![2.0, 0.0],
+        vec![1.0, 0.0],
+        vec![1.0, 0.0],
+        vec![3.0, 0.0],
+    ];
+    // Four disjoint components with ties on both centroid-x (1.0) and size (1 and 2).
+    let stats = [
+        side_stat(&pts, &[0, 1]), // count=2, min_var=0, centroid=1.0
+        side_stat(&pts, &[2]),    // count=1, min_var=2, centroid=1.0
+        side_stat(&pts, &[3]),    // count=1, min_var=3, centroid=1.0
+        side_stat(&pts, &[4]),    // count=1, min_var=4, centroid=3.0
+    ];
+
+    for orient in [OrientRule::X, OrientRule::Small, OrientRule::Big] {
+        for a in &stats {
+            assert_eq!(
+                side_cmp(orient, a, a),
+                Ordering::Equal,
+                "reflexivity failed for {orient:?}"
+            );
+            for b in &stats {
+                let ab = side_cmp(orient, a, b);
+                let ba = side_cmp(orient, b, a);
+                assert_eq!(ab, ba.reverse(), "antisymmetry failed for {orient:?}");
+                for c in &stats {
+                    let bc = side_cmp(orient, b, c);
+                    let ac = side_cmp(orient, a, c);
+                    if ab == Ordering::Less && bc == Ordering::Less {
+                        assert_eq!(ac, Ordering::Less, "transitivity failed for {orient:?}");
+                    }
+                }
+            }
+        }
+    }
+}

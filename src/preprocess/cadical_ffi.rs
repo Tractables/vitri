@@ -21,15 +21,20 @@
 //!   solver. It is released exactly once, in `Drop`; the struct is neither
 //!   `Copy` nor `Clone`, so no second owner can release it or call through it
 //!   afterwards, and the raw pointer field keeps the type off `Send`/`Sync`.
-//! * **Callback state.** The three trampolines receive a pointer that was a
-//!   `&mut T` on the Rust side, cast back to the type the trampoline was
+//! * **Callback state.** The three trampolines receive a pointer to a wrapper
+//!   state on the Rust side, cast back to the type the trampoline was
 //!   instantiated for. For the clause iterator and the enumeration's stop the
-//!   borrow spans exactly the call, so the compiler enforces the lifetime; for the terminator
-//!   it does not, which is why `connect_terminator` is an `unsafe fn` that
-//!   states the obligation instead. No trampoline can unwind into C++: a
-//!   panic in a Rust `extern "C"` function aborts at the boundary.
+//!   state lives on the caller's stack frame for exactly the call; for the
+//!   terminator it is heap-allocated via `Box::into_raw` and kept in place as a
+//!   raw pointer until `Bounded::drop` disconnects it before reclaiming the
+//!   allocation with `Box::from_raw`. Every trampoline catches Rust panics with
+//!   `catch_unwind`, records the payload in the wrapper state, and signals C++
+//!   to stop cleanly so no panic unwinds across `extern "C"`; the Rust side
+//!   resumes the unwind once C++ returns.
 
+use std::any::Any;
 use std::ffi::{CStr, c_int, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use super::enumerate::{EnumerationLimits, EnumerationProgress};
 use crate::diagnostics::diag;
@@ -150,11 +155,43 @@ pub trait ClauseIterator {
     fn clause(&mut self, clause: &[i32]) -> bool;
 }
 
+struct TerminatorState<T> {
+    term: T,
+    panic: Option<Box<dyn Any + Send>>,
+}
+
+struct ClauseState<'a, I> {
+    iter: &'a mut I,
+    panic: Option<Box<dyn Any + Send>>,
+}
+
+struct EnumStopState<'a, F> {
+    stop: &'a mut F,
+    panic: Option<Box<dyn Any + Send>>,
+}
+
 extern "C" fn terminate_trampoline<T: Terminator>(state: *mut c_void) -> bool {
-    // SAFETY: callback state (§ Safety). `connect_terminator`'s obligation is
-    // what keeps `state` valid, and this runs only from inside a solver call,
-    // so the caller cannot be touching `T` at the same time.
-    unsafe { (*(state as *mut T)).terminated() }
+    let state = state.cast::<TerminatorState<T>>();
+    // SAFETY: `state` is the heap allocation `Bounded::new` created via
+    // `Box::into_raw` and stays live until `Bounded::drop` disconnects it.
+    // Projecting directly to each field avoids forming an `&mut TerminatorState<T>`
+    // that would overlap with `CaDiCal::terminator_panic`.
+    if unsafe { (*state).panic.is_some() } {
+        return true;
+    }
+    match catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: this callback runs synchronously inside a solver call, so
+        // nothing else can touch `term` while this runs.
+        unsafe { (*state).term.terminated() }
+    })) {
+        Ok(stop) => stop,
+        Err(payload) => {
+            // SAFETY: `term.terminated()` has ended; store the payload so Rust
+            // resumes the unwind once C++ returns.
+            unsafe { (*state).panic = Some(payload) };
+            true
+        }
+    }
 }
 
 extern "C" fn enum_stop_trampoline<F: FnMut(EnumerationProgress) -> bool>(
@@ -162,14 +199,23 @@ extern "C" fn enum_stop_trampoline<F: FnMut(EnumerationProgress) -> bool>(
     models: std::ffi::c_ulonglong,
     literals: std::ffi::c_ulonglong,
 ) -> bool {
-    // SAFETY: callback state (§ Safety) — the `&mut F` that `enumerate`
-    // borrows for the whole solve, so nothing else can reach `F` while this
-    // runs.
-    unsafe {
-        (*(state as *mut F))(EnumerationProgress {
-            models,
-            blocking_literals: literals,
-        })
+    // SAFETY: callback state (§ Safety) — the `EnumStopState` local that
+    // `enumerate` owns for the whole solve, so nothing else can reach it while
+    // this runs.
+    let state = unsafe { &mut *state.cast::<EnumStopState<'_, F>>() };
+    if state.panic.is_some() {
+        return true;
+    }
+    let progress = EnumerationProgress {
+        models,
+        blocking_literals: literals,
+    };
+    match catch_unwind(AssertUnwindSafe(|| (state.stop)(progress))) {
+        Ok(stop) => stop,
+        Err(payload) => {
+            state.panic = Some(payload);
+            true
+        }
     }
 }
 
@@ -191,10 +237,20 @@ extern "C" fn clause_trampoline<I: ClauseIterator>(
         // duration of this call and holding `len` initialized `int`s.
         unsafe { std::slice::from_raw_parts(lits, len as usize) }
     };
-    // SAFETY: callback state (§ Safety) — the `&mut I` that `traverse_clauses`
-    // borrows for the whole traversal, so nothing else can reach `I` while
-    // this runs.
-    unsafe { (*(state as *mut I)).clause(slice) }
+    // SAFETY: callback state (§ Safety) — the `ClauseState` local that
+    // `traverse_clauses` owns for the whole traversal, so nothing else can
+    // reach it while this runs.
+    let state = unsafe { &mut *state.cast::<ClauseState<'_, I>>() };
+    if state.panic.is_some() {
+        return false;
+    }
+    match catch_unwind(AssertUnwindSafe(|| state.iter.clause(slice))) {
+        Ok(cont) => cont,
+        Err(payload) => {
+            state.panic = Some(payload);
+            false
+        }
+    }
 }
 
 /// An owned CaDiCaL solver.
@@ -208,6 +264,9 @@ extern "C" fn clause_trampoline<I: ClauseIterator>(
 /// with no internal synchronisation.
 pub struct CaDiCal {
     handle: *mut ffi::Solver,
+    /// Panic slot inside the currently connected terminator state, or null when
+    /// no terminator is attached.
+    terminator_panic: *mut Option<Box<dyn Any + Send>>,
 }
 
 /// Report that [`CaDiCal::new`] came back empty, and what `stage` gives up as a
@@ -233,7 +292,22 @@ impl CaDiCal {
         if handle.is_null() {
             None
         } else {
-            Some(Self { handle })
+            Some(Self {
+                handle,
+                terminator_panic: std::ptr::null_mut(),
+            })
+        }
+    }
+
+    fn resume_terminator_panic(&mut self) {
+        if !self.terminator_panic.is_null() {
+            // SAFETY: `connect_terminator` set this pointer to the `panic` slot
+            // of a live `TerminatorState`, and `disconnect_terminator` clears
+            // it before that state is freed. The C++ call just returned, so the
+            // trampoline is not running and we hold `&mut self`.
+            if let Some(payload) = unsafe { (*self.terminator_panic).take() } {
+                resume_unwind(payload);
+            }
         }
     }
 
@@ -264,7 +338,9 @@ impl CaDiCal {
     /// terminator is honoured strictly.
     pub fn solve(&mut self) -> Status {
         // SAFETY: live handle (§ Safety); the search runs on the solver's own state.
-        Status::from_raw(unsafe { ffi::cadical_shim_solve(self.handle) })
+        let status = Status::from_raw(unsafe { ffi::cadical_shim_solve(self.handle) });
+        self.resume_terminator_panic();
+        status
     }
 
     /// Run `rounds` of inprocessing without searching for a model. Frozen
@@ -275,7 +351,9 @@ impl CaDiCal {
     /// pass but not to the millisecond.
     pub fn simplify(&mut self, rounds: i32) -> Status {
         // SAFETY: live handle (§ Safety); inprocessing runs on the solver's own state.
-        Status::from_raw(unsafe { ffi::cadical_shim_simplify(self.handle, rounds) })
+        let status = Status::from_raw(unsafe { ffi::cadical_shim_simplify(self.handle, rounds) });
+        self.resume_terminator_panic();
+        status
     }
 
     /// The value of `lit` in the model of the last satisfiable solve:
@@ -320,7 +398,9 @@ impl CaDiCal {
     /// assumptions as [`solve`](Self::solve) does.
     pub fn propagate(&mut self) -> Status {
         // SAFETY: live handle (§ Safety); propagation runs on the solver's own state.
-        Status::from_raw(unsafe { ffi::cadical_shim_propagate(self.handle) })
+        let status = Status::from_raw(unsafe { ffi::cadical_shim_propagate(self.handle) });
+        self.resume_terminator_panic();
+        status
     }
 
     /// Frozen variables are never BVE/BCE-eliminated, which is what preserves
@@ -378,18 +458,26 @@ impl CaDiCal {
 
     /// Visit the irredundant clauses. Returns false if `it` stopped early.
     pub fn traverse_clauses<I: ClauseIterator>(&mut self, it: &mut I) -> bool {
-        // SAFETY: live handle (§ Safety). The state pointer is the `&mut I` this
-        // call borrows for its whole duration, and the trampoline is instantiated
-        // for that same `I`, so the cast inside it restores the original type.
-        // The shim builds its iterator adapter on the stack for the call only, so
-        // nothing outlives the borrow.
-        unsafe {
+        let mut state = ClauseState {
+            iter: it,
+            panic: None,
+        };
+        // SAFETY: live handle (§ Safety). `state` lives on this stack frame for
+        // the whole traversal, and the trampoline is instantiated for that same
+        // `I`, so the cast inside it restores the original type. The shim builds
+        // its iterator adapter on the stack for the call only, so nothing
+        // outlives this frame.
+        let finished = unsafe {
             ffi::cadical_shim_traverse_clauses(
                 self.handle,
                 clause_trampoline::<I>,
-                it as *mut I as *mut c_void,
+                (&raw mut state).cast::<c_void>(),
             )
+        };
+        if let Some(payload) = state.panic {
+            resume_unwind(payload);
         }
+        finished
     }
 
     /// Number of redundant (learnt) clauses currently in the database.
@@ -455,10 +543,11 @@ impl CaDiCal {
     ) -> (c_int, EnumerationProgress) {
         let (mut models, mut literals) = (0, 0);
         let nvars = c_int::try_from(vars.len()).expect("a variable count CaDiCaL can hold");
+        let mut state = EnumStopState { stop, panic: None };
         // SAFETY: live handle (§ Safety). `vars` is read during the call only.
-        // The stop state is the `&mut F` borrowed for exactly this call, which
-        // is the only time the shim calls back with it (§ Safety, callback
-        // state); the two out-pointers are locals that outlive the call.
+        // `state` lives on this stack frame for exactly this call, which is the
+        // only time the shim calls back with it (§ Safety, callback state); the
+        // two out-pointers are locals that outlive the call.
         let code = unsafe {
             ffi::cadical_shim_enumerate(
                 self.handle,
@@ -467,11 +556,14 @@ impl CaDiCal {
                 limits.max_models,
                 limits.max_blocking_literals,
                 enum_stop_trampoline::<F>,
-                stop as *mut F as *mut c_void,
+                (&raw mut state).cast::<c_void>(),
                 &mut models,
                 &mut literals,
             )
         };
+        if let Some(payload) = state.panic {
+            resume_unwind(payload);
+        }
         (
             code,
             EnumerationProgress {
@@ -481,35 +573,36 @@ impl CaDiCal {
         )
     }
 
-    /// Hand CaDiCaL a callback that asks `t` whether to stop.
+    /// Hand CaDiCaL a callback that asks `state`'s terminator whether to stop.
     ///
     /// Private: [`Bounded`] is the only caller, and its `Drop` is what
     /// discharges the obligation below.
     ///
     /// # Safety
     ///
-    /// This stores a raw pointer to `t` inside the solver and does not borrow
-    /// it for the lifetime of that pointer. The caller must keep `t` alive, in
-    /// place, and unaliased until [`Self::disconnect_terminator`]. Letting `t`
-    /// move or fall out of scope while still connected leaves CaDiCaL calling
-    /// through a dangling pointer — and dropping the solver is not enough,
-    /// since locals drop in reverse declaration order and a terminator
-    /// declared after its solver goes first.
-    unsafe fn connect_terminator<T: Terminator>(&mut self, t: &mut T) {
-        // SAFETY: the caller's obligation above is what keeps the state pointer
-        // valid for as long as the solver holds it; the trampoline is
-        // instantiated for the same `T` the pointer came from, so its cast
-        // restores the original type.
+    /// This stores a raw pointer to `state` inside the solver and does not
+    /// borrow it for the lifetime of that pointer. The caller must keep
+    /// `state` alive, in place, and free of conflicting aliases until
+    /// [`Self::disconnect_terminator`].
+    unsafe fn connect_terminator<T: Terminator>(&mut self, state: *mut TerminatorState<T>) {
+        // SAFETY: the caller's obligation above keeps `state` valid until
+        // `disconnect_terminator`. Taking a raw field pointer avoids creating
+        // an intermediate reference to `TerminatorState<T>`.
+        self.terminator_panic = unsafe { &raw mut (*state).panic };
+        // SAFETY: the caller's obligation above keeps `state` valid for as long
+        // as the solver holds it; the trampoline is instantiated for the same
+        // `T` the pointer came from, so its cast restores the original type.
         unsafe {
             ffi::cadical_shim_connect_terminator(
                 self.handle,
                 terminate_trampoline::<T>,
-                t as *mut T as *mut c_void,
+                state.cast::<c_void>(),
             )
         }
     }
 
     fn disconnect_terminator(&mut self) {
+        self.terminator_panic = std::ptr::null_mut();
         // SAFETY: live handle (§ Safety). Disconnecting is what ends the solver's
         // hold on the terminator state, and it is sound whether or not one is
         // connected — the shim clears an already-empty slot.
@@ -630,31 +723,37 @@ impl SearchStats {
 /// exactly as it would be against the solver.
 pub struct Bounded<'s, T: Terminator> {
     solver: &'s mut CaDiCal,
-    /// Boxed so the address CaDiCaL holds survives the guard itself being
-    /// moved out of the constructor. Never read again — it exists to be kept
-    /// alive, and to be freed after `Drop` has disconnected it.
-    _term: Box<T>,
+    /// Heap-allocated terminator state owned as a raw pointer so moving the
+    /// guard never asserts unique `Box` access over memory C++ points into.
+    /// Reclaimed with `Box::from_raw` in `Drop` after disconnecting it.
+    state: *mut TerminatorState<T>,
 }
 
 impl<'s, T: Terminator> Bounded<'s, T> {
     /// Connect `term` to `solver` for as long as the guard lives.
     pub fn new(solver: &'s mut CaDiCal, term: T) -> Self {
-        let mut term = Box::new(term);
-        // SAFETY: the box keeps `term` at one address for the whole life of the
-        // guard, the guard is its only owner (nothing else can read it), and
-        // `Drop` disconnects before the box is freed — field drops run after
-        // `drop`, so the pointer is out of the solver first.
-        unsafe { solver.connect_terminator(&mut *term) };
-        Bounded {
-            solver,
-            _term: term,
-        }
+        let state = Box::into_raw(Box::new(TerminatorState { term, panic: None }));
+        // SAFETY: `state` stays at one heap address as a raw pointer (moving
+        // `Bounded` never retags it as a unique `Box`), and `Drop` disconnects
+        // before freeing via `Box::from_raw`.
+        unsafe { solver.connect_terminator(state) };
+        Bounded { solver, state }
     }
 }
 
 impl<T: Terminator> Drop for Bounded<'_, T> {
     fn drop(&mut self) {
         self.solver.disconnect_terminator();
+        // SAFETY: `self.state` came from `Box::into_raw` in `Bounded::new`,
+        // has not been freed before, and `disconnect_terminator` above ensured
+        // CaDiCaL will not touch it again.
+        let TerminatorState { term, panic } = unsafe { *Box::from_raw(self.state) };
+        drop(term);
+        if let Some(payload) = panic
+            && !std::thread::panicking()
+        {
+            resume_unwind(payload);
+        }
     }
 }
 
