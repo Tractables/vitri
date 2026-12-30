@@ -104,7 +104,11 @@ pub(crate) fn vtree_from_elimination(
         GraphKind::Primal
     };
     let pace = view.build(formula);
-    let weights = sat_score::compute_weight(formula, pace.num_vertices());
+    let weights = if jw_sample {
+        sat_score::compute_weight(formula, pace.num_vertices())
+    } else {
+        Vec::new()
+    };
     let td = ::goatd::elimination::decompose(
         pace.as_goatd(),
         order(name, jw_sample, &weights)?,

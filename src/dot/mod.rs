@@ -19,6 +19,8 @@
 //! [`VtreeScores`](crate::score::VtreeScores) summarises over the whole
 //! tree.
 
+use std::fmt::Write as _;
+
 use crate::cnf::CnfFormula;
 use crate::score::{clause_lca_counts, vtree_context_width_per_node};
 use crate::vtree::{Vtree, VtreeIdx};
@@ -105,27 +107,30 @@ impl VtreeDotAnnotations {
 /// file's own `I` lines give those nodes
 /// ([`Vtree::to_vtree_text`](crate::vtree::Vtree::to_vtree_text)).
 pub fn vtree_to_dot(vtree: &Vtree, ann: Option<&VtreeDotAnnotations>) -> String {
-    let mut dot = String::from("graph vtree {\n    rankdir=TB;\n");
+    let per_node = if ann.is_some() { 160 } else { 64 };
+    let mut dot = String::with_capacity(32 + vtree.num_nodes() * per_node);
+    dot.push_str("graph vtree {\n    rankdir=TB;\n");
 
     for (t, var) in vtree.leaf_bottomup() {
-        dot.push_str(&format!(
-            "    v{} [shape=box, label=\"X{}\"{}];\n",
-            t.0,
-            subscript(var.get()),
-            decoration(ann, t),
-        ));
+        let _ = write!(dot, "    v{} [shape=box, label=\"X", t.0);
+        write_subscript(&mut dot, var.get());
+        dot.push('"');
+        write_decoration(&mut dot, ann, t);
+        dot.push_str("];\n");
     }
     for (t, _left, _right) in vtree.internal_bottomup() {
-        dot.push_str(&format!(
-            "    v{} [shape=circle, label=\"{}\"{}];\n",
+        let _ = write!(
+            dot,
+            "    v{} [shape=circle, label=\"{}\"",
             t.0,
             vtree.topo_pos(t),
-            decoration(ann, t),
-        ));
+        );
+        write_decoration(&mut dot, ann, t);
+        dot.push_str("];\n");
     }
     for (t, left, right) in vtree.internal_bottomup() {
-        dot.push_str(&format!("    v{} -- v{};\n", t.0, left.0));
-        dot.push_str(&format!("    v{} -- v{};\n", t.0, right.0));
+        let _ = writeln!(dot, "    v{} -- v{};", t.0, left.0);
+        let _ = writeln!(dot, "    v{} -- v{};", t.0, right.0);
     }
 
     dot.push_str("}\n");
@@ -185,40 +190,38 @@ pub fn annotate_from_cnf(
     ann
 }
 
-/// The optional half of a node's attribute list: the heatmap fill, then the
-/// label. Empty when the node carries no annotation.
-fn decoration(ann: Option<&VtreeDotAnnotations>, node: VtreeIdx) -> String {
-    let Some(ann) = ann else { return String::new() };
-    let mut out = String::new();
+/// Append the optional half of a node's attribute list: the heatmap fill, then
+/// the label. Writes nothing when the node carries no annotation.
+fn write_decoration(out: &mut String, ann: Option<&VtreeDotAnnotations>, node: VtreeIdx) {
+    let Some(ann) = ann else { return };
     if let Some(heat) = ann.heat(node) {
-        let (fill, font) = heatmap_color(heat);
-        out.push_str(&format!(
-            ", style=filled, fillcolor=\"{fill}\", fontcolor=\"{font}\""
-        ));
+        let ((r, g, b), font) = heatmap_color(heat);
+        let _ = write!(
+            out,
+            ", style=filled, fillcolor=\"#{r:02x}{g:02x}{b:02x}\", fontcolor=\"{font}\""
+        );
     }
     if let Some(label) = ann.label(node) {
         // `xlabel`, not `label`: an EXTERNAL label is placed after layout, so
         // annotating a node never moves the tree. The shape a reader sees is the
         // vtree's, not the annotation's.
-        out.push_str(&format!(
-            ", xlabel=<<FONT COLOR=\"#888888\" POINT-SIZE=\"8\">{}</FONT>>",
-            escape_html(label),
-        ));
+        out.push_str(", xlabel=<<FONT COLOR=\"#888888\" POINT-SIZE=\"8\">");
+        write_escaped_html(out, label);
+        out.push_str("</FONT>>");
     }
-    out
 }
 
-/// Map a normalized intensity `t ∈ [0,1]` to a fill colour and a font colour
+/// Map a normalized intensity `t ∈ [0,1]` to an RGB fill colour and a font colour
 /// that stays legible on it. Scale: light yellow (0.0) → orange (0.5) → dark
-/// red (1.0). Returns `(fillcolor_hex, fontcolor_name)`.
-fn heatmap_color(t: f64) -> (String, &'static str) {
-    let (r, g, b) = if t < 0.5 {
+/// red (1.0). Returns `((r, g, b), fontcolor_name)`.
+fn heatmap_color(t: f64) -> ((u8, u8, u8), &'static str) {
+    let rgb = if t < 0.5 {
         lerp_rgb((0xff, 0xff, 0xb2), (0xfd, 0x8d, 0x3c), t * 2.0)
     } else {
         lerp_rgb((0xfd, 0x8d, 0x3c), (0x80, 0x00, 0x26), (t - 0.5) * 2.0)
     };
     let fontcolor = if t > 0.65 { "white" } else { "black" };
-    (format!("#{r:02x}{g:02x}{b:02x}"), fontcolor)
+    (rgb, fontcolor)
 }
 
 /// Componentwise linear interpolation between two RGB anchors at `t ∈ [0,1]`.
@@ -227,10 +230,9 @@ fn lerp_rgb(lo: (u8, u8, u8), hi: (u8, u8, u8), t: f64) -> (u8, u8, u8) {
     (lerp(lo.0, hi.0), lerp(lo.1, hi.1), lerp(lo.2, hi.2))
 }
 
-/// Escape a caller's label for the DOT HTML-like string it is placed in, where
-/// these four characters are markup rather than text.
-fn escape_html(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+/// Escape a caller's label directly into `out` for the DOT HTML-like string it
+/// is placed in, where these four characters are markup rather than text.
+fn write_escaped_html(out: &mut String, s: &str) {
     for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -240,23 +242,26 @@ fn escape_html(s: &str) -> String {
             _ => out.push(c),
         }
     }
-    out
 }
 
-/// A number in Unicode subscript digits, for the `Xₙ` leaf labels.
-fn subscript(n: u32) -> String {
+/// Write a number in Unicode subscript digits directly into `out`, for the
+/// `Xₙ` leaf labels.
+fn write_subscript(out: &mut String, mut n: u32) {
     const SUBSCRIPT_DIGITS: [char; 10] = ['₀', '₁', '₂', '₃', '₄', '₅', '₆', '₇', '₈', '₉'];
     if n == 0 {
-        return SUBSCRIPT_DIGITS[0].to_string();
+        out.push(SUBSCRIPT_DIGITS[0]);
+        return;
     }
-    let mut digits = Vec::new();
-    let mut rem = n;
-    while rem > 0 {
-        digits.push(SUBSCRIPT_DIGITS[(rem % 10) as usize]);
-        rem /= 10;
+    let mut digits = ['\0'; 10];
+    let mut len = 0usize;
+    while n > 0 {
+        digits[len] = SUBSCRIPT_DIGITS[(n % 10) as usize];
+        len += 1;
+        n /= 10;
     }
-    digits.reverse();
-    digits.into_iter().collect()
+    for &ch in digits[..len].iter().rev() {
+        out.push(ch);
+    }
 }
 
 #[cfg(test)]

@@ -26,6 +26,9 @@
 
 use rustc_hash::FxHashMap;
 
+use crate::cnf::CnfFormula;
+use crate::preprocess::models::ModelMatrix;
+
 #[cfg(test)]
 mod tests;
 
@@ -50,16 +53,19 @@ pub(crate) struct ClauseList {
 }
 
 impl ClauseList {
-    /// Clauses as DIMACS literals over variables `1..=n`.
-    pub(crate) fn new(clauses: &[Vec<i32>]) -> Self {
-        let mut var = Vec::new();
-        let mut lit = Vec::new();
-        let mut start = vec![0];
+    /// Clauses of `formula` as flat variable and encoded-literal lists.
+    pub(crate) fn new(formula: &CnfFormula) -> Self {
+        let clauses = formula.clauses();
+        let total_lits: usize = clauses.iter().map(|c| c.literals.len()).sum();
+        let mut var = Vec::with_capacity(total_lits);
+        let mut lit = Vec::with_capacity(total_lits);
+        let mut start = Vec::with_capacity(clauses.len() + 1);
+        start.push(0);
         for clause in clauses {
-            for &l in clause {
-                let v = l.unsigned_abs() - 1;
+            for l in &clause.literals {
+                let v = l.var.idx() as u32;
                 var.push(v);
-                lit.push(2 * v + u32::from(l > 0));
+                lit.push(2 * v + u32::from(l.positive));
             }
             start.push(var.len());
         }
@@ -84,40 +90,44 @@ impl ClauseList {
         self.len() == 0
     }
 
-    pub(crate) fn satisfied_by(&self, model: &[bool]) -> bool {
+    fn satisfied_by_bits(&self, bits: &[u64]) -> bool {
         (0..self.len()).all(|c| {
             (self.start[c]..self.start[c + 1]).any(|o| {
                 let l = self.lit[o];
-                model[(l >> 1) as usize] == ((l & 1) != 0)
+                let v = (l >> 1) as usize;
+                (((bits[v >> 6] >> (v & 63)) & 1) != 0) == ((l & 1) != 0)
             })
         })
     }
 }
 
 impl ModelSample {
-    /// A draw of assignments over `n` variables. A draw with fewer distinct
-    /// assignments than half its size is replaced by its distinct ones; then
-    /// assignments that are not models are dropped, and if fewer than half of
-    /// the rest are distinct, the distinct ones are kept and the sample is
-    /// exact.
-    pub(crate) fn new(n: usize, clauses: &ClauseList, draw: Vec<Vec<bool>>) -> Self {
-        let mut x = draw;
-        let distinct = distinct_rows(&x);
-        if distinct.len() * 2 < x.len() {
-            x = distinct;
+    /// A draw of assignments over `draw.vars()` variables. A draw with fewer
+    /// distinct assignments than half its size is replaced by its distinct
+    /// ones; then assignments that are not models are dropped, and if fewer
+    /// than half of the rest are distinct, the distinct ones are kept and the
+    /// sample is exact.
+    pub(crate) fn new(clauses: &ClauseList, draw: &ModelMatrix) -> Self {
+        let mut rows: Vec<usize> = (0..draw.len()).collect();
+        let distinct = distinct_indices(draw, &rows);
+        if distinct.len() * 2 < rows.len() {
+            rows = distinct;
         }
-        x.retain(|m| clauses.satisfied_by(m));
-        let distinct = distinct_rows(&x);
-        let exact = !x.is_empty() && distinct.len() * 2 < x.len();
+        rows.retain(|&r| clauses.satisfied_by_bits(draw.row(r)));
+        let distinct = distinct_indices(draw, &rows);
+        let exact = !rows.is_empty() && distinct.len() * 2 < rows.len();
         if exact {
-            x = distinct;
+            rows = distinct;
         }
-        let k = x.len();
+        let n = draw.vars();
+        let k = rows.len();
         let words = k.div_ceil(64).max(1);
         let mut falses = vec![0u64; 2 * n * words];
-        for (i, model) in x.iter().enumerate() {
+        for (i, &r) in rows.iter().enumerate() {
             let (w, bit) = (i / 64, 1u64 << (i % 64));
-            for (v, &value) in model.iter().enumerate() {
+            let row = draw.row(r);
+            for v in 0..n {
+                let value = ((row[v >> 6] >> (v & 63)) & 1) != 0;
                 // Literal 2v + 1 (positive) is false where v is false.
                 falses[(2 * v + usize::from(!value)) * words + w] |= bit;
             }
@@ -147,11 +157,11 @@ impl ModelSample {
     }
 }
 
-fn distinct_rows(x: &[Vec<bool>]) -> Vec<Vec<bool>> {
+fn distinct_indices(draw: &ModelMatrix, rows: &[usize]) -> Vec<usize> {
     let mut seen = rustc_hash::FxHashSet::default();
-    x.iter()
-        .filter(|m| seen.insert(m.as_slice()))
-        .cloned()
+    rows.iter()
+        .copied()
+        .filter(|&r| seen.insert(draw.row(r)))
         .collect()
 }
 

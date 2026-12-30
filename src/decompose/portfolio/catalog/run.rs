@@ -234,7 +234,8 @@ fn score_candidate(
     built: TdConversion,
 ) -> ScoredCandidate {
     let TdConversion { vtree, td } = built;
-    let stats = VtreeScores::compute(&vtree, inp.formula, inp.show_mask)
+    let formula_index = inp.memo.and_then(|m| m.costs.formula_index(inp.formula));
+    let stats = VtreeScores::compute_with_index(&vtree, inp.formula, inp.show_mask, formula_index)
         .expect(crate::score::BUILT_FROM_THIS_FORMULA);
     ScoredCandidate {
         sel_metric: inp.rank_metric.value(&stats),

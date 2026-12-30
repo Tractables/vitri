@@ -166,11 +166,19 @@ pub(super) fn score_ranked_candidates(
     cands: &mut [ScoredCandidate],
 ) {
     use crate::score::agg::AggScore;
-    let index = (cands.len() > 1).then(|| crate::score::FormulaIndex::new(inp.formula));
+    let owned_index;
+    let index = if let Some(shared) = inp.memo.and_then(|m| m.costs.formula_index(inp.formula)) {
+        Some(shared)
+    } else if cands.len() > 1 {
+        owned_index = crate::score::FormulaIndex::new(inp.formula);
+        Some(&owned_index)
+    } else {
+        None
+    };
     let scores: Vec<AggScore> = cands
         .iter()
         .map(|c| {
-            crate::score::agg::agg_score(&c.vtree, inp.formula, model, index.as_ref())
+            crate::score::agg::agg_score(&c.vtree, inp.formula, model, index)
                 .expect(crate::score::BUILT_FROM_THIS_FORMULA)
         })
         .collect();

@@ -1039,3 +1039,15 @@ pub(super) fn max_from_counts(clause_at: &[u32]) -> u32 {
 pub(super) fn stddev_from_counts(clause_at: &[u32]) -> f64 {
     load_stats(clause_at, |_| true).stddev
 }
+
+impl FormulaIndex {
+    /// Cached deduplicated primal-neighbour CSR `(starts, neighbors)` when the
+    /// formula stayed within [`PRIMAL_EDGE_CAP`], or `None` when it fell back
+    /// to clause occurrences.
+    pub(super) fn primal_csr(&self) -> Option<(&[u32], &[u32])> {
+        match &self.outside {
+            OutsideIndex::Primal { starts, neighbors } => Some((starts, neighbors)),
+            OutsideIndex::Occurrences { .. } => None,
+        }
+    }
+}

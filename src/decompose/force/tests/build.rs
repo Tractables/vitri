@@ -133,10 +133,7 @@ fn the_embedding_is_the_layout_the_construction_starts_from() {
     let formula = axis_formula();
     let n = formula.num_vars() as usize;
     let cfg = ForceConfig::new(ForceMode::Mst);
-    let expected: Vec<f64> = force_layout(n, &build_incidence(&formula), SEED, &cfg, None, None)
-        .into_iter()
-        .flatten()
-        .collect();
+    let expected: Vec<f64> = force_layout(n, &build_incidence(&formula), SEED, &cfg, None, None);
 
     let embedded = embed(&formula, &EmbeddingOptions::default()).expect("the fixture embeds");
     assert_eq!(embedded.dim, cfg.dim);
@@ -147,19 +144,13 @@ fn the_embedding_is_the_layout_the_construction_starts_from() {
 fn side_cmp_is_a_strict_weak_order_for_every_orientation_rule() {
     use std::cmp::Ordering;
 
-    let pts = vec![
-        vec![0.0, 0.0],
-        vec![2.0, 0.0],
-        vec![1.0, 0.0],
-        vec![1.0, 0.0],
-        vec![3.0, 0.0],
-    ];
+    let pts = [0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 1.0, 0.0, 3.0, 0.0];
     // Four disjoint components with ties on both centroid-x (1.0) and size (1 and 2).
     let stats = [
-        side_stat(&pts, &[0, 1]), // count=2, min_var=0, centroid=1.0
-        side_stat(&pts, &[2]),    // count=1, min_var=2, centroid=1.0
-        side_stat(&pts, &[3]),    // count=1, min_var=3, centroid=1.0
-        side_stat(&pts, &[4]),    // count=1, min_var=4, centroid=3.0
+        side_stat(&pts, 2, &[0, 1]), // count=2, min_var=0, centroid=1.0
+        side_stat(&pts, 2, &[2]),    // count=1, min_var=2, centroid=1.0
+        side_stat(&pts, 2, &[3]),    // count=1, min_var=3, centroid=1.0
+        side_stat(&pts, 2, &[4]),    // count=1, min_var=4, centroid=3.0
     ];
 
     for orient in [OrientRule::X, OrientRule::Small, OrientRule::Big] {
@@ -182,5 +173,86 @@ fn side_cmp_is_a_strict_weak_order_for_every_orientation_rule() {
                 }
             }
         }
+    }
+}
+
+fn reference_emst_prim(pts: &[f64], d: usize) -> Vec<(f64, u32, u32)> {
+    let n = pts.len() / d;
+    let mut in_tree = vec![false; n];
+    let mut dist_to = vec![f64::INFINITY; n];
+    let mut parent = vec![u32::MAX; n];
+    if n > 0 {
+        dist_to[0] = 0.0;
+    }
+    let mut edges = Vec::with_capacity(n.saturating_sub(1));
+    for _ in 0..n {
+        let mut u = usize::MAX;
+        let mut best = f64::INFINITY;
+        for (i, &done) in in_tree.iter().enumerate() {
+            if !done && dist_to[i] < best {
+                best = dist_to[i];
+                u = i;
+            }
+        }
+        if u == usize::MAX {
+            break;
+        }
+        in_tree[u] = true;
+        if parent[u] != u32::MAX {
+            edges.push((dist_to[u], parent[u], u as u32));
+        }
+        for i in 0..n {
+            if !in_tree[i] {
+                let dd = dist(&pts[i * d..(i + 1) * d], &pts[u * d..(u + 1) * d]);
+                if dd < dist_to[i] {
+                    dist_to[i] = dd;
+                    parent[i] = u as u32;
+                }
+            }
+        }
+    }
+    edges
+}
+
+#[test]
+fn emst_prim_matches_reference_with_ties_and_non_finite() {
+    let assert_edges_eq = |got: &[(f64, u32, u32)], want: &[(f64, u32, u32)], label: &str| {
+        assert_eq!(got.len(), want.len(), "{label}: edge count");
+        for (k, (&a, &b)) in got.iter().zip(want).enumerate() {
+            assert_eq!(
+                (a.0.to_bits(), a.1, a.2),
+                (b.0.to_bits(), b.1, b.2),
+                "{label}: edge {k}",
+            );
+        }
+    };
+
+    // Grid of exact-tie distances in 2D and 4D.
+    for d in [2usize, 4] {
+        let mut grid = Vec::new();
+        for x in 0..4 {
+            for y in 0..4 {
+                grid.push(x as f64);
+                grid.push(y as f64);
+                for _ in 2..d {
+                    grid.push(((x + y) % 2) as f64);
+                }
+            }
+        }
+        assert_edges_eq(
+            &emst_prim(&grid, d),
+            &reference_emst_prim(&grid, d),
+            &format!("grid d={d}"),
+        );
+
+        // Coincident points + a NaN coordinate.
+        let mut mixed = vec![1.0; 6 * d];
+        mixed[2 * d] = f64::NAN;
+        mixed[4 * d] = 3.5;
+        assert_edges_eq(
+            &emst_prim(&mixed, d),
+            &reference_emst_prim(&mixed, d),
+            &format!("mixed NaN d={d}"),
+        );
     }
 }

@@ -531,8 +531,20 @@ fn omega_by_definition(tree: &Tree, clauses: &[Vec<i32>]) -> usize {
 fn omega_counts_variables_in_no_clause_inside_a_node() {
     // (x1 v x2)(x3 v x4): over ((1 3)(2 4)) each child of the root has two
     // orphans, over ((1 2)(3 4)) none has any.
-    let clauses = vec![vec![1, 2], vec![3, 4]];
-    let list = ClauseList::new(&clauses);
+    let formula = CnfFormula::from_parts(
+        4,
+        vec![
+            crate::cnf::Clause::new(vec![
+                crate::cnf::Literal::from(1),
+                crate::cnf::Literal::from(2),
+            ]),
+            crate::cnf::Clause::new(vec![
+                crate::cnf::Literal::from(3),
+                crate::cnf::Literal::from(4),
+            ]),
+        ],
+    );
+    let list = ClauseList::new(&formula);
     let pairs = |a: [usize; 2], b: [usize; 2]| {
         let mut arena = crate::vtree::VtreeArena::with_capacity(7);
         let mut leaf = |v: usize| arena.leaf(crate::vtree::VarId::new(v as u32).unwrap());
@@ -565,7 +577,18 @@ fn omega_and_static_width_match_their_definitions_on_random_trees() {
                     .collect()
             })
             .collect();
-        let list = ClauseList::new(&clauses);
+        let formula = CnfFormula::from_parts(
+            n,
+            clauses
+                .iter()
+                .map(|c| {
+                    crate::cnf::Clause::new(
+                        c.iter().copied().map(crate::cnf::Literal::from).collect(),
+                    )
+                })
+                .collect(),
+        );
+        let list = ClauseList::new(&formula);
         let vtree = random_vtree(&mut rng, n);
         let tree = Tree::from_vtree(&vtree);
         assert!(tree.to_vtree().same_tree(&vtree), "round {round}");

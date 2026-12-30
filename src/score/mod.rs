@@ -978,8 +978,19 @@ impl VtreeScores {
         formula: &CnfFormula,
         show_mask: Option<&crate::cnf::ShowMask>,
     ) -> Result<Self, VitriError> {
+        Self::compute_with_index(vtree, formula, show_mask, None)
+    }
+
+    /// [`Self::compute`] reusing precomputed formula-side indices when scoring
+    /// several candidate trees against the same formula.
+    pub(crate) fn compute_with_index(
+        vtree: &Vtree,
+        formula: &CnfFormula,
+        show_mask: Option<&crate::cnf::ShowMask>,
+        index: Option<&FormulaIndex>,
+    ) -> Result<Self, VitriError> {
         covered_by(vtree, formula)?;
-        let tables = tables::Tables::build(vtree, formula, false, false);
+        let tables = tables::Tables::build_with_index(vtree, formula, false, false, index);
         let peak_show = show_mask.map(|m| {
             context_width_from_high_lca(vtree, tables.high_lca(), Some(m))
                 .into_iter()

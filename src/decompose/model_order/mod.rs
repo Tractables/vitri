@@ -532,15 +532,6 @@ fn width_at_cap(tree: &Tree, bounds: &[usize], r: &[f64], cap: f64) -> bool {
         })
 }
 
-/// The formula's clauses as DIMACS literals.
-fn dimacs(formula: &CnfFormula) -> Vec<Vec<i32>> {
-    formula
-        .clauses()
-        .iter()
-        .map(|c| c.literals.iter().map(|l| l.to_dimacs()).collect())
-        .collect()
-}
-
 /// The orders of `candidates` from `source`'s weighted sets, unless the
 /// allowance runs out. A recursive candidate after the flat one it refines
 /// starts from that one's order.
@@ -620,8 +611,8 @@ fn learn(
     spend.stages.models = count;
     let held_count = HELD_DRAW.min(most);
     let train_draw = draw(formula, BUILD_SEED, count, held_count, spend, 0)?;
-    let clauses = ClauseList::new(&dimacs(formula));
-    let train = ModelSample::new(n, &clauses, train_draw.to_rows());
+    let clauses = ClauseList::new(formula);
+    let train = ModelSample::new(&clauses, &train_draw);
     let mut train_widths = Widths::new(&clauses, &train);
     let before_blend = spend.used();
     let blend = blend_sets(formula, &train_draw, spend)?;
@@ -648,7 +639,7 @@ fn learn(
     let before_held = spend.used();
     let held_draw = draw(formula, HELD_SEED, held_count, 0, spend, 1)?;
     let held_cost = spend.used().saturating_sub(before_held);
-    let held = ModelSample::new(n, &clauses, held_draw.to_rows());
+    let held = ModelSample::new(&clauses, &held_draw);
     let mut held_widths = Widths::new(&clauses, &held);
     let mut choice = choose(
         &clauses,
@@ -701,7 +692,7 @@ fn learn(
         let Some(rows) = draw(formula, BUILD_SEED, 2 * count, 0, spend, 0) else {
             break;
         };
-        let train = ModelSample::new(n, &clauses, rows.to_rows());
+        let train = ModelSample::new(&clauses, &rows);
         let mut widths = Widths::new(&clauses, &train);
         let Some(more) = choose(&clauses, &mut widths, &mut held_widths, &orders, spend) else {
             break;
@@ -757,7 +748,7 @@ struct Prior {
 
 /// [`Prior`] of `portfolio`, a tree of `formula`.
 fn prior(formula: &CnfFormula, portfolio: &Vtree) -> Prior {
-    let clauses = ClauseList::new(&dimacs(formula));
+    let clauses = ClauseList::new(formula);
     let tree = Tree::from_vtree(portfolio);
     let (s_bound, width) = figures::static_bound(&tree, &clauses);
     Prior { s_bound, width }
