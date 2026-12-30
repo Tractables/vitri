@@ -24,8 +24,6 @@
 //! of the incidence graph legitimately carries clause vertices numbered at or
 //! above the variable count.
 
-use rustc_hash::FxHashMap;
-
 use crate::cnf::CnfFormula;
 use crate::error::VitriError;
 
@@ -72,16 +70,19 @@ pub(crate) fn for_each_pair(vars: &[u32], mut f: impl FnMut(u32, u32)) {
 ///   graph legitimately carries and which name clauses rather than variables.
 fn for_each_cooccurring_pair(formula: &CnfFormula, num_vars: u32, mut f: impl FnMut(u32, u32)) {
     let nv = num_vars as usize;
+    let mut vars: Vec<u32> = Vec::new();
     for clause in formula.clauses() {
         if clause.literals.len() > COOC_CLAUSE_LEN_CAP {
             continue;
         }
-        let vars: Vec<u32> = clause
-            .literals
-            .iter()
-            .map(|l| l.var.idx() as u32)
-            .filter(|&v| (v as usize) < nv)
-            .collect();
+        vars.clear();
+        vars.extend(
+            clause
+                .literals
+                .iter()
+                .map(|l| l.var.idx() as u32)
+                .filter(|&v| (v as usize) < nv),
+        );
         for_each_pair(&vars, &mut f);
     }
 }
@@ -131,42 +132,214 @@ pub(crate) fn build_primal_edges(formula: &CnfFormula) -> Vec<(u32, u32)> {
     edges
 }
 
-/// The primal graph induced on `subset`, read straight off the clauses and
-/// renumbered so that vertex `subset[i]` becomes local id `i`.
-///
-/// Same result, and the same local id space — but the clique of a clause is
-/// formed over the variables of `subset` it mentions rather than over all of
-/// them, so a formula whose primal graph is far too dense to materialize is
-/// still cheap to restrict. That is why this exists beside the other one: the
-/// recursion's base case runs on subsets of a few dozen variables and must not
-/// pay for the whole graph to get them.
-pub(crate) fn primal_edges_on_subset(formula: &CnfFormula, subset: &[u32]) -> Vec<(u32, u32)> {
-    let local = local_index(subset);
-    let mut edges: Vec<(u32, u32)> = Vec::new();
-    for clause in formula.clauses() {
-        let local_vars: Vec<u32> = clause
-            .literals
-            .iter()
-            .filter_map(|l| local.get(&(l.var.idx() as u32)).copied())
-            .collect();
-        push_clique(&local_vars, &mut edges);
+/// The clauses each variable of `formula` occurs in, ascending, indexed by
+/// variable. A clause naming a variable twice is listed once for it.
+pub(crate) fn clause_occurrences(formula: &CnfFormula) -> Vec<Vec<u32>> {
+    let mut occurrences: Vec<Vec<u32>> = vec![Vec::new(); formula.num_vars() as usize];
+    for (c, clause) in formula.clauses().iter().enumerate() {
+        for lit in &clause.literals {
+            if let Some(list) = occurrences.get_mut(lit.var.idx())
+                && list.last() != Some(&(c as u32))
+            {
+                list.push(c as u32);
+            }
+        }
     }
-    goatd::Graph::new(subset.len() as u32, edges)
-        .edges()
-        .to_vec()
+    occurrences
 }
 
-/// The local id `subset[i] -> i` that every construction working on a variable
-/// subset renumbers through.
+/// Reusable dense-stamp scanner that visits every clause touching at least two
+/// marked items or variables, in ascending clause order.
 ///
-/// `cnf::components` builds this map for itself: it sits below `decompose` in
-/// the layering and keys by [`VarId`](crate::cnf::VarId).
-pub(crate) fn local_index(subset: &[u32]) -> FxHashMap<u32, u32> {
-    subset
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| (v, i as u32))
-        .collect()
+/// Reading clauses through the occurrence lists rather than scanning the whole
+/// formula keeps a deep subproblem's work proportional to its own variables,
+/// while switching to a direct formula scan once those lists cover a large
+/// share of the clauses.
+pub(crate) struct ClausePinScanner<'a> {
+    formula: &'a CnfFormula,
+    occurrences: &'a [Vec<u32>],
+    /// Maps variable index to item/local position, or `u32::MAX` when unmarked.
+    /// Every entry is `u32::MAX` between calls.
+    var_to_item: Vec<u32>,
+    /// Clause indices gathered from `occurrences` when below the full-scan cutoff.
+    clauses: Vec<u32>,
+    /// Per-item stamp for O(1) pin deduplication within one clause.
+    item_stamp: Vec<u32>,
+    stamp: u32,
+    /// Reusable pin buffer handed to the caller's visitor.
+    pins: Vec<u32>,
+}
+
+impl<'a> ClausePinScanner<'a> {
+    /// A scanner over `formula` and its unsigned clause `occurrences`.
+    pub(crate) fn new(formula: &'a CnfFormula, occurrences: &'a [Vec<u32>]) -> Self {
+        Self {
+            formula,
+            occurrences,
+            var_to_item: vec![u32::MAX; formula.num_vars() as usize],
+            clauses: Vec::new(),
+            item_stamp: Vec::new(),
+            stamp: 0,
+            pins: Vec::new(),
+        }
+    }
+
+    /// Visit every clause touching at least two variables in `vars`, in
+    /// ascending clause order, with `pins` holding their deduplicated local
+    /// positions (`0..vars.len()`, unsorted).
+    pub(crate) fn for_each_subset_clause(
+        &mut self,
+        vars: &[u32],
+        visit: impl FnMut(&mut Vec<u32>),
+    ) {
+        let limit = self.occurrences.len().min(self.var_to_item.len());
+        let mut occurring = 0usize;
+        for (local, &v) in vars.iter().enumerate() {
+            let vi = v as usize;
+            if vi < limit {
+                self.var_to_item[vi] = local as u32;
+                occurring += self.occurrences[vi].len();
+            }
+        }
+        if occurring > 0 {
+            self.scan_marked_clauses(
+                vars.len(),
+                occurring,
+                |occurrences, clauses| {
+                    for &v in vars {
+                        let vi = v as usize;
+                        if vi < limit {
+                            clauses.extend_from_slice(&occurrences[vi]);
+                        }
+                    }
+                },
+                visit,
+            );
+        }
+        for &v in vars {
+            let vi = v as usize;
+            if vi < limit {
+                self.var_to_item[vi] = u32::MAX;
+            }
+        }
+    }
+
+    /// Visit every clause touching at least two items named by `members` (where
+    /// item `position` owns the variables `item_vars[members[position]]`), in
+    /// ascending clause order, with `pins` holding their deduplicated positions
+    /// (`0..members.len()`, unsorted).
+    pub(crate) fn for_each_item_clause<S: AsRef<[u32]>>(
+        &mut self,
+        members: &[usize],
+        item_vars: &[S],
+        visit: impl FnMut(&mut Vec<u32>),
+    ) {
+        let limit = self.occurrences.len().min(self.var_to_item.len());
+        let mut occurring = 0usize;
+        for (position, &member) in members.iter().enumerate() {
+            for &v in item_vars[member].as_ref() {
+                let vi = v as usize;
+                if vi < limit {
+                    self.var_to_item[vi] = position as u32;
+                    occurring += self.occurrences[vi].len();
+                }
+            }
+        }
+        if occurring > 0 {
+            self.scan_marked_clauses(
+                members.len(),
+                occurring,
+                |occurrences, clauses| {
+                    for &member in members {
+                        for &v in item_vars[member].as_ref() {
+                            let vi = v as usize;
+                            if vi < limit {
+                                clauses.extend_from_slice(&occurrences[vi]);
+                            }
+                        }
+                    }
+                },
+                visit,
+            );
+        }
+        for &member in members {
+            for &v in item_vars[member].as_ref() {
+                let vi = v as usize;
+                if vi < limit {
+                    self.var_to_item[vi] = u32::MAX;
+                }
+            }
+        }
+    }
+
+    fn scan_marked_clauses(
+        &mut self,
+        num_items: usize,
+        occurring: usize,
+        gather_clauses: impl FnOnce(&[Vec<u32>], &mut Vec<u32>),
+        mut visit: impl FnMut(&mut Vec<u32>),
+    ) {
+        if self.item_stamp.len() < num_items {
+            self.item_stamp.resize(num_items, 0);
+        }
+        let clauses = self.formula.clauses();
+        let all_clauses = clauses.len();
+        let use_full_scan = occurring.saturating_mul(4) >= all_clauses;
+        if !use_full_scan {
+            self.clauses.clear();
+            gather_clauses(self.occurrences, &mut self.clauses);
+            self.clauses.sort_unstable();
+            self.clauses.dedup();
+        }
+
+        let mut process_clause = |c: usize,
+                                  stamp: &mut u32,
+                                  item_stamp: &mut [u32],
+                                  pins: &mut Vec<u32>,
+                                  var_to_item: &[u32]| {
+            *stamp = stamp.wrapping_add(1);
+            if *stamp == 0 {
+                item_stamp.fill(0);
+                *stamp = 1;
+            }
+            let cur_stamp = *stamp;
+            pins.clear();
+            for lit in &clauses[c].literals {
+                if let Some(&item) = var_to_item.get(lit.var.idx())
+                    && item != u32::MAX
+                    && item_stamp[item as usize] != cur_stamp
+                {
+                    item_stamp[item as usize] = cur_stamp;
+                    pins.push(item);
+                }
+            }
+            if pins.len() >= 2 {
+                visit(pins);
+            }
+        };
+
+        if use_full_scan {
+            for c in 0..all_clauses {
+                process_clause(
+                    c,
+                    &mut self.stamp,
+                    &mut self.item_stamp,
+                    &mut self.pins,
+                    &self.var_to_item,
+                );
+            }
+        } else {
+            for &c in &self.clauses {
+                process_clause(
+                    c as usize,
+                    &mut self.stamp,
+                    &mut self.item_stamp,
+                    &mut self.pins,
+                    &self.var_to_item,
+                );
+            }
+        }
+    }
 }
 
 /// Build the incidence graph edges: variable-clause bipartite edges, oriented

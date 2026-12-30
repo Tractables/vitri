@@ -18,6 +18,7 @@
 //! metadata: each reading builds its own bag assignment, and only that one
 //! describes the returned tree.
 
+use std::cell::OnceCell;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -30,6 +31,7 @@ use crate::vtree::Vtree;
 
 use super::super::TreeDecomposition;
 use super::super::best::BestBy;
+use super::super::td_parse::{clause_occurrences, primal_adjacency};
 use super::convert::{ConversionInput, Converter, root_bags};
 use super::meta::BagMetadata;
 use super::reading::{
@@ -77,8 +79,9 @@ pub(crate) struct TdConversionMeta {
 }
 
 /// What the conversions of one formula keep between them: the cost of every
-/// tree they have scored, and every bisection the hypergraph binarization has
-/// made.
+/// tree they have scored, every bisection the hypergraph binarization has
+/// made, and the formula-only adjacency and clause-occurrence views that
+/// deep placement, edge binarization and hypergraph binarization read.
 ///
 /// One decomposition read several ways builds many of the same trees and
 /// bisects many of the same bags, and so do the decompositions of one formula
@@ -87,17 +90,47 @@ pub(crate) struct TdConversionMeta {
 /// [`CostMemo`] and [`BisectionMemo`] — so a conversion handed a memo returns
 /// what it would without one, and charges the construction meter the same.
 pub(crate) struct ConversionMemo<'f> {
+    formula: &'f CnfFormula,
     pub(crate) costs: CostMemo<'f>,
     pub(crate) bisections: BisectionMemo,
+    /// The clause-neighbour graph of `formula`, built the first time a reading
+    /// needs it (deep placement or edge binarization).
+    primal_adj: OnceCell<Vec<Vec<u32>>>,
+    /// The clauses each variable of `formula` occurs in, ascending, built the
+    /// first time hypergraph binarization reads it.
+    occurrences: OnceCell<Vec<Vec<u32>>>,
 }
 
 impl<'f> ConversionMemo<'f> {
     /// A memo for the conversions of `formula`, holding nothing yet.
     pub(crate) fn new(formula: &'f CnfFormula) -> Self {
         ConversionMemo {
+            formula,
             costs: CostMemo::new(formula),
             bisections: BisectionMemo::default(),
+            primal_adj: OnceCell::new(),
+            occurrences: OnceCell::new(),
         }
+    }
+
+    /// Cached primal adjacency of `formula` when this memo belongs to
+    /// `formula` and `num_vars` matches `formula.num_vars()`.
+    pub(super) fn primal_adj(&self, formula: &CnfFormula, num_vars: u32) -> Option<&[Vec<u32>]> {
+        (std::ptr::eq(formula, self.formula) && num_vars == formula.num_vars()).then(|| {
+            self.primal_adj
+                .get_or_init(|| primal_adjacency(self.formula, num_vars))
+                .as_slice()
+        })
+    }
+
+    /// Cached unsigned clause occurrence lists of `formula` when this memo
+    /// belongs to `formula`.
+    pub(super) fn occurrences(&self, formula: &CnfFormula) -> Option<&[Vec<u32>]> {
+        std::ptr::eq(formula, self.formula).then(|| {
+            self.occurrences
+                .get_or_init(|| clause_occurrences(self.formula))
+                .as_slice()
+        })
     }
 }
 
@@ -246,7 +279,7 @@ pub(crate) fn convert(
         (None, None) => None,
     };
     let mut search = Search {
-        converter: Converter::new(input, memo.map(|memo| &memo.bisections)),
+        converter: Converter::new(input, memo),
         memo,
         request,
         best: BestBy::new(),

@@ -195,3 +195,193 @@ fn hyperedges_read_through_occurrence_lists_are_the_ones_the_whole_formula_gives
         );
     }
 }
+
+/// Converting with a shared memo whose formula has a different variable count
+/// than `num_vars` still matches an un-memoized conversion under every
+/// binarization and placement.
+#[test]
+fn a_shared_memo_falls_back_when_num_vars_differs_from_the_formula() {
+    use super::super::convert::ConversionInput;
+    use super::super::search::{ConversionMemo, ConversionRequest, convert};
+
+    // Declared 8 variables, clauses mention 1..=5, so `num_vars = 5` still
+    // covers every clause variable while differing from `formula.num_vars()`.
+    let formula = make_formula(
+        8,
+        vec![vec![1, 2, 3], vec![2, 4, 5], vec![1, 4, 5], vec![3, 5]],
+    );
+    let memo = ConversionMemo::new(&formula);
+    let td = make_td(
+        vec![
+            vec![0, 1, 2],
+            vec![0, 1, 2, 3, 4],
+            vec![3, 4],
+            vec![0, 3, 4],
+        ],
+        vec![(0, 1), (1, 2), (1, 3)],
+        5,
+    );
+    for num_vars in [5u32, 8, 10] {
+        for place in [Place::Deep, Place::Shallow] {
+            for binarize in [
+                Binarization::Balanced,
+                Binarization::Edge,
+                Binarization::Hypergraph,
+            ] {
+                let reading = Reading {
+                    root: Some(Root::First),
+                    place: Some(place),
+                    binarize: Some(binarize),
+                };
+                let input = ConversionInput {
+                    td: &td,
+                    num_vars,
+                    formula: Some(&formula),
+                };
+                let (plain, _) = convert(input, ConversionRequest::open(reading, None)).unwrap();
+                let (shared, _) = convert(
+                    input,
+                    ConversionRequest {
+                        memo: Some(&memo),
+                        ..ConversionRequest::open(reading, None)
+                    },
+                )
+                .unwrap();
+                assert_eq!(
+                    shared.to_vtree_text(),
+                    plain.to_vtree_text(),
+                    "num_vars={num_vars} place={place:?} binarize={binarize:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The O(1) DFS-interval `SubtreeBagIndex` must agree with explicit per-bag
+/// `FxHashSet` unions on every non-empty bag of a valid decomposition,
+/// including under `Place::Shallow` where leaf bags can become empty.
+#[test]
+fn subtree_bag_index_matches_explicit_bag_var_sets() {
+    use rustc_hash::FxHashSet;
+
+    use super::super::binarize::{
+        SubtreeBagIndex, binarize_edge_aligned, binarize_edge_aligned_indexed,
+    };
+    use crate::decompose::td_parse::primal_adjacency;
+    use crate::tests::common::Lcg;
+    use crate::vtree::VtreeArena;
+
+    let mut rng = Lcg::new(29);
+    // Build a multi-branch TD with shared separators and some empty-assigned leaf bags.
+    let td = make_td(
+        vec![
+            vec![0, 1, 2, 3],       // 0: root
+            vec![0, 1, 4, 5],       // 1: child A
+            vec![2, 3, 6, 7],       // 2: child B
+            vec![1, 4, 8, 9],       // 3: grandchild A1
+            vec![0, 5, 10],         // 4: grandchild A2
+            vec![2, 6, 11],         // 5: grandchild B1
+            vec![0, 1],             // 6: subset leaf (empty under Shallow)
+            vec![3, 7, 12, 13, 14], // 7: grandchild B2 (extra interior vars)
+        ],
+        vec![(0, 1), (0, 2), (1, 3), (1, 4), (2, 5), (1, 6), (2, 7)],
+        15,
+    );
+    let num_vars = 15u32;
+    let mut clauses = Vec::new();
+    for _ in 0..40 {
+        let a = 1 + rng.below(u64::from(num_vars)) as i32;
+        let b = 1 + rng.below(u64::from(num_vars)) as i32;
+        if a != b {
+            clauses.push(vec![a, -b]);
+        }
+    }
+    let formula = make_formula(num_vars, clauses);
+    let primal_adj = primal_adjacency(&formula, num_vars);
+
+    for root in 0..td.bags().len() {
+        let forest = td.rooted_forest([root]).unwrap();
+        let order = forest.order();
+        let parent_td = forest.parents();
+        let roots = forest.component_roots();
+
+        // Assign each variable to its shallowest bag (leaves bag 6 empty when root=0).
+        let mut vars_at: Vec<Vec<u32>> = vec![Vec::new(); td.bags().len()];
+        let mut assigned = vec![false; num_vars as usize];
+        for &b in order {
+            for &v in td.bags()[b].vertices() {
+                if !assigned[v as usize] {
+                    assigned[v as usize] = true;
+                    vars_at[b].push(v);
+                }
+            }
+        }
+
+        let mut index =
+            SubtreeBagIndex::try_build(&td, order, parent_td, roots, &vars_at, num_vars)
+                .expect("valid decomposition builds SubtreeBagIndex");
+
+        let mut nodes_set = VtreeArena::new();
+        let mut nodes_idx = VtreeArena::new();
+        let mut vtree_set: Vec<Option<VtreeIdx>> = vec![None; td.bags().len()];
+        let mut vtree_idx: Vec<Option<VtreeIdx>> = vec![None; td.bags().len()];
+        let mut bag_sets: Vec<FxHashSet<u32>> = vec![FxHashSet::default(); td.bags().len()];
+
+        for &t in order.iter().rev() {
+            let mut c_items_s = Vec::new();
+            let mut c_items_i = Vec::new();
+            let mut c_bags = Vec::new();
+            let mut c_sets = Vec::new();
+            for &nb in &td.adjacency()[t] {
+                if Some(nb) != parent_td[t]
+                    && let Some(ci_s) = vtree_set[nb]
+                {
+                    c_items_s.push(ci_s);
+                    c_items_i.push(vtree_idx[nb].unwrap());
+                    c_bags.push(nb);
+                    c_sets.push(std::mem::take(&mut bag_sets[nb]));
+                }
+            }
+            let l_items_s: Vec<VtreeIdx> = vars_at[t]
+                .iter()
+                .map(|&v| nodes_set.leaf(VarId::from_idx(v as usize)))
+                .collect();
+            let l_items_i: Vec<VtreeIdx> = vars_at[t]
+                .iter()
+                .map(|&v| nodes_idx.leaf(VarId::from_idx(v as usize)))
+                .collect();
+            if !c_items_s.is_empty() || !l_items_s.is_empty() {
+                vtree_set[t] = Some(binarize_edge_aligned(
+                    &c_items_s,
+                    &c_sets,
+                    &l_items_s,
+                    &vars_at[t],
+                    &primal_adj,
+                    &mut nodes_set,
+                ));
+                vtree_idx[t] = Some(binarize_edge_aligned_indexed(
+                    &c_items_i,
+                    &c_bags,
+                    &l_items_i,
+                    &vars_at[t],
+                    &primal_adj,
+                    &mut index,
+                    &mut nodes_idx,
+                ));
+                let mut u = FxHashSet::default();
+                for cs in c_sets {
+                    u.extend(cs);
+                }
+                u.extend(td.bags()[t].vertices().iter().copied());
+                bag_sets[t] = u;
+            }
+        }
+        let vt_set = Vtree::covering(nodes_set.into_nodes(), vtree_set[root].unwrap(), num_vars);
+        let vt_idx = Vtree::covering(nodes_idx.into_nodes(), vtree_idx[root].unwrap(), num_vars);
+        assert_eq!(
+            vt_idx.to_vtree_text(),
+            vt_set.to_vtree_text(),
+            "root={root}"
+        );
+    }
+}

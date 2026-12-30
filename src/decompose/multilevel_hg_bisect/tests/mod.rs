@@ -64,3 +64,49 @@ fn a_bisection_memo_returns_and_charges_what_a_direct_bisection_does() {
         }
     }
 }
+
+/// Canonical weighted memo lookup agrees with direct unweighted bisection on
+/// both partition and meter charge, even when many duplicate 2-pin and >=3-pin
+/// hyperedges collapse into higher weights.
+#[test]
+fn canonical_weighted_memo_matches_direct_unweighted_bisection() {
+    use super::BisectionMemo;
+    use crate::decompose::meter;
+    let dials = BisectDials {
+        imbalance: super::IMBALANCE_BALANCED,
+        base_seed: 0,
+        deadline: None,
+    };
+    let raw = vec![
+        vec![0, 1],
+        vec![0, 1],
+        vec![0, 1],
+        vec![1, 2, 3],
+        vec![2, 3],
+        vec![1, 2, 3],
+        vec![0, 3, 4, 5],
+        vec![4, 5],
+        vec![4, 5],
+    ];
+    let pairs = vec![(0, 1, 3), (2, 3, 1), (4, 5, 2)];
+    let multi = vec![(vec![0, 3, 4, 5], 1), (vec![1, 2, 3], 2)];
+
+    let before = meter::units_spent();
+    let direct_part = multilevel_hg_bisect(6, &raw, None, dials, 1.0).unwrap();
+    let direct_units = meter::units_spent() - before;
+
+    let memo = BisectionMemo::default();
+    let mut key_buf = Vec::new();
+    for round in 0..2 {
+        let before = meter::units_spent();
+        let part = memo
+            .bisect_canonical_weighted(6, &pairs, &multi, dials, &mut key_buf)
+            .unwrap();
+        let units = meter::units_spent() - before;
+        assert_eq!(
+            (part, units),
+            (direct_part.clone(), direct_units),
+            "round {round}"
+        );
+    }
+}
