@@ -259,3 +259,132 @@ fn equivalence_probing_ends_at_its_second_unknown_probe() {
         .expect("the equivalence phase ran");
     assert_eq!(equivalence.probes.unknown, 2, "{:?}", equivalence.probes);
 }
+
+/// Equivalence probing over variables that CaDiCaL eliminates during the
+/// backbone phase: a pigeonhole-guarded backbone triggers inprocessing BVE on
+/// unconstrained AND-gate copies (`a ≡ b ≡ ¬c` and `a2 ≡ b2`), so those
+/// variables sit on the extension stack when the equivalence phase starts and
+/// must be restored across both polarities before probing confirms them.
+#[test]
+fn equivalence_probing_restores_variables_eliminated_during_backbone() {
+    let mut clauses = pigeonhole(1, 9, 8, &[1]);
+    let base = 1 + 9 * 8;
+    // Group 1: u, v, a = u & v, b = u & v, c = !(u & v)  =>  a ≡ b ≡ -c.
+    let (u1, v1, a1, b1, c1) = (
+        base as i32 + 1,
+        base as i32 + 2,
+        base as i32 + 3,
+        base as i32 + 4,
+        base as i32 + 5,
+    );
+    // Group 2: u2, v2, a2 = u2 & v2, b2 = u2 & v2        =>  a2 ≡ b2.
+    let (u2, v2, a2, b2) = (
+        base as i32 + 6,
+        base as i32 + 7,
+        base as i32 + 8,
+        base as i32 + 9,
+    );
+    let add_and = |out: i32, x: i32, y: i32, dst: &mut Vec<crate::cnf::Clause>| {
+        dst.push(clause_dimacs(&[-out, x]));
+        dst.push(clause_dimacs(&[-out, y]));
+        dst.push(clause_dimacs(&[out, -x, -y]));
+    };
+    add_and(a1, u1, v1, &mut clauses);
+    add_and(b1, u1, v1, &mut clauses);
+    add_and(-c1, u1, v1, &mut clauses);
+    add_and(a2, u2, v2, &mut clauses);
+    add_and(b2, u2, v2, &mut clauses);
+
+    let f = CnfFormula::from_parts(base + 9, clauses);
+
+    // Confirm the fixture actually triggers CaDiCaL BVE on the gate variables
+    // during the backbone refutation of ¬x1.
+    {
+        use crate::preprocess::cadical_ffi::{CaDiCal, ClauseIterator, Status};
+        struct Collect(Vec<Vec<i32>>);
+        impl ClauseIterator for Collect {
+            fn clause(&mut self, c: &[i32]) -> bool {
+                self.0.push(c.to_vec());
+                true
+            }
+        }
+        let mut check = CaDiCal::new().expect("the solver allocates");
+        for clause in f.clauses() {
+            for lit in &clause.literals {
+                check.add(lit.to_dimacs());
+            }
+            check.add(0);
+        }
+        assert_eq!(check.solve(), Status::Satisfiable);
+        check.assume(-1);
+        assert_eq!(check.solve(), Status::Unsatisfiable);
+        let mut remaining = Collect(Vec::new());
+        check.traverse_clauses(&mut remaining);
+        for gate in [a1, b1, c1, a2, b2] {
+            assert!(
+                remaining
+                    .0
+                    .iter()
+                    .all(|c| c.iter().all(|l| l.abs() != gate)),
+                "expected CaDiCaL to eliminate gate {gate} during backbone search",
+            );
+        }
+    }
+
+    let mut e = ProbeEngine::new(&f).expect("the solver allocates");
+    let bb = e.run_backbone_with_meter(TEST_BUDGET, &mut wall_meter());
+    assert_eq!(renamed(bb.forced, |v| v), vec![(1, true)]);
+
+    // Every gate variable is still in a class of size >= 2 before equivalence
+    // probing runs.
+    let in_classes: HashSet<i32> = e
+        .partition
+        .classes
+        .iter()
+        .filter(|c| c.len() >= 2)
+        .flat_map(|c| c.iter().map(|l| l.abs()))
+        .collect();
+    for gate in [a1, b1, c1, a2, b2] {
+        assert!(
+            in_classes.contains(&gate),
+            "gate {gate} left the partition before equivalence probing: {:?}",
+            e.partition.classes,
+        );
+    }
+
+    let eq = e.run_equiv_with_meter(TEST_BUDGET, &None, &mut wall_meter());
+
+    // Build signed equivalence reachability from the confirmed pairs.
+    let mut edges: Vec<(i32, i32)> = Vec::new();
+    for (x, y) in &eq.equivalences {
+        let (dx, dy) = (x.to_dimacs(), y.to_dimacs());
+        edges.push((dx, dy));
+        edges.push((dy, dx));
+        edges.push((-dx, -dy));
+        edges.push((-dy, -dx));
+    }
+    let linked = |start: i32, goal: i32| -> bool {
+        let mut seen = HashSet::from([start]);
+        let mut stack = vec![start];
+        while let Some(cur) = stack.pop() {
+            if cur == goal {
+                return true;
+            }
+            for &(from, to) in &edges {
+                if from == cur && seen.insert(to) {
+                    stack.push(to);
+                }
+            }
+        }
+        false
+    };
+
+    assert!(linked(a1, b1), "missing a1 ≡ b1 in {:?}", eq.equivalences);
+    assert!(linked(a1, -c1), "missing a1 ≡ -c1 in {:?}", eq.equivalences);
+    assert!(linked(a2, b2), "missing a2 ≡ b2 in {:?}", eq.equivalences);
+    assert!(
+        !linked(a1, a2) && !linked(a1, -a2),
+        "independent gates must not be merged: {:?}",
+        eq.equivalences,
+    );
+}

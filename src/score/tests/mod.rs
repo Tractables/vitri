@@ -4,13 +4,13 @@
 
 mod fused;
 
+use super::per_node::{crossing_clauses, node_depths, outside_context_tables};
 use crate::cnf::{Clause, CnfFormula};
 use crate::score::{
     FormulaIndex, Layout, UNIQUE_PRESSURE_THRESHOLD, child_boundary_features, clause_lca_counts,
-    crossing_clauses, directional_context_excess, extreme_chain_guard, extreme_local_join_guard,
-    local_join_features, maximum_matching_size, output_gap_bits, outside_context_tables,
-    successor_guard_correction, vtree_context_width_per_node, vtree_cost, vtree_cost_with_index,
-    vtree_depth,
+    directional_context_excess, extreme_chain_guard, extreme_local_join_guard, local_join_features,
+    maximum_matching_size, output_gap_bits, successor_guard_correction,
+    vtree_context_width_per_node, vtree_cost, vtree_cost_with_index,
 };
 use crate::tests::common::lit;
 use crate::tests::score_fixture::{fixture_formula, fixture_vtree};
@@ -45,6 +45,10 @@ fn local_join_match_excess(
 /// [`outside_context_tables`] these tests check.
 fn vtree_outside_context_width_per_node(vtree: &Vtree, formula: &CnfFormula) -> Vec<u32> {
     outside_context_tables(vtree, formula, &Layout::new(vtree, formula), None).widths
+}
+
+fn vtree_depth(vtree: &Vtree) -> u32 {
+    node_depths(vtree).into_iter().max().unwrap_or(0)
 }
 
 #[test]

@@ -5,7 +5,9 @@
 
 use std::time::{Duration, Instant};
 
-use crate::sat::{Bounded, CaDiCal, SearchStats, Status, Terminator, WallClockTerminator};
+use crate::sat::{
+    Bounded, CaDiCal, ClauseIterator, SearchStats, Status, Terminator, WallClockTerminator,
+};
 
 /// A pigeonhole instance: `pigeons` items into `holes` slots, one slot each,
 /// unsatisfiable whenever there are more pigeons than holes. It is what the
@@ -269,4 +271,60 @@ fn the_guard_disconnects_its_terminator_even_when_the_scope_unwinds() {
     // The terminator is gone. A solver still holding a pointer to it would call
     // through freed stack on this next solve.
     assert_eq!(solver.solve(), Status::Satisfiable);
+}
+
+#[test]
+fn melt_undoes_freeze_one_count_at_a_time_until_the_variable_can_be_eliminated() {
+    struct Collect(Vec<Vec<i32>>);
+    impl ClauseIterator for Collect {
+        fn clause(&mut self, c: &[i32]) -> bool {
+            self.0.push(c.to_vec());
+            true
+        }
+    }
+
+    let clauses_of = |s: &mut CaDiCal| {
+        let mut c = Collect(Vec::new());
+        s.traverse_clauses(&mut c);
+        c.0
+    };
+
+    let mut solver = CaDiCal::new().expect("a solver");
+    for lit in [1, 2, 0, -1, 3, 0] {
+        solver.add(lit);
+    }
+    // Keep 2 and 3 frozen so only variable 1 can be eliminated.
+    solver.freeze(2);
+    solver.freeze(3);
+    // Two freezes on variable 1 (positive and negative share one counter).
+    solver.freeze(1);
+    solver.freeze(-1);
+
+    // One melt leaves a freeze count of one, so simplify keeps variable 1.
+    solver.melt(-1);
+    solver.simplify(3);
+    let kept = clauses_of(&mut solver);
+    assert_eq!(
+        kept.len(),
+        2,
+        "a still-frozen variable was eliminated: {kept:?}"
+    );
+    assert!(
+        kept.iter().any(|c| c.iter().any(|l| l.abs() == 1)),
+        "variable 1 disappeared while still frozen: {kept:?}",
+    );
+
+    // The matching second melt drops the count to zero and allows elimination.
+    solver.melt(1);
+    solver.simplify(3);
+    let after = clauses_of(&mut solver);
+    assert_eq!(
+        after.len(),
+        1,
+        "melting every freeze did not allow variable 1 to be eliminated: {after:?}",
+    );
+    assert!(
+        after.iter().all(|c| c.iter().all(|l| l.abs() != 1)),
+        "melted variable 1 still appears in traversed clauses: {after:?}",
+    );
 }

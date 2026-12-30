@@ -737,17 +737,6 @@ fn learn(
     })
 }
 
-/// The learned tree of `formula`, or none when the formula has no model or
-/// the allowance runs out first.
-#[cfg(test)]
-pub(crate) fn build(formula: &CnfFormula, allowance: &Allowance) -> Option<Vtree> {
-    let n = formula.num_vars() as usize;
-    if n < 2 {
-        return (n == 1).then(|| Vtree::balanced(1));
-    }
-    learn(formula, DRAW, true, None, &mut Spend::new(allowance)).map(|l| l.tree.to_vtree())
-}
-
 /// One tree's figures.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Figures {

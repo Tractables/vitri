@@ -287,3 +287,48 @@ fn a_panicking_enumeration_stop_unwinds_cleanly_in_rust() {
         "enumeration stop must not be invoked again after panicking"
     );
 }
+
+#[test]
+fn freeze_and_melt_restore_an_eliminated_variable_and_respect_the_freeze_count() {
+    let clauses_of = |s: &mut CaDiCal| {
+        let mut c = Collect(Vec::new());
+        s.traverse_clauses(&mut c);
+        c.0
+    };
+
+    let mut s = CaDiCal::new().expect("the solver allocates");
+    for lit in [1, 2, 0, -1, 3, 0] {
+        s.add(lit);
+    }
+    s.freeze(2);
+    s.freeze(3);
+    s.simplify(3);
+    let eliminated = clauses_of(&mut s);
+    assert!(
+        eliminated.iter().all(|c| c.iter().all(|l| l.abs() != 1)),
+        "unfrozen variable 1 should be eliminated: {eliminated:?}",
+    );
+
+    // Naming both polarities (freeze `lit`, freeze `-lit`, melt `-lit`) restores
+    // both eliminated clauses on the next simplify while leaving a net freeze
+    // count of one.
+    s.freeze(1);
+    s.freeze(-1);
+    s.melt(-1);
+    s.simplify(3);
+    let restored = clauses_of(&mut s);
+    assert!(
+        restored.iter().any(|c| c.contains(&1)) && restored.iter().any(|c| c.contains(&-1)),
+        "dual-polarity freeze/melt should restore both polarities of variable 1: {restored:?}",
+    );
+
+    // The remaining freeze still prevents re-elimination until matched by a
+    // second melt.
+    s.melt(1);
+    s.simplify(3);
+    let remelted = clauses_of(&mut s);
+    assert!(
+        remelted.iter().all(|c| c.iter().all(|l| l.abs() != 1)),
+        "variable 1 should be eliminable again after its last freeze is melted: {remelted:?}",
+    );
+}

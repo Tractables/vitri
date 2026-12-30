@@ -13,6 +13,31 @@ fn wall(secs: u64) -> Allowance {
     Allowance::new(PreprocessClock::WallClock, Duration::from_secs(secs), None)
 }
 
+/// The learned tree of `formula`, or none when the formula has no model or
+/// the allowance runs out first.
+fn build(formula: &CnfFormula, allowance: &Allowance) -> Option<Vtree> {
+    let n = formula.num_vars() as usize;
+    if n < 2 {
+        return (n == 1).then(|| Vtree::balanced(1));
+    }
+    learn(formula, DRAW, true, None, &mut Spend::new(allowance)).map(|l| l.tree.to_vtree())
+}
+
+/// The tree in the text format `vtree N`, then `L id var` and
+/// `I id left right` lines in node order, variables from 1.
+fn tree_text(tree: &Tree) -> String {
+    use std::fmt::Write as _;
+    let mut out = format!("vtree {}\n", tree.kids.len());
+    for (v, kids) in tree.kids.iter().enumerate() {
+        match *kids {
+            None => writeln!(out, "L {v} {}", tree.order[tree.run[v].0 as usize] + 1),
+            Some((l, r)) => writeln!(out, "I {v} {l} {r}"),
+        }
+        .unwrap();
+    }
+    out
+}
+
 fn random_sets(rng: &mut StdRng, n: usize, count: usize, max: usize) -> Vec<Vec<u32>> {
     (0..count)
         .map(|_| {
@@ -296,7 +321,7 @@ fn trees_are_vtrees_over_the_order() {
     assert_eq!(bounds, vec![0, 4, 9]);
     let tree = Tree::new(order, &bounds, &[0, 0, 0, 0]);
     assert_eq!(
-        tree.text(),
+        tree_text(&tree),
         "vtree 17\nL 0 5\nL 1 1\nL 2 4\nL 3 2\nI 4 2 3\nI 5 1 4\nI 6 0 5\nL 7 3\nL 8 9\n\
          L 9 6\nL 10 8\nL 11 7\nI 12 10 11\nI 13 9 12\nI 14 8 13\nI 15 7 14\nI 16 6 15\n"
     );

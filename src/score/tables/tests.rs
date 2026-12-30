@@ -178,7 +178,7 @@ fn cut_by_whole_space(vtree: &Vtree, formula: &CnfFormula) -> Vec<Option<(u32, u
         }
     }
     let no_clauses = vec![0u32; vtree.num_nodes()];
-    let leaves_under = super::super::subtree_tables(vtree, &no_clauses).leaves;
+    let leaves_under = super::super::per_node::subtree_tables(vtree, &no_clauses).leaves;
     let mut out = vec![None; vtree.num_nodes()];
     let mut scratch = super::RankScratch::default();
     for (node, _, _) in vtree.internal_bottomup() {

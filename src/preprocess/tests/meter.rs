@@ -30,12 +30,29 @@ fn a_deterministic_phase_reads_its_work_however_long_its_wall() {
         configured_wall_ms: None,
     });
     let nominal = Duration::from_millis(1);
-    let started = Instant::now();
+    let past = Instant::now()
+        .checked_sub(Duration::from_secs(1))
+        .unwrap_or_else(Instant::now);
+    assert_eq!(
+        meter.clock.limit(nominal, Some(past)),
+        nominal,
+        "deterministic budget ignores a past wall deadline",
+    );
     let mark = meter.begin(PreprocessPhase::Dve, nominal);
     meter.charge(UNITS_PER_MS / 2);
-    std::thread::sleep(Duration::from_millis(5));
     assert_eq!(meter.elapsed(mark), Duration::ZERO, "half a ms of work");
-    assert_eq!(meter.phase_stop(started, nominal), None, "no wall stop");
+    meter.charge(UNITS_PER_MS / 2);
+    assert_eq!(
+        meter.elapsed(mark),
+        Duration::from_millis(1),
+        "one ms of work"
+    );
+    assert_eq!(meter.phase_stop(past, nominal), None, "no wall stop");
+    assert_eq!(
+        wall_meter().phase_stop(past, nominal),
+        past.checked_add(nominal),
+        "wall clock stops at started + nominal",
+    );
     meter.finish_phase(mark);
 
     let trace = meter.into_trace().expect("deterministic mode traces");

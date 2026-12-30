@@ -41,8 +41,6 @@ use per_node::{
 pub(crate) use per_node::{
     clause_lca_counts, clause_lca_nodes, load_stats, vtree_context_width_per_node,
 };
-#[cfg(test)]
-use per_node::{crossing_clauses, node_depths, outside_context_tables, subtree_tables};
 
 /// Check that `vtree` has a leaf for every variable `formula` names, which is
 /// what every scan below indexes on.
@@ -353,11 +351,6 @@ fn successor_guard_correction(
         + 1.5 * (37.0 - outside_overlap_top2_mean).clamp(0.0, 1.0)
         + 3.84 * (outside_overlap_top2_mean - 22.5).clamp(0.0, 1.0)
         + 1.5 * (63.0 - f64::from(outside_symmetric_difference_max)).clamp(0.0, 1.0)
-}
-
-#[cfg(test)]
-fn vtree_depth(vtree: &Vtree) -> u32 {
-    node_depths(vtree).into_iter().max().unwrap_or(0)
 }
 
 fn context_direction_sums(vtree: &Vtree, ctx_in: &[u32]) -> (f64, f64) {

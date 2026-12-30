@@ -200,20 +200,4 @@ impl Tree {
         let n = self.order.len() as u32;
         Vtree::covering(arena.into_nodes(), *idx.last().unwrap(), n)
     }
-
-    /// The tree in the text format `vtree N`, then `L id var` and
-    /// `I id left right` lines in node order, variables from 1.
-    #[cfg(test)]
-    pub(super) fn text(&self) -> String {
-        use std::fmt::Write as _;
-        let mut out = format!("vtree {}\n", self.kids.len());
-        for (v, kids) in self.kids.iter().enumerate() {
-            match *kids {
-                None => writeln!(out, "L {v} {}", self.order[self.run[v].0 as usize] + 1),
-                Some((l, r)) => writeln!(out, "I {v} {l} {r}"),
-            }
-            .unwrap();
-        }
-        out
-    }
 }

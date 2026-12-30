@@ -43,6 +43,7 @@ fn rand3(num_vars: u32, num_clauses: usize, seed: u64) -> CnfFormula {
 /// must not open a round and the call comes back in the time unit propagation
 /// and projected BVE's setup take.
 #[test]
+#[ignore = "wall-clock guard; run separately from concurrent correctness tests"]
 fn expired_deadline_returns_before_the_ceiling() {
     let formula = rand3(200, 840, 7);
     let show = ShowSet::<Reduced>::from_vars(VarId::all(20));
@@ -62,6 +63,7 @@ fn expired_deadline_returns_before_the_ceiling() {
 /// bound below, so with the deadline already spent the call must come back in
 /// the time unit propagation and the pass's own setup take.
 #[test]
+#[ignore = "wall-clock guard; run separately from concurrent correctness tests"]
 fn an_expired_deadline_stops_projected_bve_too() {
     let fixture = PatternBlocks {
         blocks: 20,

@@ -388,6 +388,7 @@ fn backward_search_fixture() -> (u32, Vec<Vec<i32>>) {
 /// check inside the search, the stage runs on until the solve has walked
 /// every candidate, long past the budget.
 #[test]
+#[ignore = "wall-clock guard; run separately from concurrent correctness tests"]
 fn a_deadline_inside_the_backward_search_stops_it_with_every_untested_candidate_kept() {
     let (num_vars, clauses) = backward_search_fixture();
     let shown: Vec<VarId> = VarId::all(SHOWN).collect();

@@ -3,7 +3,8 @@
 use super::*;
 
 /// One knob `docs/env.md` documents: a value its own table row names, a value
-/// it cannot mean, and the mode whose run reaches its reader.
+/// it cannot mean, whether the empty string is accepted as a valid value, and
+/// the mode whose run reaches its reader.
 ///
 /// `bad` is `None` for the knobs that refuse nothing — the tolerant budget
 /// hint, and the two trace switches, whose vocabulary is open by design.
@@ -11,106 +12,146 @@ struct Knob {
     var: &'static str,
     good: &'static str,
     bad: Option<&'static str>,
+    empty_ok: bool,
     mode: &'static str,
 }
 
 /// Every `VITRI_*` knob the documentation publishes. A knob added to that page
-/// without a row here is one nothing drives from the command line.
+/// without a row here is caught by
+/// [`every_documented_runtime_env_var_is_in_the_knobs_table`].
 const KNOBS: &[Knob] = &[
     Knob {
         var: "VITRI_BUDGET_MS",
         good: "60000",
         bad: None,
+        empty_ok: true,
         mode: "mc",
     },
     Knob {
         var: "VITRI_PORTFOLIO_SEED",
         good: "7",
         bad: Some("not-a-value"),
+        empty_ok: false,
         mode: "mc",
     },
     Knob {
         var: "VITRI_PORTFOLIO_TRACE",
         good: "1",
         bad: None,
+        empty_ok: true,
+        mode: "mc",
+    },
+    Knob {
+        var: "VITRI_PORTFOLIO_SKIP",
+        good: "force",
+        bad: Some("not-a-value"),
+        // Documented as leaving no catalog entry out.
+        empty_ok: true,
         mode: "mc",
     },
     Knob {
         var: "VITRI_CONVERSION_TRACE",
         good: "1",
         bad: None,
+        empty_ok: true,
         mode: "mc",
     },
     Knob {
         var: "VITRI_GOATD_REFINE_BUDGET_MS",
         good: "1000",
         bad: Some("not-a-value"),
+        empty_ok: false,
         mode: "mc",
     },
     Knob {
         var: "VITRI_GOATD_CANDIDATES",
         good: "2",
         bad: Some("0"),
+        empty_ok: false,
         mode: "mc",
     },
     Knob {
         var: "VITRI_GOATD_FINAL_POLISHING",
         good: "off",
         bad: Some("not-a-value"),
+        empty_ok: false,
+        mode: "mc",
+    },
+    Knob {
+        var: "VITRI_SCORE_AGG",
+        good: "cost",
+        bad: Some("not-a-value"),
+        empty_ok: false,
+        mode: "mc",
+    },
+    Knob {
+        var: "VITRI_SCORE_AGG_MARGIN",
+        good: "none",
+        bad: Some("not-a-value"),
+        empty_ok: false,
         mode: "mc",
     },
     Knob {
         var: "VITRI_ARJUN_SBVA",
         good: "auto",
         bad: Some("not-a-value"),
+        empty_ok: false,
         mode: "mc",
     },
     Knob {
         var: "VITRI_ARJUN_EFFORT",
         good: "lite",
         bad: Some("not-a-value"),
+        empty_ok: false,
         mode: "mc",
     },
     Knob {
         var: "VITRI_ARJUN_KEEP_OVERRUN",
         good: "on",
         bad: Some("not-a-value"),
+        empty_ok: false,
         mode: "mc",
     },
     Knob {
         var: "VITRI_PMC_ARJUN_ORACLE_MAX_VARS",
         good: "50000",
         bad: Some("not-a-value"),
+        empty_ok: false,
         mode: "pmc",
     },
     Knob {
         var: "VITRI_PWMC_ARJUN_ORACLE_MAX_VARS",
         good: "50000",
         bad: Some("not-a-value"),
+        empty_ok: false,
         mode: "pwmc",
     },
     Knob {
         var: "VITRI_ARJUN_SKIP_MONOTONE",
         good: "1",
         bad: Some("not-a-value"),
+        empty_ok: false,
         mode: "mc",
     },
     Knob {
         var: "VITRI_IMPLICATES_MS",
         good: "100",
         bad: Some("not-a-value"),
+        empty_ok: false,
         mode: "mc",
     },
     Knob {
         var: "VITRI_MODEL_ORDER_PERCENT",
         good: "0",
         bad: Some("not-a-value"),
+        empty_ok: false,
         mode: "mc",
     },
     Knob {
         var: "VITRI_ARJUN_EXPORT_LEARNED_CLAUSES",
         good: "1",
         bad: Some("not-a-value"),
+        empty_ok: false,
         mode: "mc",
     },
     Knob {
@@ -119,24 +160,28 @@ const KNOBS: &[Knob] = &[
         // refuses is a value that reads as leaving it on.
         good: "1",
         bad: Some("0"),
+        empty_ok: false,
         mode: "mc",
     },
     Knob {
         var: "VITRI_ARJUN_BVE_GROW",
         good: "6",
         bad: Some("not-a-value"),
+        empty_ok: false,
         mode: "mc",
     },
     Knob {
         var: "VITRI_ARJUN_NO_ORACLE",
         good: "1",
         bad: Some("off"),
+        empty_ok: false,
         mode: "mc",
     },
     Knob {
         var: "VITRI_ARJUN_SEED",
         good: "12345",
         bad: Some("not-a-value"),
+        empty_ok: false,
         mode: "mc",
     },
 ];
@@ -188,7 +233,8 @@ fn every_strict_knob_refuses_a_value_it_cannot_mean_and_exits_two() {
 
 /// The empty string counts as SET, not as unset: a variable exported with no
 /// value is a value the knob cannot mean, and is reported rather than read as
-/// absent.
+/// absent — except where the empty list is a documented valid value
+/// (`VITRI_PORTFOLIO_SKIP`), which exits 0.
 #[test]
 fn the_empty_string_counts_as_set_for_every_strict_knob() {
     let t = Scratch::new("knobempty");
@@ -196,8 +242,12 @@ fn the_empty_string_counts_as_set_for_every_strict_knob() {
         if knob.bad.is_none() {
             continue;
         }
-        let r = run_under(&t, knob, "empty", "").exit(2);
-        r.assert_stderr(knob.var);
+        if knob.empty_ok {
+            run_under(&t, knob, "empty", "").exit(0);
+        } else {
+            let r = run_under(&t, knob, "empty", "").exit(2);
+            r.assert_stderr(knob.var);
+        }
     }
 }
 
@@ -428,4 +478,67 @@ fn the_budget_hint_is_the_one_tolerant_knob() {
     )
     .exit(0);
     assert!(out.join(PREPROCESS_RECORD_NAME).exists());
+}
+
+/// `VITRI_SCORE_AGG_MARGIN` narrows the ranker's field, so setting it under
+/// `VITRI_SCORE_AGG=cost` (where no ranker runs) is refused at the command
+/// line and names both variables.
+#[test]
+fn setting_the_ranker_margin_under_cost_only_is_refused() {
+    let t = Scratch::new("margincost");
+    let input = t.file("in.cnf", IRREDUCIBLE_5);
+    for margin in ["5", "none"] {
+        let out = t.out(&format!("bundle-{margin}"));
+        let r = run_with_env(
+            &[s(&input), "-o", s(&out), "--mode", "mc"],
+            &[
+                ("VITRI_SCORE_AGG", "cost"),
+                ("VITRI_SCORE_AGG_MARGIN", margin),
+            ],
+        )
+        .exit(2);
+        r.assert_stderr("VITRI_SCORE_AGG_MARGIN");
+        r.assert_stderr("VITRI_SCORE_AGG");
+        assert!(
+            !out.exists(),
+            "nothing may be written when the environment stopped the run",
+        );
+    }
+}
+
+/// `docs/env.md` and [`KNOBS`] list the exact same set of `VITRI_*` runtime
+/// environment variables, with no duplicates.
+#[test]
+fn every_documented_runtime_env_var_is_in_the_knobs_table() {
+    use std::collections::BTreeSet;
+
+    // Compiled in rather than read from the working tree: `docs/*.md` ships
+    // inside the package, so a released copy is held to its own CLI table too.
+    let doc = include_str!("../../docs/env.md");
+    let mut documented = BTreeSet::new();
+    let mut rest = doc;
+    while let Some(pos) = rest.find("VITRI_") {
+        let after = &rest[pos + "VITRI_".len()..];
+        let len = after
+            .bytes()
+            .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
+            .count();
+        if len > 0 {
+            documented.insert(&rest[pos..pos + "VITRI_".len() + len]);
+        }
+        rest = &after[len..];
+    }
+
+    let mut tested = BTreeSet::new();
+    for knob in KNOBS {
+        assert!(
+            tested.insert(knob.var),
+            "duplicate entry {} in KNOBS",
+            knob.var,
+        );
+    }
+    assert_eq!(
+        tested, documented,
+        "KNOBS in tests/cli/env.rs drifted from docs/env.md",
+    );
 }
