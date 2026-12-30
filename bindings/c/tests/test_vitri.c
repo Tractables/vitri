@@ -630,34 +630,48 @@ static void test_repeated_calls(void) {
 
 struct call {
   pthread_t thread;
+  const char *dimacs;
+  const char *request;
   vitri_code code;
   vitri_result *result;
 };
 
 static void *call_prepare(void *arg) {
   struct call *call = arg;
-  call->code = prepare(TWO_COMPONENTS, UNPREPROCESSED, &call->result);
+  call->code = prepare(call->dimacs, call->request, &call->result);
   return NULL;
 }
 
-static void test_concurrent_calls(void) {
+static void check_concurrent(const char *what, const char *dimacs, const char *request) {
   vitri_result *reference = NULL;
   struct call calls[THREADS];
 
-  CHECK(prepare(TWO_COMPONENTS, UNPREPROCESSED, &reference) == VITRI_OK, "the reference call");
+  CHECK(prepare(dimacs, request, &reference) == VITRI_OK, "%s: the reference call", what);
   for (int i = 0; i < THREADS; i++) {
+    calls[i].dimacs = dimacs;
+    calls[i].request = request;
     calls[i].result = NULL;
     CHECK(pthread_create(&calls[i].thread, NULL, call_prepare, &calls[i]) == 0,
-          "cannot start thread %d", i);
+          "%s: cannot start thread %d", what, i);
   }
   for (int i = 0; i < THREADS; i++) {
     pthread_join(calls[i].thread, NULL);
-    CHECK(calls[i].code == VITRI_OK, "thread %d: code %d, %s", i, calls[i].code,
+    CHECK(calls[i].code == VITRI_OK, "%s: thread %d: code %d, %s", what, i, calls[i].code,
           message_of(calls[i].result));
-    expect_same_bundle("a concurrent call", reference, calls[i].result);
+    expect_same_bundle(what, reference, calls[i].result);
     vitri_result_free(calls[i].result);
   }
   vitri_result_free(reference);
+}
+
+static void test_concurrent_calls(void) {
+  /* Both without preprocessing and with real simplification/Arjun C++ FFI, so
+   * ONE_CALL thread serialization is exercised under pthreads and Valgrind. */
+  static const char SIMPLIFIED[] =
+      "{\"vtree\": \"minfill-primal\", \"simplify\": true, \"arjun\": false}";
+  check_concurrent("a concurrent call without preprocessing", TWO_COMPONENTS, UNPREPROCESSED);
+  check_concurrent("a concurrent call with simplify", IRREDUCIBLE, SIMPLIFIED);
+  check_concurrent("a concurrent call with simplify and arjun", IRREDUCIBLE, MINFILL);
 }
 
 int main(int argc, char **argv) {

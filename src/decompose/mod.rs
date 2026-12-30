@@ -11,8 +11,6 @@ use crate::vtree::Vtree;
 
 mod best;
 mod multilevel_hg_bisect;
-#[cfg(test)]
-pub(crate) use multilevel_hg_bisect::Bisection;
 pub(crate) use multilevel_hg_bisect::{BisectDials, BisectionMemo, IMBALANCE_BALANCED};
 mod force;
 mod goatd;

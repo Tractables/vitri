@@ -375,3 +375,62 @@ fn merging_two_show_variables_drops_the_eliminated_one_from_the_show_set() {
         "counting the survivor alone must give the projected count of the pair",
     );
 }
+
+#[test]
+fn collect_show_equiv_folds_fails_closed_on_defined_or_missing_show_fate() {
+    use crate::preprocess::dve::types::DveFate;
+    use crate::preprocess::projected::collect_show_equiv_folds;
+    use rustc_hash::FxHashSet;
+
+    let show = ShowSet::<Reduced>::from_dimacs_ids(&[1, 2]).expect("valid ids");
+    let frozen: FxHashSet<VarId> = show.iter_vars().collect();
+
+    // A show variable marked Defined signals a frozen-protection leak and must
+    // reject the DVE reduction instead of silently keeping it.
+    let defined_fates = [DveFate::Kept, DveFate::Defined];
+    assert!(
+        collect_show_equiv_folds(&show, &frozen, &defined_fates).is_none(),
+        "DveFate::Defined on a show variable must fail closed"
+    );
+
+    // An out-of-bounds fate table (missing entry for show var 2) must also fail closed.
+    let short_fates = [DveFate::Kept];
+    assert!(
+        collect_show_equiv_folds(&show, &frozen, &short_fates).is_none(),
+        "missing fate entry for a show variable must fail closed"
+    );
+
+    // Kept, Free, and Equiv resolving to a frozen show survivor succeed.
+    let valid_fates = [
+        DveFate::Kept,
+        DveFate::Equiv {
+            rep: Literal::new(VarId::from_idx(0), false),
+        },
+        DveFate::Free,
+    ];
+    let folds = collect_show_equiv_folds(&show, &frozen, &valid_fates)
+        .expect("kept/equiv-to-show fates should succeed");
+    assert_eq!(folds.len(), 1);
+    assert_eq!(folds[0].eliminated, VarId::from_idx(1));
+    assert_eq!(folds[0].survivor, Literal::new(VarId::from_idx(0), false));
+
+    // Free show variables stay untouched and produce no fold.
+    let free_fates = [DveFate::Free, DveFate::Kept];
+    assert_eq!(
+        collect_show_equiv_folds(&show, &frozen, &free_fates),
+        Some(Vec::new())
+    );
+
+    // Equiv resolving to a non-frozen (hidden) survivor fails closed.
+    let hidden_survivor_fates = [
+        DveFate::Kept,
+        DveFate::Equiv {
+            rep: Literal::new(VarId::from_idx(2), true),
+        },
+        DveFate::Kept,
+    ];
+    assert!(
+        collect_show_equiv_folds(&show, &frozen, &hidden_survivor_fates).is_none(),
+        "equiv to a non-frozen hidden survivor must fail closed"
+    );
+}

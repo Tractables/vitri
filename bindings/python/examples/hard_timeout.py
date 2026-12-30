@@ -45,6 +45,7 @@ def call_with_timeout(function, seconds, *args):
             raise TimeoutError(f"the call did not finish in {seconds} s")
         succeeded, value = receiver.recv()
     except EOFError:
+        child.join()
         raise RuntimeError(
             f"the child process ended without an answer (exit code {child.exitcode})"
         ) from None

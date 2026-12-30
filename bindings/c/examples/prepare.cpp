@@ -10,7 +10,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -65,7 +64,15 @@ int main(int argc, char **argv) {
     std::cerr << argv[1] << ": cannot open\n";
     return 1;
   }
-  const std::string dimacs{std::istreambuf_iterator<char>(input), {}};
+  std::string dimacs;
+  char chunk[65536];
+  while (input.read(chunk, sizeof(chunk)) || input.gcount() > 0) {
+    dimacs.append(chunk, static_cast<std::size_t>(input.gcount()));
+  }
+  if (input.bad()) {
+    std::cerr << argv[1] << ": cannot read\n";
+    return 1;
+  }
   // Without a request argument, a null pointer asks for every default.
   const std::string_view request = argc == 4 ? argv[3] : std::string_view{};
 

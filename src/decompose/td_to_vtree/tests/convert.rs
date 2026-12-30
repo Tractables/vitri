@@ -148,8 +148,17 @@ fn expected_hyperedges(
 /// clause's variables sit in, kept when it holds two or more.
 #[test]
 fn hyperedges_read_through_occurrence_lists_are_the_ones_the_whole_formula_gives() {
-    use super::super::binarize::{HyperedgeSource, clause_occurrences};
+    use crate::decompose::td_parse::{ClausePinScanner, clause_occurrences};
     use crate::tests::common::Lcg;
+    let read_hyperedges =
+        |scanner: &mut ClausePinScanner<'_>, members: &[usize], item_vars: &[Vec<u32>]| {
+            let mut hyperedges: Vec<Vec<u32>> = Vec::new();
+            scanner.for_each_item_clause(members, item_vars, |pins| {
+                pins.sort_unstable();
+                hyperedges.push(pins.clone());
+            });
+            hyperedges
+        };
     let mut rng = Lcg::new(11);
     for round in 0..40 {
         let num_vars = 4 + rng.below(40) as u32;
@@ -167,8 +176,7 @@ fn hyperedges_read_through_occurrence_lists_are_the_ones_the_whole_formula_gives
             .collect();
         let formula = make_formula(num_vars, clauses);
         let occurrences = clause_occurrences(&formula);
-        let bisections = crate::decompose::BisectionMemo::default();
-        let mut source = HyperedgeSource::new(&formula, &occurrences, &bisections);
+        let mut scanner = ClausePinScanner::new(&formula, &occurrences);
         // Disjoint items over a random share of the variables, from a few
         // variables (read through the lists) to most of them (the whole pass).
         let mut item_vars: Vec<Vec<u32>> = Vec::new();
@@ -184,12 +192,12 @@ fn hyperedges_read_through_occurrence_lists_are_the_ones_the_whole_formula_gives
         let members: Vec<usize> = (0..item_vars.len()).filter(|_| rng.below(4) != 0).collect();
         let expected = expected_hyperedges(&formula, &members, &item_vars);
         assert_eq!(
-            source.hyperedges(&members, &item_vars),
+            read_hyperedges(&mut scanner, &members, &item_vars),
             expected,
             "round {round}"
         );
         assert_eq!(
-            source.hyperedges(&members, &item_vars),
+            read_hyperedges(&mut scanner, &members, &item_vars),
             expected,
             "round {round}, read again through the cleared table"
         );

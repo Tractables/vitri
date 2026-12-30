@@ -21,8 +21,6 @@ use crate::vtree::{VtreeArena, VtreeIdx};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::super::td_parse::ClausePinScanner;
-#[cfg(test)]
-pub(super) use super::super::td_parse::clause_occurrences;
 
 /// Where the hypergraph binarization reads its clauses from, kept for a whole
 /// reading: the occurrence-indexed pin scanner, canonical hyperedge
@@ -55,27 +53,6 @@ impl<'a> HyperedgeSource<'a> {
             key_buf: Vec::new(),
             bisections,
         }
-    }
-
-    /// The hyperedges joining the items `members` names, as positions in
-    /// `members`: one per clause, in clause order, holding the sorted positions
-    /// of the items its variables sit in, kept when it holds at least two.
-    ///
-    /// A variable listed by two items lands on the later one; the callers pass
-    /// disjoint sets, so that does not arise.
-    #[cfg(test)]
-    pub(super) fn hyperedges<S: AsRef<[u32]>>(
-        &mut self,
-        members: &[usize],
-        item_vars: &[S],
-    ) -> Vec<Vec<u32>> {
-        let mut hyperedges: Vec<Vec<u32>> = Vec::new();
-        self.scanner
-            .for_each_item_clause(members, item_vars, |pins| {
-                pins.sort_unstable();
-                hyperedges.push(pins.clone());
-            });
-        hyperedges
     }
 
     /// Bisect `members` using the clauses joining them, merging identical

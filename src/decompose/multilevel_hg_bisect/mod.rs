@@ -235,52 +235,6 @@ fn decode_key_hyperedges(key: &[u32]) -> (Vec<Vec<u32>>, Vec<u32>, usize) {
     (hyperedges, weights, total_pins)
 }
 
-#[cfg(test)]
-fn try_canonicalize_unweighted(
-    num_vertices: usize,
-    hyperedges: &[Vec<u32>],
-) -> Option<(Vec<WeightedPair>, Vec<WeightedMulti>)> {
-    if u32::try_from(num_vertices).is_err() {
-        return None;
-    }
-    let mut pairs_map: FxHashMap<u64, u32> = FxHashMap::default();
-    let mut multi_map: FxHashMap<Vec<u32>, u32> = FxHashMap::default();
-    let mut scratch: Vec<u32> = Vec::new();
-    for pins in hyperedges {
-        if pins.is_empty() {
-            return None;
-        }
-        scratch.clear();
-        scratch.extend_from_slice(pins);
-        scratch.sort_unstable();
-        if scratch.iter().any(|&v| v as usize >= num_vertices)
-            || scratch.windows(2).any(|w| w[0] == w[1])
-        {
-            return None;
-        }
-        if scratch.len() < 2 {
-            continue;
-        }
-        if scratch.len() == 2 {
-            let key = (u64::from(scratch[0]) << 32) | u64::from(scratch[1]);
-            let entry = pairs_map.entry(key).or_insert(0);
-            *entry = entry.checked_add(1)?;
-        } else if let Some(w) = multi_map.get_mut(scratch.as_slice()) {
-            *w = w.checked_add(1)?;
-        } else {
-            multi_map.insert(scratch.clone(), 1);
-        }
-    }
-    let mut pairs: Vec<(u32, u32, u32)> = pairs_map
-        .into_iter()
-        .map(|(key, w)| ((key >> 32) as u32, key as u32, w))
-        .collect();
-    pairs.sort_unstable_by_key(|&(a, b, _)| (a, b));
-    let mut multi: Vec<(Vec<u32>, u32)> = multi_map.into_iter().collect();
-    multi.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    Some((pairs, multi))
-}
-
 impl BisectionMemo {
     /// [`multilevel_hg_bisect`] of a canonical weighted hypergraph split into
     /// sorted unique 2-pin `pairs` and sorted unique `>= 3`-pin `multi` edges,
@@ -314,33 +268,6 @@ impl BisectionMemo {
                 .insert(key_buf.as_slice().into(), (part.clone(), units));
         }
         Ok(part)
-    }
-
-    /// [`multilevel_hg_bisect`] of the unweighted hypergraph `hyperedges`
-    /// over `num_vertices` vertices: the kept partition when this hypergraph
-    /// was bisected before under the same dials, a fresh one otherwise.
-    ///
-    /// # Errors
-    ///
-    /// Whatever [`multilevel_hg_bisect`] returns, which is never kept.
-    #[cfg(test)]
-    pub(crate) fn bisect(
-        &self,
-        num_vertices: usize,
-        hyperedges: Vec<Vec<u32>>,
-        dials: BisectDials,
-    ) -> Result<Vec<u8>, String> {
-        if let Some((pairs, multi)) = try_canonicalize_unweighted(num_vertices, &hyperedges) {
-            let mut key_buf = Vec::new();
-            return self.bisect_canonical_weighted(
-                num_vertices,
-                &pairs,
-                &multi,
-                dials,
-                &mut key_buf,
-            );
-        }
-        multilevel_hg_bisect(num_vertices, &hyperedges, None, dials, 1.0)
     }
 }
 
