@@ -153,7 +153,8 @@ impl Vtree {
     /// library reads.
     ///
     /// Nodes appear bottom-up (children before parents). The output can be
-    /// loaded by pysdd via `Vtree.from_file(path)`.
+    /// loaded by SDD and TDD compilers such as PySDD (`Vtree.from_file(path)`)
+    /// and tididi.
     ///
     /// The id printed for a node is its position in [`Vtree::bottomup`], which
     /// the format requires to precede its parent's. On a tree that has been

@@ -565,8 +565,7 @@ pub(crate) mod occ;
 mod union_find;
 
 /// Whole-formula shape statistics and the `coloring_like` predicate over them,
-/// read by the Arjun bounded-variable-addition policy and by the vtree
-/// portfolio's candidate gates.
+/// read by [`ArjunSbva::Auto`](crate::preprocess::ArjunSbva::Auto).
 pub(crate) mod stats;
 pub use stats::StructureProfile;
 

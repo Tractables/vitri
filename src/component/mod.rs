@@ -129,7 +129,9 @@ pub(crate) fn local_view(
 pub struct VtreeBuild {
     /// Vtree over the whole formula's variable space (the graft, when split).
     pub vtree: Arc<Vtree>,
-    /// Per-component descriptors, or `None` when the formula was built whole.
+    /// Per-component descriptors, or `None` when the formula was built whole or
+    /// over a marked-gate structure
+    /// ([`PreprocessBundle::gate_marks`](crate::bundle::PreprocessBundle::gate_marks)).
     pub components: Option<Vec<ComponentVtree>>,
     /// What each component's construction reported about the vtree it selected,
     /// one per component in the same order as `components` — or exactly one
@@ -434,18 +436,13 @@ const DENSE_SPLIT_MIN_CLAUSES_PER_VAR: f64 = 4.5;
 
 /// Is `formula` large and clause-dense enough that, when it is a
 /// function-preserving reduction that splits into components, `force` on every
-/// component compiles better than the portfolio?
+/// component is preferred over the portfolio?
 ///
-/// Measured over function-preserving reductions of the 780 solvable Model
-/// Counting Competition track-1 instances, compiled by a bottom-up TDD
-/// compiler at a two-minute timeout: the formulas this admits that also split
-/// compile 17 more under `force`, in less total time on those both compile,
-/// while `force` on every formula compiles far fewer than the portfolio. The
-/// three this admits that compile only under the portfolio are each one
-/// component and a few small ones, which [`no_component_dominates`] leaves to
-/// the portfolio. Counting-mode reductions eliminate variables first, which
-/// changes both measures, and there the same rule gained nothing; so only a
-/// function-preserving formula is asked ([`SelectionCtx::preserves_function`]).
+/// Applies only to function-preserving formulas
+/// ([`SelectionCtx::preserves_function`]): counting-mode reductions eliminate
+/// variables first and shift both measures. Paired with
+/// [`no_component_dominates`] so a split dominated by one component stays on
+/// the portfolio.
 fn is_large_and_clause_dense(formula: &CnfFormula) -> bool {
     formula.num_vars() >= DENSE_SPLIT_MIN_VARS
         && formula.clauses().len() as f64
@@ -455,13 +452,6 @@ fn is_large_and_clause_dense(formula: &CnfFormula) -> bool {
 /// The largest share of a split formula's variables one component may hold for
 /// the rule that builds every component with `force` to apply
 /// ([`no_component_dominates`]).
-///
-/// Calibrated on the same reductions as [`is_large_and_clause_dense`]: of the
-/// 42 formulas that rule admitted, the 17 that compiled only under `force` have
-/// no component holding more than 0.63 of the variables, and the three that
-/// compiled only under the portfolio have one holding 0.98 or more. Three
-/// more have a component holding 0.94 or more, and compiled under neither;
-/// in none of the other 19 does a component hold more than 0.68.
 const DENSE_SPLIT_MAX_LARGEST_SHARE: f64 = 0.75;
 
 /// Does no component of the split `comps` of `formula` hold more than
@@ -653,11 +643,11 @@ fn build_per_component(
 
 /// `deadline` is one absolute budget for the whole build, divided between the
 /// components by clause count. A component whose share is already zero starts
-/// expired, and portfolio answers that by giving its first candidate one short
-/// attempt and reporting the rest as never started — so there is no separate
-/// deadline check here, and a budget spent by the earlier components costs the
-/// later ones the rest of their catalog rather than the build. Tiny components
-/// skip this: minfill takes no deadline and never consults one.
+/// expired, and portfolio answers that by skipping the catalog and falling back
+/// to `minfill-primal` — so there is no separate deadline check here, and a
+/// budget spent by the earlier components costs the later ones their catalog
+/// rather than the build. Tiny components skip this: minfill takes no deadline
+/// and never consults one.
 fn take_component_deadline(
     deadline: Option<std::time::Instant>,
     comp_clauses: usize,

@@ -346,7 +346,7 @@ pub unsafe extern "C" fn vitri_result_status(
 
 /// The run's summary: the JSON object tagged `"format": "vitri-result-v1"`,
 /// with the run's status, the formula's size before and after preprocessing,
-/// the count lift, what each stage did, the vtree's size, the settings after
+/// the count lift, what each stage did, the vtree's size and scores, the settings after
 /// defaults were applied, and the bundle's paths in order. The
 /// `vitri::request::Summary` documentation defines each field.
 ///

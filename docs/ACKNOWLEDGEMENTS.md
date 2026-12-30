@@ -1,6 +1,6 @@
 # Acknowledgements
 
-`vitri` preprocesses a CNF and builds a vtree for it. Both rest on prior work:
+vitri preprocesses a CNF and builds a vtree for it. Both rest on prior work:
 SAT preprocessors, the papers that introduced the preprocessing techniques we
 reimplemented, and the work that introduced vtrees.
 

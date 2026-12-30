@@ -31,11 +31,10 @@ pub enum ArjunSbva {
     Off,
     /// Run it unless the input's structure looks like a graph-colouring
     /// encoding: preprocessing measures how evenly variable occurrences and
-    /// clause widths are spread and turns the addition off when both are
-    /// near-uniform. On those inputs it rewrites the clause set into something
-    /// whose good decomposition the vtree portfolio can no longer find. The
-    /// predicate and its thresholds are the ones the portfolio's own
-    /// colouring-like candidate gate uses, so the two agree by construction.
+    /// clause widths are spread ([`crate::cnf::StructureProfile::coloring_like`])
+    /// and turns the addition off when both are near-uniform. On those inputs
+    /// it rewrites the clause set into something whose good decomposition the
+    /// vtree portfolio can no longer find.
     Auto,
 }
 

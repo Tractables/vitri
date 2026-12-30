@@ -1,4 +1,4 @@
-//! `vitri`: CNF preprocessing and vtree construction for circuit compilation.
+//! vitri: CNF preprocessing and vtree construction for circuit compilation.
 //!
 //! Compilers of decision diagrams and circuits, SDDs and TDDs among them, take
 //! a CNF and a vtree: a binary tree over the formula's variables that fixes the

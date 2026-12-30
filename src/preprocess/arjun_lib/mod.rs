@@ -674,8 +674,8 @@ fn reduce_anytime_weighted_projected_inner<S: Space>(
         weights,
         // The same uninterruptible overrun source as the integer projected path
         // and, like it, this single lane keeps its checkpoint regardless of
-        // overrun, so a large formula's overrun eats the budget. Own knob,
-        // shared projected default.
+        // overrun, so a large formula's overrun eats the budget. Own knob
+        // (`weighted_projected`, default 0 to skip the oracle at every size).
         oracle: Oracle::Gated {
             max_vars: arjun.oracle_max_vars.weighted_projected.unwrap_or(u32::MAX),
             scale_mult: true,

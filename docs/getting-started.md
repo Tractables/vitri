@@ -232,8 +232,9 @@ function.
 ## Use your own problem
 
 Replace `choices.cnf` with your DIMACS formula and choose the
-[mode](preprocessing.md#choosing-a-mode). A larger `budget_ms` can give a
-better vtree. For tuning or supplying a decomposition, see
+[mode](preprocessing.md#choosing-a-mode). A larger `budget_ms` lets the
+portfolio try more candidates and leaves more room for Arjun and a learned
+vtree. For tuning or supplying a decomposition, see
 [vtree construction](vtrees.md); for embedding, see the
 [Rust worked example](https://docs.rs/vitri/latest/vitri/#a-worked-example).
 

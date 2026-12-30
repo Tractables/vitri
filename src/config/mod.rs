@@ -165,22 +165,31 @@ pub struct RunConfig {
     /// leaves construction the rest. Calling a half on its own makes that call
     /// the run.
     ///
-    /// This is both the hard-ish cutoff (the preprocessing stages and vtree
-    /// construction hand back what they have) and the SCALE that sub-budgets are
-    /// derived from — a bigger budget spends proportionally more on each phase,
-    /// so the same CNF can yield a different (better) vtree.
+    /// This is both the cutoff (preprocessing and vtree construction hand back
+    /// what they have when it expires) and the input that derives Arjun's share
+    /// ([`ArjunBudget::Derived`]), construction's wall share
+    /// ([`ConstructionBudget::Share`]), and the learned-tree allowance
+    /// ([`Self::model_order_percent`]). Per-candidate construction effort
+    /// (FlowCutter steps and iterations, bisection effort), the simplify
+    /// chain's phase budgets ([`Self::simplify`]), and [`Self::implicates_ms`]
+    /// stay fixed regardless of `budget_ms`.
     pub budget_ms: Option<u64>,
 
     /// An absolute deadline, for a caller whose budget started before this call
     /// (e.g. a driver that already spent time parsing). Takes precedence over
-    /// `budget_ms` as the cutoff; `budget_ms` still supplies the scale when both
-    /// are set. `None` = derive the deadline from `budget_ms`.
+    /// `budget_ms` as the cutoff; `budget_ms` still supplies the input for
+    /// derived shares when both are set. `None` = derive the deadline from
+    /// `budget_ms`.
     pub deadline: Option<Instant>,
 
-    /// The clock the simplify chain's budget decisions read: the wall clock by
-    /// default, or [`PreprocessClock::Deterministic`] for a caller that needs
-    /// the chain to decide the same way on any machine. Arjun and the
-    /// projection-preserving chain read the wall clock either way.
+    /// The clock that preprocessing and post-construction search budgets read:
+    /// the wall clock by default, or [`PreprocessClock::Deterministic`] for a
+    /// caller that needs decisions to be a function of the formula and config
+    /// rather than machine load. Drives the simplify chain, Arjun in all four
+    /// counting modes (`mc`, `wmc`, `pmc`, `pwmc`), [`Self::implicates_ms`],
+    /// and [`Self::model_order_percent`]. Only the post-Arjun projection tail
+    /// (strengthening and projected BVE) and the zero-weight refutation SAT
+    /// check read the wall clock either way.
     pub preprocess_clock: PreprocessClock,
 
     /// How much wall-clock time the Arjun stage may spend.
@@ -314,34 +323,38 @@ pub struct RunConfig {
     /// implies over its vtree, once the vtree is built, for the whole run;
     /// `None` (the default) skips the search. The clauses land on
     /// [`VtreeBuild::implied_clauses`](crate::component::VtreeBuild::implied_clauses)
-    /// and in each component's `implied` file;
+    /// and in each component's `implied` file (`implied.cnf` or
+    /// `components/compNNN.implied.cnf`);
     /// [`crate::component::implied_clauses`] runs the search on a build made
     /// without it. The allowance is read through
     /// [`Self::preprocess_clock`]: wall time clamped to the run's deadline, or
-    /// charged work under the deterministic clock. The search runs in every
-    /// mode; the clauses it emits leave every count unchanged.
+    /// charged work under the deterministic clock. The search also ends once a
+    /// fifth of the allowance passes with no new clause; under the
+    /// deterministic clock a search still finding clauses when the allowance
+    /// runs out goes on until that drought passes, up to twice the allowance;
+    /// past 2,000 ms it weighs more candidates in proportion. The search runs
+    /// in every mode; the clauses it emits leave every count unchanged.
     pub implicates_ms: Option<u64>,
 
     /// Percent of the run's budget ([`Self::budget_ms`]) a tree learned from
-    /// sampled models may spend: 10 by default, and `None` builds none. On each
-    /// component of more than 64 variables, the learned tree replaces the
-    /// portfolio's when its score on held-out models is lower by at least half
-    /// a bit and its largest count of variables in no clause wholly inside a
-    /// node is less than 5 above the portfolio tree's. Draws, repairs, readings and scores all come
-    /// out of the allowance, which components share in proportion to their
-    /// clauses; a component's share is cut to what its portfolio tree leaves to
-    /// gain, a time that grows with that tree's static widths, its build is
-    /// skipped when the expected cost from its variables and clauses does not
-    /// fit, and a component whose build runs out keeps the portfolio's tree.
-    /// A component's learned tree is built right after its portfolio tree, out
-    /// of the construction budget later components share, and a component
-    /// identical to an earlier one reuses the tree that one kept. Runs started
-    /// from clones of one config share one allowance
-    /// ([`Self::model_order_spent`]).
-    /// Read through [`Self::preprocess_clock`] and clamped to the run's
-    /// deadline. A learned tree needs a budget, the `portfolio` spec, one
-    /// candidate and an unprojected mode: where one is missing the default
-    /// builds none and any other percent is refused. The implied-clause search
+    /// sampled models may spend: 10 by default, and `None` builds none. On
+    /// large enough components, the learned tree replaces the portfolio's when
+    /// its score on held-out models improves by a clear margin without raising
+    /// its worst open-variable count beyond the adoption margin. Draws,
+    /// repairs, readings and scores all come out of the allowance, which
+    /// components share in proportion to their clauses; a component's share is
+    /// cut to what its portfolio tree leaves to gain, a time that grows with
+    /// that tree's static widths, its build is skipped when the expected cost
+    /// from its variables and clauses does not fit, and a component whose build
+    /// runs out keeps the portfolio's tree. A component's learned tree is built
+    /// right after its portfolio tree, out of the construction budget later
+    /// components share, and a component identical to an earlier one reuses the
+    /// tree that one kept. Runs started from clones of one config share one
+    /// allowance ([`Self::model_order_spent`]). Read through
+    /// [`Self::preprocess_clock`] and clamped to the run's deadline. A learned
+    /// tree needs a budget, the `portfolio` spec, one candidate and an
+    /// unprojected mode: where one is missing the default builds none and any
+    /// other percent is refused. The implied-clause search
     /// ([`Self::implicates_ms`]) runs on whichever tree is kept.
     pub model_order_percent: Option<u32>,
 
@@ -828,10 +841,11 @@ impl RunConfig {
             .or_else(|| self.budget_ms.map(|ms| now + Duration::from_millis(ms)))
     }
 
-    /// The budget the internal budget sites should scale their sub-budgets
-    /// from. Derived from `deadline` when `budget_ms` is unset, so a
-    /// deadline-only caller doesn't silently get *unbounded* sub-budget
-    /// defaults while its hard cutoff truncates them mid-phase.
+    /// The budget used to derive budget-dependent shares (Arjun's derived
+    /// share, construction's wall share, and [`Self::model_order_percent`]).
+    /// Derived from `deadline` when `budget_ms` is unset, so a deadline-only
+    /// caller does not silently get unbounded derived shares while its hard
+    /// cutoff stops phases mid-run.
     pub fn effective_budget_ms(&self, now: Instant) -> Option<u64> {
         self.budget_ms.or_else(|| {
             self.deadline
@@ -840,8 +854,8 @@ impl RunConfig {
     }
 
     /// This configuration with both budget fields resolved against `now`: the
-    /// instant the run must stop at, and the millisecond scale its sub-budgets
-    /// are derived from.
+    /// instant the run must stop at, and the millisecond budget from which its
+    /// budget-dependent shares are derived.
     ///
     /// A run is several phases, and they share one budget only if the instant
     /// it ends at is decided ONCE. Anchoring here and handing the result to
@@ -857,14 +871,6 @@ impl RunConfig {
     }
 }
 
-/// The pure half of the `VITRI_BUDGET_MS` read, so the values it accepts can be
-/// pinned without touching the process environment.
-///
-/// Anything that is not a `u64` — the empty string included — reads as unset and
-/// leaves the run unbounded. This is the one knob that tolerates a value it
-/// cannot read instead of refusing the run: it is a DEFAULT for a field the
-/// caller usually sets itself, so a stale export must not stop a run that never
-/// asked for a budget.
 /// [`RunConfig::implicates_ms`] from `VITRI_IMPLICATES_MS`, the one place it
 /// is read: unset or `0` is off.
 fn implicates_ms_from_env() -> Result<Option<u64>, VitriError> {
@@ -886,6 +892,14 @@ fn model_order_percent_from_env() -> Result<Option<u32>, VitriError> {
     Ok((percent > 0).then_some(percent))
 }
 
+/// The pure half of the `VITRI_BUDGET_MS` read, so the values it accepts can be
+/// pinned without touching the process environment.
+///
+/// Anything that is not a `u64` — the empty string included — reads as unset and
+/// leaves the run unbounded. This is the one knob that tolerates a value it
+/// cannot read instead of refusing the run: it is a DEFAULT for a field the
+/// caller usually sets itself, so a stale export must not stop a run that never
+/// asked for a budget.
 fn budget_hint_ms(raw: Option<&str>) -> Option<u64> {
     raw.and_then(|t| t.parse::<u64>().ok())
 }

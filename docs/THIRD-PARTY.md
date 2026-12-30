@@ -1,6 +1,6 @@
 # Third-party components
 
-`vitri` is Apache-2.0 (`LICENSE`). This file records every third-party component
+vitri is Apache-2.0 (`LICENSE`). This file records every third-party component
 that ships inside the crate or is linked into a build of it, and the licence each
 is used under. The BSD-2-Clause, BSL-1.0 and MIT licences below require their
 notices to be reproduced; the texts are at the end of this file.

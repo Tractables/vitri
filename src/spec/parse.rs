@@ -309,7 +309,7 @@ impl SpecParam {
         }
     }
 
-    /// The partition imbalance for the bisection family, hypergraph or primal.
+    /// The partition imbalance for `hypergraph-bisect`.
     pub(crate) fn imbalance(&self) -> f64 {
         match *self {
             SpecParam::Imbalance(v) => v,

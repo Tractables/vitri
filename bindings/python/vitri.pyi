@@ -2,6 +2,20 @@ import os
 from typing import Any
 
 __version__: str
+__all__ = [
+    "ConfigError",
+    "ConstructionError",
+    "EnvError",
+    "InputError",
+    "IoError",
+    "MismatchError",
+    "Result",
+    "SpecError",
+    "VitriError",
+    "__version__",
+    "capabilities",
+    "prepare",
+]
 
 class VitriError(Exception): ...
 class ConfigError(VitriError): ...

@@ -499,7 +499,7 @@ fn margin_from_value(raw: Option<&str>, ranker_on: bool) -> Result<Option<f64>, 
             format!(
                 "requires a ranker: it narrows the field the ranker chooses from, and under \
                  {AGG_VAR}={COST_ONLY} the cost picks alone. Unset {MARGIN_VAR}, or set {AGG_VAR} \
-                 to a ranker."
+                 to a ranker"
             ),
         ));
     }

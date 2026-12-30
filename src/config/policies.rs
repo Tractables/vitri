@@ -126,21 +126,26 @@ pub struct DvePolicy {
     pub budget_ms: u64,
 }
 
-/// Which clock the simplify chain's budget decisions read.
+/// Which clock preprocessing and post-construction search budgets read.
 ///
 /// Wall-clock mode preserves the ordinary deadline and terminator behavior.
 /// Deterministic mode converts the same millisecond policies to charged work,
-/// making the simplify chain's decisions a function of the formula and this
-/// configuration rather than of machine load. The run's
-/// [`deadline`](crate::RunConfig::deadline) stays a hard stop in both modes:
-/// under the deterministic clock it is a backstop for a chain whose charged
-/// work falls behind its wall time. A chain the backstop stops says so in
-/// [`PreprocessDecisionTrace::backstop_reached`], and its decisions may then
-/// differ from run to run; each phase it ended says so in
-/// [`PreprocessPhaseTrace::wall_capped`]. The Arjun stage counts its solvers'
-/// work instead of time, with the same deadline as its backstop. The
-/// projection-preserving chain reads the wall clock in either mode. The policy is per run: vitri never reads an
-/// embedding application's environment to select it.
+/// making the simplify chain, Arjun across all four counting modes (`mc`,
+/// `wmc`, `pmc`, `pwmc`), implied-clause search
+/// ([`RunConfig::implicates_ms`](crate::RunConfig::implicates_ms)), and
+/// learned-tree search
+/// ([`RunConfig::model_order_percent`](crate::RunConfig::model_order_percent))
+/// decide as a function of the formula and this configuration rather than of
+/// machine load. The run's [`deadline`](crate::RunConfig::deadline) stays a
+/// hard stop in both modes: under the deterministic clock it is a backstop
+/// when charged work falls behind wall time. A simplify chain the backstop
+/// stops says so in [`PreprocessDecisionTrace::backstop_reached`], and its
+/// decisions may then differ from run to run; each phase it ended says so in
+/// [`PreprocessPhaseTrace::wall_capped`]. Arjun counts its solvers' work with
+/// the same deadline as its backstop. Only the post-Arjun projection tail
+/// (strengthening and projected BVE) and the zero-weight refutation SAT check
+/// read the wall clock in either mode. The policy is per run: vitri never
+/// reads an embedding application's environment to select it.
 ///
 /// [`PreprocessDecisionTrace::backstop_reached`]: crate::bundle::PreprocessDecisionTrace::backstop_reached
 /// [`PreprocessPhaseTrace::wall_capped`]: crate::bundle::PreprocessPhaseTrace::wall_capped

@@ -44,29 +44,15 @@ pub(crate) struct ScoredCandidate {
 /// it is bounded by the first one's decomposition time
 /// ([`RunState::fc_time_cap_ms`]).
 ///
-/// Calibrated under `--mode compile` at a two-minute run, on the reductions
-/// of the 2020-2026 Model Counting Competition track-1 instances: the 36 whose
-/// portfolio build took ten seconds or more, and 125 whose build took three
-/// to ten. On 13 of the 36 the second FlowCutter build ran longer than the
-/// first, and it won none of those 13. Under the bound construction took less
-/// time on the slow builds, every instance compiled as before, and none of
-/// the 125 changed its pick. The floor keeps a first decomposition found in
-/// milliseconds from cutting the other view off before it has found one of
-/// its own.
+/// Keeps a fast first decomposition from cutting the other view off before it
+/// has found one of its own.
 pub(crate) const LATER_FLOWCUTTER_MIN_MS: i64 = 1_000;
 
 /// The least wall budget, in ms, a goatd build is given when its fair share is
 /// larger ([`RunState::goatd_budget_ms`]).
 ///
-/// Calibrated under `--mode compile` at a two-minute run, on the reductions
-/// of the 2020-2026 Model Counting Competition track-1 instances: the 36 whose
-/// portfolio build took ten seconds or more, and 125 whose build took three
-/// to ten. At this floor every instance compiled as before; four of the 36
-/// changed their pick, and none of the 125 did. At half of it, measured with
-/// the bound on the second FlowCutter view, three of the 125, all sharing one
-/// component, no longer compiled: with less search goatd returned a tree that
-/// ran out of time, where the one it returned before ran out of memory and the
-/// compiler's retry on another construction finished.
+/// Prevents a tight fair-share cap from starving goatd's refinement pass when
+/// enough run budget remains.
 pub(crate) const GOATD_BUDGET_FLOOR_MS: i64 = 12_000;
 
 /// What the build has produced so far: the running selection accumulators,
@@ -268,8 +254,8 @@ fn score_candidate(
 /// clock advances with the work charged rather than with the wall, so a bound
 /// expressed through this function is a bound on what the build DOES; without
 /// one it is `start.elapsed()` and the bound is the wall it always was. Every
-/// portfolio bound that decides how hard the search tries — the projected
-/// FlowCutter cap, the behind-schedule latch — is measured with it, so all
+/// portfolio bound that decides how hard the search tries — the later-FlowCutter
+/// cap, the behind-schedule latch — is measured with it, so all
 /// of them change currency together and none can be left reading the other
 /// clock.
 pub(crate) fn work_ms_since(start: std::time::Instant) -> u64 {

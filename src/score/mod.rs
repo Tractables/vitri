@@ -24,9 +24,10 @@ use crate::vtree::{Vtree, VtreeIdx};
 use rustc_hash::FxHashMap;
 
 pub(crate) mod agg;
-/// A formula's shape, which structure-sensitive selection reads. Defined in
-/// [`crate::cnf`], beside the statistics it is made of, and named here because
-/// selection is what consults it.
+/// Whole-formula shape statistics (clause-width and occurrence dispersion,
+/// and `coloring_like`). Defined in [`crate::cnf`] beside the statistics it
+/// is made of, and re-exported here for callers inspecting structure metrics
+/// alongside vtree scores.
 pub use crate::cnf::StructureProfile;
 pub use agg::DEFAULT_MARGIN;
 mod memo;

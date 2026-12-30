@@ -60,9 +60,8 @@ pub fn elimination_spec_names() -> impl Iterator<Item = &'static str> {
 }
 
 /// Every `--vtree` spec name that builds the tree from a decomposition — or a
-/// partition — of a graph view of the CNF, in grammar order. These are the
-/// constructions the portfolio chooses among, each also nameable on its own,
-/// and each taking the parameters its family accepts.
+/// partition — of a graph view of the CNF, in grammar order, each nameable on
+/// its own and taking the parameters its family accepts.
 ///
 /// `portfolio` itself, the force-directed embedding and the numbering-only
 /// baselines are not among them; neither are the single elimination orders,
@@ -96,8 +95,8 @@ pub fn standalone_spec_names() -> impl Iterator<Item = &'static str> {
 pub struct SelectionRecord {
     /// The `--vtree` spec that rebuilds this vtree. Under a portfolio spec it
     /// is the winning candidate, spelled with the parameter it was built at
-    /// (`hypergraph-bisect:imbalance=0.40`, not the bare family, whose default
-    /// imbalance is a different tree); `minfill-primal` for a component small
+    /// when parameterized (`goatd-incidence:candidate=N`, not the bare family,
+    /// which picks candidate 0); `minfill-primal` for a component small
     /// enough to be built that way whatever the spec
     /// ([`ComponentPolicy::Split`](crate::config::ComponentPolicy::Split)); and
     /// for any other spec, the base the caller asked for, who already holds the

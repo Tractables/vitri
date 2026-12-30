@@ -1,6 +1,6 @@
 # Environment variables
 
-Every run-time knob `vitri` reads is named `VITRI_*`; the build-time variables
+Every run-time knob vitri reads is named `VITRI_*`; the build-time variables
 are in [`building.md`](building.md#build-time-variables). None is required:
 unset, each one takes the default in the tables below, and the default column is
 the production configuration — the `vitri` binary with no variables set and
@@ -34,13 +34,13 @@ the run unbounded, as if unset.
 
 | variable | what it tunes | value | default |
 |---|---|---|---|
-| `VITRI_BUDGET_MS` | wall-clock hint for the whole run, from which every internal sub-budget is scaled. The default for `RunConfig::budget_ms`; `--budget-ms`, or setting the field, overrides it. **Tolerant** | milliseconds | unset — unbounded |
+| `VITRI_BUDGET_MS` | default for `RunConfig::budget_ms`: wall-clock hint for the whole run, setting the run cutoff and deriving Arjun's share, construction's wall share, and the learned-tree allowance (`--budget-ms` or setting the field overrides it). **Tolerant** | milliseconds | unset — unbounded |
 
 ## Implied clauses
 
 | variable | what it tunes | value | default |
 |---|---|---|---|
-| `VITRI_IMPLICATES_MS` | `RunConfig::implicates_ms`: allowance for finding clauses each component implies over its vtree, written beside the component as `implied.cnf` or `components/compNNN.implied.cnf`; the search also ends once a fifth of it passes with no new clause; under the deterministic clock a search still finding clauses when the allowance runs out goes on until that happens, up to twice the allowance; past 2,000 ms it weighs more candidates in proportion | milliseconds; `0` is off | unset — off |
+| `VITRI_IMPLICATES_MS` | `RunConfig::implicates_ms`: allowance for finding clauses each component implies over its vtree, written beside the component as `implied.cnf` or `components/compNNN.implied.cnf` | milliseconds; `0` is off | unset — off |
 | `VITRI_MODEL_ORDER_PERCENT` | `RunConfig::model_order_percent`: share of the run's budget for a tree learned from sampled models, which replaces the portfolio's tree on a component where it scores better; built only where the portfolio's tree leaves time to gain and the build fits, and shared by runs from clones of one config | percent, `1` to `100`; `0` is off | `10` |
 
 ## Vtree construction

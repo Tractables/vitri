@@ -250,8 +250,8 @@ pub(crate) enum VtreeBase {
     /// variable order, both drawn from a fixed seed, so it is reproducible.
     /// Takes no parameter.
     Random,
-    /// Matches `portfolio`: the catalog of FlowCutter, goatd, force-embedding
-    /// and bisection candidates, keeping the best-scoring one.
+    /// Matches `portfolio`: the catalog of FlowCutter, goatd, and
+    /// force-embedding candidates, keeping the best-scoring one.
     Portfolio,
     /// Matches `goatd-primal` and `goatd-incidence`: a scheduled, selected
     /// tree-decomposition-to-vtree construction, run on the graph view the base
