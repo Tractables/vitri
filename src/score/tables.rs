@@ -639,8 +639,9 @@ pub(super) struct Tables {
     /// the part of the overlap both can account for.
     boundaries: BoundaryTables,
     /// The split and cut quantities, `None` when no column the model reads
-    /// comes from either group.
-    cut: Option<CutTables>,
+    /// comes from either group. Boxed so the `None` case keeps `Tables` small
+    /// and never exposes an uninitialized `has_split` byte to speculative loads.
+    cut: Option<Box<CutTables>>,
 }
 
 impl Tables {
@@ -683,7 +684,7 @@ impl Tables {
             if cut {
                 tables.fill_cut(vtree, formula, &layout, &subtree.leaves, &cross);
             }
-            tables
+            Box::new(tables)
         });
         Tables {
             layout,
@@ -710,7 +711,7 @@ impl Tables {
     /// The split and cut tables, which are built whenever a column reads one.
     fn cut(&self) -> &CutTables {
         self.cut
-            .as_ref()
+            .as_deref()
             .expect("the split and cut tables are built when a model reads one of their columns")
     }
 
@@ -737,7 +738,7 @@ impl Tables {
             depth: &self.depth,
             density_total: self
                 .cut
-                .as_ref()
+                .as_deref()
                 .filter(|cut| cut.has_split)
                 .map(|cut| cut.density_total.as_slice()),
         }
