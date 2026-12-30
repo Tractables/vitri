@@ -4,8 +4,10 @@ name: Docs
 # Pages: the page at the site root, the rustdoc at the paths it always had.
 #
 # A push to main, which is how a pull request merges, builds the site and
-# publishes it, so Pages serves the default branch. The nightly run only builds,
-# and a manual run publishes when `publish` is ticked. The documentation build
+# publishes it, so Pages serves the default branch. A pull request that changes
+# the documentation or the browser page runs the build and site assembly without
+# deploying. The nightly run only builds, and a manual run publishes when
+# `publish` is ticked. The documentation build
 # needs none of the C++ toolchain the CI job installs: the build script returns
 # early when `DOCS_RS` is set, and rustdoc type-checks the crate without ever
 # linking it, so the vendored Arjun stack and the FlowCutter goatd compiles are
@@ -19,6 +21,15 @@ name: Docs
 on:
   push:
     branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - "docs/**"
+      - "src/**"
+      - "bindings/wasm/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/docs.yml"
   schedule:
     - cron: "0 9 * * *"
   workflow_dispatch:
@@ -32,18 +43,15 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# What the Pages deployment flow requires: an OIDC token to claim the
-# deployment, and one in-flight run per site. A run in progress is not
-# cancelled, so a deployment already under way finishes; a newer run waits for
-# it and replaces any older one still waiting.
+# Read-only by default; only the deploy job requests Pages write and OIDC
+# permissions. Pull requests cancel superseded runs in their own group so they
+# never block or evict the `pages` deployment group.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('{0}-{1}', github.workflow, github.event.pull_request.number) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   module:
@@ -99,7 +107,8 @@ jobs:
           fi
           grep -q "from \"\./vtree.js?v=$GITHUB_SHA\"" "$site/app.js"
 
-      - uses: actions/upload-pages-artifact@v5
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v5
         with:
           path: target/site
 
@@ -107,6 +116,10 @@ jobs:
     needs: build
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

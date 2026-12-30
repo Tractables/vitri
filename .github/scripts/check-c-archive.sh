@@ -91,33 +91,63 @@ cc -std=c99 "$root/examples/prepare.c" $flags -Wl,-rpath,"$root/lib" -o "$work/b
 c++ -std=c++17 "$root/examples/prepare.cpp" $flags -Wl,-rpath,"$root/lib" -o "$work/bin/prepare-cpp" ||
   fail "building examples/prepare.cpp"
 
-# Runs inside a container too, so it uses nothing but sh.
-run='
-for program in "$1"/bin/prepare-c "$1"/bin/prepare-cpp; do
-  out=$(mktemp -d)/bundle
-  "$program" "$2/example.cnf" "$out" > /dev/null || { echo "FAIL: $program on example.cnf" >&2; exit 1; }
-  for file in reduced.cnf preprocess.json vtree.vtree; do
-    [ -s "$out/$file" ] || { echo "FAIL: $program wrote no $file" >&2; exit 1; }
-  done
-  echo "ok: $program wrote a bundle"
-done
-'
+# Runs inside a container too, so it uses nothing but sh and base-system tools
+# (ldd, awk, readlink, mktemp). Writing it into $work mounts it alongside the
+# extracted archive and avoids nested quoting.
+cat > "$work/check.sh" <<'EOF'
+#!/bin/sh
+set -eu
+work=$1
+root=$2
 
-for program in prepare-c prepare-cpp; do
-  deps=$(ldd "$work/bin/$program") || fail "ldd cannot read $program"
+clean() {
+  env -i PATH=/usr/bin:/bin HOME=/tmp "$@"
+}
+
+# shellcheck disable=SC1091
+echo "system: $(. /etc/os-release && echo "$PRETTY_NAME"), $(clean ldd --version | head -n 1)"
+system_copies=$(/sbin/ldconfig -p 2> /dev/null | grep -E 'libgmp|libmpfr' || true)
+echo "GMP/MPFR in the system library cache: ${system_copies:-none}"
+
+for program in "$work"/bin/prepare-c "$work"/bin/prepare-cpp; do
+  deps=$(clean ldd "$program") || { echo "FAIL: ldd cannot read $program" >&2; exit 1; }
   echo "$deps"
-  for lib in "$library" "$root"/lib/libgmp*; do
+  case $deps in
+    *"not found"*) echo "FAIL: $program needs a library this system does not have" >&2; exit 1 ;;
+  esac
+  for lib in "$root"/lib/libvitri_c.so "$root"/lib/libgmp*; do
     soname=$(basename "$lib")
     loaded=$(echo "$deps" | awk -v soname="$soname" '$1 == soname && $2 == "=>" { print $3 }')
-    [ "$(readlink -f "$loaded")" = "$(readlink -f "$lib")" ] ||
-      fail "$program loads $soname from '$loaded', not from the archive"
+    [ -n "$loaded" ] || { echo "FAIL: $program does not load lib/$soname" >&2; exit 1; }
+    [ "$(readlink -f "$loaded")" = "$(readlink -f "$lib")" ] || {
+      echo "FAIL: $program loads $soname from '$loaded', not from the archive" >&2
+      exit 1
+    }
   done
+  tmp_out=$(mktemp -d)
+  out="$tmp_out/bundle"
+  clean "$program" "$root/example.cnf" "$out" > /dev/null || {
+    rm -rf "$tmp_out"
+    echo "FAIL: $program on example.cnf" >&2
+    exit 1
+  }
+  for file in reduced.cnf preprocess.json vtree.vtree; do
+    [ -s "$out/$file" ] || {
+      rm -rf "$tmp_out"
+      echo "FAIL: $program wrote no $file" >&2
+      exit 1
+    }
+  done
+  rm -rf "$tmp_out"
+  echo "ok: $program wrote a bundle"
 done
-sh -c "$run" sh "$work" "$root"
+EOF
+
+sh "$work/check.sh" "$work" "$root"
 
 for image; do
   echo "running the examples in a new $image container"
-  docker run --rm --network none -v "$work:$work:ro" "$image" /bin/sh -c "$run" sh "$work" "$root" ||
+  docker run --rm --network none -v "$work:$work:ro" "$image" /bin/sh "$work/check.sh" "$work" "$root" ||
     fail "the examples in $image"
 done
 echo "ok: $archive builds and runs"

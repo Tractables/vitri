@@ -4,6 +4,11 @@ Every construction family and several `--vtree` parameters, run on one
 competition formula before and after [`--mode mc`](preprocessing.md)
 preprocessing. `vitri --help` lists every parameter's values and defaults.
 
+*Recorded 2026-10-24 (commit `ccb901a`, shipped in vitri 0.4.0). Default
+`flowcutter-*` constructions moved from wall-time budgets to fixed step and
+iteration bounds after 0.4.0, so runs on later revisions can produce different
+scores and times.*
+
 `vitri --mode mc` preprocesses this formula and builds its vtree in 738 ms; the vtree's `cost` is 39.07.
 The same construction without preprocessing takes 11.8 s, and its vtree's `cost` is 96.48.
 

@@ -21,7 +21,16 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "vendor/**"
+      - "docs/building.md"
+      - "docs/example.cnf"
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always

@@ -18,7 +18,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  TAG: ${{ github.event.release.tag_name || '' }}
+  TAG: ${{ github.event.release.tag_name || (startsWith(inputs.ref, 'refs/tags/') && inputs.ref) || (startsWith(inputs.ref, 'v') && inputs.ref) || '' }}
 
 permissions:
   id-token: write
@@ -33,7 +33,14 @@ jobs:
           ref: ${{ inputs.ref || github.event.release.tag_name }}
 
       - name: Check that the manifests and tag name one version
-        run: python3 .github/scripts/check-versions.py ${TAG:+"$TAG"}
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          tag=${TAG#refs/tags/}
+          if [ -z "$tag" ] && [ -n "$REF" ] && git show-ref --verify --quiet "refs/tags/$REF"; then
+            tag=$REF
+          fi
+          python3 .github/scripts/check-versions.py ${tag:+"$tag"}
 
       - uses: ./.github/actions/install-prereqs
 
