@@ -18,6 +18,37 @@ use crate::decompose::sampled_width::{ClauseList, Widths};
 /// Units of static width worth one bit of sampled width in `s`.
 const WIDTH_PER_BIT: f64 = 8.0;
 
+/// Walk every internal node of `tree` other than the root, computing its static
+/// width `w0` and summing `term(inside, w0)` into `log2 Σ term + W / 8` and `W`.
+fn walk_static(
+    tree: &Tree,
+    clauses: &ClauseList,
+    mut term: impl FnMut(&[bool], usize) -> Option<f64>,
+) -> Option<(f64, usize)> {
+    let n = tree.order.len();
+    let mut inside = vec![false; n];
+    let mut side = vec![0u8; n];
+    let root = tree.kids.len() - 1;
+    let (mut total, mut widest) = (0.0f64, 0usize);
+    for (v, kids) in tree.kids.iter().enumerate() {
+        if kids.is_none() || v == root {
+            continue;
+        }
+        let (lo, hi) = tree.run[v];
+        inside.fill(false);
+        for &x in &tree.order[lo as usize..hi as usize] {
+            inside[x] = true;
+        }
+        let w0 = static_width(clauses, &inside, &mut side);
+        total += term(&inside, w0)?;
+        widest = widest.max(w0);
+    }
+    Some((
+        total.max(1.0).log2() + widest as f64 / WIDTH_PER_BIT,
+        widest,
+    ))
+}
+
 /// `s` of `tree` from the held-out `widths`, or none when the allowance runs
 /// out first.
 pub(super) fn static_score(
@@ -26,26 +57,12 @@ pub(super) fn static_score(
     widths: &mut Widths<'_>,
     spend: &mut Spend,
 ) -> Option<f64> {
-    let n = tree.order.len();
-    let mut inside = vec![false; n];
-    let mut side = vec![0u8; n];
-    let root = tree.kids.len() - 1;
-    let (mut total, mut widest) = (0.0f64, 0usize);
-    for (v, kids) in tree.kids.iter().enumerate() {
-        if kids.is_none() || v == root {
-            continue;
-        }
-        let (lo, hi) = tree.run[v];
-        inside.iter_mut().for_each(|b| *b = false);
-        for &x in &tree.order[lo as usize..hi as usize] {
-            inside[x] = true;
-        }
-        let w0 = static_width(clauses, &inside, &mut side);
+    walk_static(tree, clauses, |inside, w0| {
         let rho = if w0 == 0 {
             0.0
         } else {
             let before = widths.measured();
-            let r = widths.width(&inside);
+            let r = widths.width(inside);
             let new = widths.measured() - before;
             spend.charge_cuts(new, clauses, widths.sample());
             spend.stages.cuts[2] += new;
@@ -54,40 +71,19 @@ pub(super) fn static_score(
             }
             r.min(w0 as f64)
         };
-        total += rho.exp2();
-        widest = widest.max(w0);
-    }
-    Some(total.max(1.0).log2() + widest as f64 / WIDTH_PER_BIT)
+        Some(rho.exp2())
+    })
+    .map(|(s, _)| s)
 }
 
 /// `s` of `tree` with every width at its cap and needing no draw,
 /// `log2 Σ 2^w0(v) + W / 8` over the internal nodes but the root of nonzero
 /// width; and `W`.
 pub(super) fn static_bound(tree: &Tree, clauses: &ClauseList) -> (f64, usize) {
-    let n = tree.order.len();
-    let mut inside = vec![false; n];
-    let mut side = vec![0u8; n];
-    let root = tree.kids.len() - 1;
-    let (mut total, mut widest) = (0.0f64, 0usize);
-    for (v, kids) in tree.kids.iter().enumerate() {
-        if kids.is_none() || v == root {
-            continue;
-        }
-        let (lo, hi) = tree.run[v];
-        inside.iter_mut().for_each(|b| *b = false);
-        for &x in &tree.order[lo as usize..hi as usize] {
-            inside[x] = true;
-        }
-        let w0 = static_width(clauses, &inside, &mut side);
-        if w0 > 0 {
-            total += (w0 as f64).exp2();
-        }
-        widest = widest.max(w0);
-    }
-    (
-        total.max(1.0).log2() + widest as f64 / WIDTH_PER_BIT,
-        widest,
-    )
+    walk_static(tree, clauses, |_, w0| {
+        Some(if w0 > 0 { (w0 as f64).exp2() } else { 0.0 })
+    })
+    .expect("static_bound closure never returns None")
 }
 
 /// The static width of the cut with `inside` the inside variables; `side` is

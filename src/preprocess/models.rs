@@ -118,12 +118,7 @@ fn solver_for(formula: &CnfFormula, options: &[(&CStr, i32)]) -> Option<CaDiCal>
         );
     }
     solver.reserve(formula.num_vars() as i32);
-    for clause in formula.clauses() {
-        for lit in &clause.literals {
-            solver.add(lit.to_dimacs());
-        }
-        solver.add(0);
-    }
+    solver.add_formula(formula);
     Some(solver)
 }
 
@@ -229,8 +224,6 @@ pub(crate) struct Repairs {
     pub ran_out: bool,
     /// What the repairs spent, in the clock's currency.
     pub spent: Duration,
-    /// Solver calls made, the first call of each pair among them.
-    pub calls: u64,
 }
 
 /// A CaDiCaL session that finds, for each `(model, var)` pair, a minimal set
@@ -288,7 +281,6 @@ impl<'a> RepairSession<'a> {
             found: Vec::with_capacity(pairs.len()),
             ran_out: false,
             spent: Duration::ZERO,
-            calls: 0,
         };
         let mut spend = Spend::new(allowance, CHARGED_AS);
         for &(row, u) in pairs {
@@ -330,7 +322,6 @@ impl<'a> RepairSession<'a> {
             }
         }
         out.spent = spend.used();
-        out.calls = spend.calls;
         out
     }
 }

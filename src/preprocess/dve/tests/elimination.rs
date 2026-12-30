@@ -222,3 +222,18 @@ fn elim_vars_eliminates_non_rb_when_formula_fits_after_prior_elims() {
         elim_ids,
     );
 }
+
+#[test]
+fn dual_layout_rejects_auxiliary_ids_past_i32_max() {
+    let max = i32::MAX as usize;
+    let exact = DualLayout::new(max - 2, 1).expect("num_vars + 2*nc == i32::MAX fits");
+    assert_eq!(exact.primed_dimacs(0), i32::MAX - 1);
+    assert_eq!(exact.indicator_dimacs(0), i32::MAX);
+    assert_eq!(exact.total_vars(), i32::MAX);
+
+    assert!(DualLayout::new(max - 1, 1).is_none());
+    assert!(DualLayout::new(max, 1).is_none());
+    assert!(DualLayout::new(usize::MAX, 1).is_none());
+    assert!(DualLayout::new(0, usize::MAX / 2 + 1).is_none());
+    assert!(build_dual_cnf_with_indicators(&[], max, &[0]).is_none());
+}

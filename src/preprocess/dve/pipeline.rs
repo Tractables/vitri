@@ -523,13 +523,10 @@ impl<'a> DveRun<'a> {
         }
 
         let (result_formula, renumbering) = if keep_original_vars {
-            // Even though IDs aren't renumbered here, the adaptive vtree mode may
-            // still switch to vtree-post and needs this renumbering then.
-            let renumbering = Renumber::keeping(num_vars, |v| !fates[v.idx()].eliminated());
-            let formula = CnfFormula::from_parts(num_vars as u32, clauses);
-            (formula, renumbering)
+            (CnfFormula::from_parts(num_vars as u32, clauses), None)
         } else {
-            renumber_formula(&fates, num_vars, clauses)
+            let (formula, renumbering) = renumber_formula(&fates, num_vars, clauses);
+            (formula, Some(renumbering))
         };
 
         // Keeping the original ids leaves one variable count to report rather
@@ -551,7 +548,7 @@ impl<'a> DveRun<'a> {
 
         let result = DveResult {
             formula: Cow::Owned(result_formula),
-            renumbering: Some(renumbering),
+            renumbering,
             fates,
             elapsed_ms: start.elapsed().as_millis() as u64,
             equivalence_free: false,

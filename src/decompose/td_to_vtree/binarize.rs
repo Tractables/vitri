@@ -16,27 +16,24 @@
 //! value names the new subtree's root.
 
 use crate::cnf::CnfFormula;
-use crate::decompose::BisectionMemo;
+use crate::decompose::{BisectionMemo, TreeDecomposition};
 use crate::vtree::{VtreeArena, VtreeIdx};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::super::td_parse::ClausePinScanner;
+#[cfg(test)]
+pub(super) use super::super::td_parse::clause_occurrences;
 
 /// Where the hypergraph binarization reads its clauses from, kept for a whole
-/// reading: the formula, the clauses each variable occurs in, and a table of
-/// which item covers each variable that one call fills and clears again.
-///
-/// A bag's items cover only the variables below it, so the clauses that can
-/// join two of its items are the ones those variables occur in. Reading them
-/// through the occurrence lists rather than the whole formula is what keeps a
-/// deep bag's call proportional to its own subtree.
+/// reading: the occurrence-indexed pin scanner, canonical hyperedge
+/// deduplication scratch, and the shared bisection memo.
 pub(super) struct HyperedgeSource<'a> {
-    formula: &'a CnfFormula,
-    /// Clause indices each variable occurs in, ascending.
-    occurrences: &'a [Vec<u32>],
-    /// The item covering each variable, `u32::MAX` for one no item covers.
-    /// Every entry is `u32::MAX` between calls.
-    var_to_item: Vec<u32>,
-    /// The clauses one call reads, gathered from the occurrence lists.
-    clauses: Vec<u32>,
+    scanner: ClausePinScanner<'a>,
+    pairs: FxHashMap<u64, u32>,
+    pairs_sorted: Vec<(u32, u32, u32)>,
+    multi: FxHashMap<Vec<u32>, u32>,
+    multi_sorted: Vec<(Vec<u32>, u32)>,
+    key_buf: Vec<u32>,
     /// Where bisections are kept between calls.
     bisections: &'a BisectionMemo,
 }
@@ -50,25 +47,14 @@ impl<'a> HyperedgeSource<'a> {
         bisections: &'a BisectionMemo,
     ) -> Self {
         HyperedgeSource {
-            formula,
-            occurrences,
-            var_to_item: vec![u32::MAX; formula.num_vars() as usize],
-            clauses: Vec::new(),
+            scanner: ClausePinScanner::new(formula, occurrences),
+            pairs: FxHashMap::default(),
+            pairs_sorted: Vec::new(),
+            multi: FxHashMap::default(),
+            multi_sorted: Vec::new(),
+            key_buf: Vec::new(),
             bisections,
         }
-    }
-
-    /// The balanced bisection of `hyperedges` over `num_vertices` items, from
-    /// the memo.
-    fn bisect(&self, num_vertices: usize, hyperedges: Vec<Vec<u32>>) -> Vec<u8> {
-        let dials = super::super::BisectDials {
-            imbalance: super::super::IMBALANCE_BALANCED,
-            base_seed: 0,
-            deadline: None,
-        };
-        self.bisections
-            .bisect(num_vertices, hyperedges, dials)
-            .expect("internally built hypergraph bisection input is valid")
     }
 
     /// The hyperedges joining the items `members` names, as positions in
@@ -77,76 +63,85 @@ impl<'a> HyperedgeSource<'a> {
     ///
     /// A variable listed by two items lands on the later one; the callers pass
     /// disjoint sets, so that does not arise.
-    pub(super) fn hyperedges(
+    #[cfg(test)]
+    pub(super) fn hyperedges<S: AsRef<[u32]>>(
         &mut self,
         members: &[usize],
-        item_vars: &[Vec<u32>],
+        item_vars: &[S],
     ) -> Vec<Vec<u32>> {
-        let covered = |v: u32| (v as usize) < self.occurrences.len();
-        let mut occurring = 0usize;
-        for (position, &member) in members.iter().enumerate() {
-            for &v in item_vars[member].iter().filter(|&&v| covered(v)) {
-                self.var_to_item[v as usize] = position as u32;
-                occurring += self.occurrences[v as usize].len();
-            }
-        }
-        // The clauses to read, in ascending order. Gathering and sorting the
-        // occurrences costs more than a pass over the formula once they are a
-        // large share of it, and the pass reads every clause they would.
-        let all_clauses = self.formula.clauses().len();
-        self.clauses.clear();
-        if occurring.saturating_mul(4) >= all_clauses {
-            self.clauses.extend(0..all_clauses as u32);
-        } else {
-            for &member in members {
-                for &v in item_vars[member].iter().filter(|&&v| covered(v)) {
-                    self.clauses
-                        .extend_from_slice(&self.occurrences[v as usize]);
-                }
-            }
-            self.clauses.sort_unstable();
-            self.clauses.dedup();
-        }
         let mut hyperedges: Vec<Vec<u32>> = Vec::new();
-        for &c in &self.clauses {
-            let mut pins: Vec<u32> = Vec::new();
-            for lit in &self.formula.clauses()[c as usize].literals {
-                let v = lit.var.idx();
-                if v < self.var_to_item.len() && self.var_to_item[v] != u32::MAX {
-                    let item = self.var_to_item[v];
-                    if !pins.contains(&item) {
-                        pins.push(item);
-                    }
-                }
-            }
-            if pins.len() >= 2 {
+        self.scanner
+            .for_each_item_clause(members, item_vars, |pins| {
                 pins.sort_unstable();
-                hyperedges.push(pins);
-            }
-        }
-        for &member in members {
-            for &v in item_vars[member].iter().filter(|&&v| covered(v)) {
-                self.var_to_item[v as usize] = u32::MAX;
-            }
-        }
+                hyperedges.push(pins.clone());
+            });
         hyperedges
     }
-}
 
-/// The clauses each variable of `formula` occurs in, ascending, indexed by
-/// variable. A clause naming a variable twice is listed once for it.
-pub(super) fn clause_occurrences(formula: &CnfFormula) -> Vec<Vec<u32>> {
-    let mut occurrences: Vec<Vec<u32>> = vec![Vec::new(); formula.num_vars() as usize];
-    for (c, clause) in formula.clauses().iter().enumerate() {
-        for lit in &clause.literals {
-            if let Some(list) = occurrences.get_mut(lit.var.idx())
-                && list.last() != Some(&(c as u32))
-            {
-                list.push(c as u32);
-            }
+    /// Bisect `members` using the clauses joining them, merging identical
+    /// pin-sets before hitting [`BisectionMemo`]. Returns `None` when no clause
+    /// touches two or more items.
+    fn bisect_items<S: AsRef<[u32]>>(
+        &mut self,
+        members: &[usize],
+        item_vars: &[S],
+    ) -> Option<Vec<u8>> {
+        self.pairs.clear();
+        self.multi.clear();
+        let pairs = &mut self.pairs;
+        let multi = &mut self.multi;
+        self.scanner
+            .for_each_item_clause(members, item_vars, |pins| {
+                if pins.len() == 2 {
+                    let (a, b) = if pins[0] < pins[1] {
+                        (pins[0], pins[1])
+                    } else {
+                        (pins[1], pins[0])
+                    };
+                    let key = (u64::from(a) << 32) | u64::from(b);
+                    *pairs.entry(key).or_insert(0) += 1;
+                } else {
+                    pins.sort_unstable();
+                    if let Some(weight) = multi.get_mut(pins.as_slice()) {
+                        *weight += 1;
+                    } else {
+                        multi.insert(pins.clone(), 1);
+                    }
+                }
+            });
+        if self.pairs.is_empty() && self.multi.is_empty() {
+            return None;
         }
+        self.pairs_sorted.clear();
+        self.pairs_sorted.extend(
+            self.pairs
+                .drain()
+                .map(|(key, weight)| ((key >> 32) as u32, key as u32, weight)),
+        );
+        self.pairs_sorted.sort_unstable_by_key(|&(a, b, _)| (a, b));
+
+        self.multi_sorted.clear();
+        self.multi_sorted.extend(self.multi.drain());
+        self.multi_sorted.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+
+        let dials = super::super::BisectDials {
+            imbalance: super::super::IMBALANCE_BALANCED,
+            base_seed: 0,
+            deadline: None,
+        };
+        let part = self
+            .bisections
+            .bisect_canonical_weighted(
+                members.len(),
+                &self.pairs_sorted,
+                &self.multi_sorted,
+                dials,
+                &mut self.key_buf,
+            )
+            .expect("internally built hypergraph bisection input is valid");
+        self.multi_sorted.clear();
+        Some(part)
     }
-    occurrences
 }
 
 /// Greedy-gain bisection of `members`, which index `weights`: for each member,
@@ -199,10 +194,13 @@ fn greedy_gain_bisect(members: &[usize], weights: &[Vec<(usize, u32)>]) -> Vec<b
 /// [`VtreeArena::combine_balanced`] for 3 or fewer items or no hyperedges.
 pub(super) fn binarize_hypergraph(
     items: &[VtreeIdx],
-    item_vars: &[Vec<u32>],
+    item_vars: &[&[u32]],
     source: &mut HyperedgeSource<'_>,
     nodes: &mut VtreeArena,
 ) -> VtreeIdx {
+    if items.len() <= 3 {
+        return nodes.combine_balanced(items);
+    }
     let members: Vec<usize> = (0..items.len()).collect();
     bisect_members(&members, items, item_vars, source, nodes)
 }
@@ -225,24 +223,18 @@ fn split_by(subset: &[usize], mut to_right: impl FnMut(usize) -> bool) -> (Vec<u
 fn bisect_members(
     members: &[usize],
     items: &[VtreeIdx],
-    item_vars: &[Vec<u32>],
+    item_vars: &[&[u32]],
     source: &mut HyperedgeSource<'_>,
     nodes: &mut VtreeArena,
 ) -> VtreeIdx {
-    let balanced = |nodes: &mut VtreeArena| {
-        let these: Vec<VtreeIdx> = members.iter().map(|&m| items[m]).collect();
-        nodes.combine_balanced(&these)
-    };
+    let balanced = |nodes: &mut VtreeArena| nodes.balanced_over(members, &|_, &m| items[m]);
     if members.len() <= 3 {
         return balanced(nodes);
     }
 
-    let hyperedges = source.hyperedges(members, item_vars);
-    if hyperedges.is_empty() {
+    let Some(part) = source.bisect_items(members, item_vars) else {
         return balanced(nodes);
-    }
-
-    let part = source.bisect(members.len(), hyperedges);
+    };
     let (left, right) = split_by(members, |position| part[position] != 0);
 
     // Fallback if partition is degenerate
@@ -256,20 +248,213 @@ fn bisect_members(
     nodes.internal(l, r)
 }
 
+/// O(1) subtree bag-vertex membership index for valid tree decompositions
+/// (those satisfying the running intersection property on the non-empty pruned
+/// tree).
+///
+/// For any non-empty bag `c` and variable `u < num_vars`, `u` appears in some
+/// non-empty bag in `c`'s subtree if and only if `u` is in bag `c` itself or
+/// the shallowest non-empty bag containing `u` (`top_bag[u]`) lies in `c`'s
+/// DFS interval `[tin[c], tout[c]]`. This replaces per-bag `FxHashSet` unions
+/// across the whole decomposition with one linear pass and O(1) array lookups.
+pub(super) struct SubtreeBagIndex<'a> {
+    td: &'a TreeDecomposition,
+    tin: Vec<u32>,
+    tout: Vec<u32>,
+    /// `tin[top_bag[v]]` for each `v < num_vars`, or `u32::MAX` when `v`
+    /// appears in no non-empty bag.
+    top_tin: Vec<u32>,
+    /// Reusable dense stamp array for O(1) `v in bag[c]` checks.
+    in_bag: Vec<u32>,
+    stamp: u32,
+}
+
+impl<'a> SubtreeBagIndex<'a> {
+    /// Build the index over the non-empty subtree of `td` (bags with at least
+    /// one assigned variable in their subtree). Returns `None` if any variable's
+    /// non-empty bags are disconnected (only possible on an unvalidated
+    /// user-supplied decomposition), so the caller can fall back to explicit
+    /// `FxHashSet` unions.
+    pub(super) fn try_build(
+        td: &'a TreeDecomposition,
+        order: &[usize],
+        parent_td: &[Option<usize>],
+        component_roots: &[usize],
+        vars_at: &[Vec<u32>],
+        num_vars: u32,
+    ) -> Option<Self> {
+        let n = td.bags().len();
+        let nv = num_vars as usize;
+        let adj = td.adjacency();
+
+        let mut has_subtree = vec![false; n];
+        for &t in order.iter().rev() {
+            if !vars_at[t].is_empty() {
+                has_subtree[t] = true;
+            }
+            if has_subtree[t]
+                && let Some(p) = parent_td[t]
+            {
+                has_subtree[p] = true;
+            }
+        }
+
+        // Verify running intersection on the upward-closed non-empty forest and
+        // record each variable's unique shallowest non-empty bag `top_bag[v]`.
+        let mut top_bag = vec![usize::MAX; nv];
+        let mut parent_stamp = vec![0u32; nv];
+        for &cr in component_roots {
+            if !has_subtree[cr] {
+                continue;
+            }
+            for &v in td.bags()[cr].vertices() {
+                let vi = v as usize;
+                if vi < nv {
+                    if top_bag[vi] != usize::MAX && top_bag[vi] != cr {
+                        return None;
+                    }
+                    top_bag[vi] = cr;
+                }
+            }
+        }
+        for &p in order {
+            if !has_subtree[p] {
+                continue;
+            }
+            let p_mark = (p + 1) as u32;
+            for &v in td.bags()[p].vertices() {
+                let vi = v as usize;
+                if vi < nv {
+                    parent_stamp[vi] = p_mark;
+                }
+            }
+            for &c in &adj[p] {
+                if Some(c) == parent_td[p] || !has_subtree[c] {
+                    continue;
+                }
+                for &v in td.bags()[c].vertices() {
+                    let vi = v as usize;
+                    if vi < nv && parent_stamp[vi] != p_mark {
+                        if top_bag[vi] != usize::MAX && top_bag[vi] != c {
+                            return None;
+                        }
+                        top_bag[vi] = c;
+                    }
+                }
+            }
+        }
+
+        // Iterative DFS Euler tour over the non-empty pruned forest.
+        let mut tin = vec![0u32; n];
+        let mut tout = vec![0u32; n];
+        let mut timer = 0u32;
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        for &cr in component_roots {
+            if !has_subtree[cr] {
+                continue;
+            }
+            tin[cr] = timer;
+            timer += 1;
+            stack.push((cr, 0));
+            while let Some((u, idx)) = stack.last_mut() {
+                let u = *u;
+                let nbrs = &adj[u];
+                if *idx < nbrs.len() {
+                    let nb = nbrs[*idx];
+                    *idx += 1;
+                    if Some(nb) != parent_td[u] && has_subtree[nb] {
+                        tin[nb] = timer;
+                        timer += 1;
+                        stack.push((nb, 0));
+                    }
+                } else {
+                    tout[u] = timer - 1;
+                    stack.pop();
+                }
+            }
+        }
+
+        let top_tin: Vec<u32> = top_bag
+            .into_iter()
+            .map(|b| if b == usize::MAX { u32::MAX } else { tin[b] })
+            .collect();
+
+        // Reuse `parent_stamp` zeroed as our `in_bag` scratch.
+        parent_stamp.fill(0);
+        Some(Self {
+            td,
+            tin,
+            tout,
+            top_tin,
+            in_bag: parent_stamp,
+            stamp: 0,
+        })
+    }
+
+    fn mark_bag(&mut self, bag: usize) -> (u32, u32, u32) {
+        self.stamp = self.stamp.wrapping_add(1);
+        if self.stamp == 0 {
+            self.in_bag.fill(0);
+            self.stamp = 1;
+        }
+        let cur = self.stamp;
+        let nv = self.in_bag.len();
+        for &w in self.td.bags()[bag].vertices() {
+            let wi = w as usize;
+            if wi < nv {
+                self.in_bag[wi] = cur;
+            }
+        }
+        (cur, self.tin[bag], self.tout[bag])
+    }
+
+    #[inline]
+    fn contains(&self, v: usize, cur: u32, c_in: u32, c_out: u32) -> bool {
+        if v >= self.in_bag.len() {
+            return false;
+        }
+        let tt = self.top_tin[v];
+        self.in_bag[v] == cur || (tt >= c_in && tt <= c_out)
+    }
+}
+
+/// Edge-aligned binarization using [`SubtreeBagIndex`] (zero per-bag
+/// `FxHashSet` unions).
+pub(super) fn binarize_edge_aligned_indexed(
+    child_items: &[VtreeIdx],
+    child_bags: &[usize],
+    leaf_items: &[VtreeIdx],
+    leaf_vars: &[u32],
+    primal_adj: &[Vec<u32>],
+    index: &mut SubtreeBagIndex<'_>,
+    nodes: &mut VtreeArena,
+) -> VtreeIdx {
+    debug_assert_eq!(child_items.len(), child_bags.len());
+    debug_assert_eq!(leaf_items.len(), leaf_vars.len());
+
+    let k = child_items.len();
+    let m = leaf_items.len();
+    if k == 0 {
+        return nodes.combine_balanced(leaf_items);
+    }
+    if k == 1 {
+        if m == 0 {
+            return child_items[0];
+        }
+        let leaves = nodes.combine_balanced(leaf_items);
+        return nodes.internal(leaves, child_items[0]);
+    }
+    let (using, aff) =
+        leaf_child_usage_and_affinity_indexed(child_bags, leaf_vars, primal_adj, index);
+    binarize_edge_aligned_with_tables(child_items, leaf_items, &using, &aff, nodes)
+}
+
 /// Edge-aligned binarization of one TD node's children subtrees and its
 /// bag-local variable leaves — see [`super::Binarization::Edge`] for the
 /// algorithm.
 ///
-/// `child_items[i]` is the already-built vtree subtree for the i-th TD child and
-/// `child_sets[i]` contains the variables appearing in that TD child's bags,
-/// including variables whose leaves were assigned to an ancestor. `leaf_items[j]`
-/// is the vtree leaf for local variable `leaf_vars[j]` (a variable assigned to
-/// THIS TD node). `primal_adj[v]` is the primal-graph neighbour list of variable
-/// `v` (empty for variables with no recorded neighbours), used to route interior
-/// leaves toward the child subtree holding most of their clause partners.
-///
-/// Deterministic: all ordering is by the caller's (deterministic) item order and
-/// by ascending index on ties.
+/// Fallback path when [`SubtreeBagIndex::try_build`] declines an unvalidated
+/// decomposition whose variable bags are disconnected.
 pub(super) fn binarize_edge_aligned(
     child_items: &[VtreeIdx],
     child_sets: &[FxHashSet<u32>],
@@ -283,14 +468,36 @@ pub(super) fn binarize_edge_aligned(
 
     let k = child_items.len();
     let m = leaf_items.len();
+    if k == 0 {
+        return nodes.combine_balanced(leaf_items);
+    }
+    if k == 1 {
+        if m == 0 {
+            return child_items[0];
+        }
+        let leaves = nodes.combine_balanced(leaf_items);
+        return nodes.internal(leaves, child_items[0]);
+    }
     let (using, aff) = leaf_child_usage_and_affinity(child_sets, leaf_vars, primal_adj);
+    binarize_edge_aligned_with_tables(child_items, leaf_items, &using, &aff, nodes)
+}
+
+fn binarize_edge_aligned_with_tables(
+    child_items: &[VtreeIdx],
+    leaf_items: &[VtreeIdx],
+    using: &[Vec<usize>],
+    aff: &[Vec<u32>],
+    nodes: &mut VtreeArena,
+) -> VtreeIdx {
+    let k = child_items.len();
+    let m = leaf_items.len();
 
     // Pairwise "shared local variable" weight between children — the objective
     // the edge-aligned bisection minimises across each cut — listed per child
     // for the pairs that share any, so a bag with many children that share
     // nothing costs nothing here.
     let mut pairs: Vec<(usize, usize)> = Vec::new();
-    for u in &using {
+    for u in using {
         for a in 0..u.len() {
             for b in (a + 1)..u.len() {
                 pairs.push((u[a], u[b]));
@@ -312,16 +519,63 @@ pub(super) fn binarize_edge_aligned(
     let ctx = EdgeAlignCtx {
         child_items,
         leaf_items,
-        using: &using,
-        aff: &aff,
+        using,
+        aff,
         shared: &shared,
     };
     build_edge_aligned(&all_children, &all_leaves, &ctx, nodes)
 }
 
-/// For each local leaf: the children (indices) that contain it, and a
-/// per-child clause-partner affinity score (`|primal_neighbours ∩ child_set|`).
-/// `using[j]` drives separator lifting; `aff[j][i]` drives interior routing.
+fn leaf_child_usage_and_affinity_indexed(
+    child_bags: &[usize],
+    leaf_vars: &[u32],
+    primal_adj: &[Vec<u32>],
+    index: &mut SubtreeBagIndex<'_>,
+) -> (Vec<Vec<usize>>, Vec<Vec<u32>>) {
+    let k = child_bags.len();
+    let m = leaf_vars.len();
+    if m == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let mut using: Vec<Vec<usize>> = vec![Vec::new(); m];
+    for (i, &c) in child_bags.iter().enumerate() {
+        let (cur, c_in, c_out) = index.mark_bag(c);
+        for (j, &v) in leaf_vars.iter().enumerate() {
+            if index.contains(v as usize, cur, c_in, c_out) {
+                using[j].push(i);
+            }
+        }
+    }
+    let mut aff: Vec<Vec<u32>> = vec![Vec::new(); m];
+    let interior: Vec<usize> = (0..m).filter(|&j| using[j].is_empty()).collect();
+    if !interior.is_empty() {
+        for &j in &interior {
+            aff[j] = vec![0u32; k];
+        }
+        for (i, &c) in child_bags.iter().enumerate() {
+            let (cur, c_in, c_out) = index.mark_bag(c);
+            for &j in &interior {
+                let nbrs = primal_adj
+                    .get(leaf_vars[j] as usize)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let mut count = 0u32;
+                for &u in nbrs {
+                    if index.contains(u as usize, cur, c_in, c_out) {
+                        count += 1;
+                    }
+                }
+                aff[j][i] = count;
+            }
+        }
+    }
+    (using, aff)
+}
+
+/// For each local leaf: the children (indices) that contain it, and — only for
+/// interior leaves (`using[j].is_empty()`) — a per-child clause-partner
+/// affinity score (`|primal_neighbours ∩ child_set|`). `using[j]` drives
+/// separator lifting; `aff[j][i]` drives interior routing.
 fn leaf_child_usage_and_affinity(
     child_sets: &[FxHashSet<u32>],
     leaf_vars: &[u32],
@@ -330,27 +584,40 @@ fn leaf_child_usage_and_affinity(
     let k = child_sets.len();
     let m = leaf_vars.len();
     let mut using: Vec<Vec<usize>> = vec![Vec::new(); m];
-    let mut aff: Vec<Vec<u32>> = vec![vec![0u32; k]; m];
+    let mut aff: Vec<Vec<u32>> = vec![Vec::new(); m];
     for (j, &v) in leaf_vars.iter().enumerate() {
         for (i, set) in child_sets.iter().enumerate() {
             if set.contains(&v) {
                 using[j].push(i);
             }
         }
-        let nbrs = primal_adj
-            .get(v as usize)
-            .map(|s| s.as_slice())
-            .unwrap_or(&[]);
-        for (i, set) in child_sets.iter().enumerate() {
-            aff[j][i] = nbrs.iter().filter(|&&u| set.contains(&u)).count() as u32;
+        // Leaves referenced by at least one child are always routed by
+        // `using[j]` (lifted to the cut or sent to the unique side using them);
+        // `build_edge_aligned` never reads `aff[j]` for them.
+        if using[j].is_empty() {
+            let nbrs = primal_adj
+                .get(v as usize)
+                .map(|s| s.as_slice())
+                .unwrap_or(&[]);
+            let mut row = Vec::with_capacity(k);
+            for set in child_sets {
+                let count = if set.len().saturating_mul(4) < nbrs.len() {
+                    set.iter()
+                        .filter(|&u| nbrs.binary_search(u).is_ok())
+                        .count()
+                } else {
+                    nbrs.iter().filter(|&&u| set.contains(&u)).count()
+                };
+                row.push(count as u32);
+            }
+            aff[j] = row;
         }
     }
     (using, aff)
 }
 
 fn binarize_leaf_set(sel: &[usize], leaf_items: &[VtreeIdx], nodes: &mut VtreeArena) -> VtreeIdx {
-    let items: Vec<VtreeIdx> = sel.iter().map(|&j| leaf_items[j]).collect();
-    nodes.combine_balanced(&items)
+    nodes.balanced_over(sel, &|_, &j| leaf_items[j])
 }
 
 /// Bisect a child subset into `(left, right)` minimising shared-variable cut

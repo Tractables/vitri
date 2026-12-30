@@ -89,10 +89,9 @@ pub struct StructureProfile {
 impl StructureProfile {
     /// Construct a profile from already-measured coefficients.
     ///
-    /// This is the counterpart to [`StructureProfile::measure`] for an
-    /// embedding that already owns the source formula's statistics and should
-    /// not scan or reconstruct that formula merely to pass its profile into a
-    /// selection context.
+    /// Counterpart to [`StructureProfile::measure`] for an embedding that
+    /// already owns the source formula's statistics and should not scan or
+    /// reconstruct that formula to build a profile.
     pub fn from_coefficients(clause_width_cv: f64, var_occurrence_cv: f64) -> Self {
         StructureProfile {
             clause_width_cv,

@@ -16,10 +16,10 @@
 //!
 //! The public items are the two variable correspondences a consumer reads out
 //! of `preprocess.json` — [`VarMap`], reduced→original, and [`OriginalMap`],
-//! original→reduced, whose entries are [`OriginalTarget`] — and
-//! [`ArjunOptions`] with [`ArjunEffort`], [`ArjunSbva`] and [`OracleCaps`],
-//! which is what [`RunConfig`](crate::config::RunConfig) carries for the Arjun
-//! stage.
+//! original→reduced, whose entries are [`OriginalTarget`] — the marked-gate
+//! definitions [`GateMarks`] and [`GateDefinition`], and [`ArjunOptions`] with
+//! [`ArjunEffort`], [`ArjunSbva`] and [`OracleCaps`], which is what
+//! [`RunConfig`](crate::config::RunConfig) carries for the Arjun stage.
 
 /// What a pass on the preprocessing clock may spend, and what it has spent.
 pub(crate) mod allowance;
@@ -32,7 +32,6 @@ pub(crate) mod bve_project;
 pub(crate) mod cadical;
 /// Safe bindings to the one CaDiCaL in the process.
 pub(crate) mod cadical_ffi;
-mod count_preserve;
 mod dve;
 pub(crate) mod enumerate;
 mod equivalence;

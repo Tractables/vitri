@@ -112,7 +112,7 @@ impl PrepareResult {
     /// What the run did, as a dict tagged `"vitri-result-v1"` in its
     /// `"format"` key: the status and mode, the sizes of the input and the
     /// reduced formula, the count lift, each preprocessing stage's outcome,
-    /// the vtree's size (`None` unless built), the settings the run used after
+    /// the vtree's size and scores (`None` unless built), the settings the run used after
     /// defaults and detection, and the file paths in the order they were
     /// written.
     #[getter]
@@ -194,8 +194,9 @@ impl PrepareResult {
 ///   requires `mode="compile"` and enabled simplification.
 /// - `dot`: write a Graphviz `.dot` file beside every `.vtree`.
 ///
-/// No environment variable changes these settings. The variables the vendored
-/// preprocessing stack reads itself still apply.
+/// No `VITRI_*` variable changes these settings. The variables the vendored
+/// Arjun stack and CaDiCaL (`CADICAL_*`) read themselves still apply; see
+/// `docs/env.md`.
 ///
 /// Raises `ConfigError` or `SpecError` for a setting the library refuses,
 /// including a negative `budget_ms` or `candidates`, `InputError` for DIMACS
@@ -285,7 +286,8 @@ fn prepare(
 /// What this build accepts, as a dict tagged `"vitri-capabilities-v1"` in its
 /// `"format"` key: the library version, the request keys, the modes and
 /// component policies, the default vtree spec and the spec bases, the
-/// candidate ceiling, and which preprocessing stages run unless switched off.
+/// candidate ceiling, which preprocessing stages run unless switched off, and
+/// which stages each mode has (`"mode_stages"`).
 #[pyfunction]
 fn capabilities(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     json_loads(py, &request::capabilities_json())

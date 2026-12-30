@@ -86,6 +86,11 @@ embedded caller configures them through `RunConfig::simplify`.
    **Renumbers.** Turned off by `--no-arjun`. Under `mc`,
    `ArjunOptions::skip_monotone` skips it on a monotone formula.
 
+Under `mc`, formulas with functionally defined gates that no constraint needs
+as variables can have those gates set apart before step 1 (skipping Arjun and
+building the vtree over the unmarked structure); `PreprocessBundle::gate_marks`
+carries their definitions.
+
 ### `pmc` and `pwmc`
 
 A different chain. Arjun's multiplier is the whole lift; steps 2–4 are exactly
@@ -133,7 +138,10 @@ above does not mean it shaped the output:
 - **DVE under `wmc`** is additionally reverted if it eliminated a variable whose
   two polarities carry different weights in a way no rational factor corrects.
 - **Arjun**, in all four counting modes, is kept only if its verdict says it
-  helped and its variable map is injective. An embedded caller can change the
+  helped, its variable map is injective, and — under `wmc` and `pwmc` — it
+  neither dropped weighted mass (`DiscardReason::WeightedUnusable`) nor
+  refuted a satisfiable formula via zero-weight literals
+  (`DiscardReason::ZeroWeightRefutation`). An embedded caller can change the
   clause-count verdict through `RunConfig::arjun_clause_growth`.
 
 `PreprocessBundle::stages` reports Arjun's outcome, separating a run that ran

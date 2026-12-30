@@ -10,8 +10,32 @@ use super::*;
 use crate::decompose::sampled_width::block_bounds;
 
 fn wall(secs: u64) -> Allowance {
-    let nominal = Duration::from_secs(secs);
-    Allowance::of_run(PreprocessClock::WallClock, nominal, nominal, None)
+    Allowance::new(PreprocessClock::WallClock, Duration::from_secs(secs), None)
+}
+
+/// The learned tree of `formula`, or none when the formula has no model or
+/// the allowance runs out first.
+fn build(formula: &CnfFormula, allowance: &Allowance) -> Option<Vtree> {
+    let n = formula.num_vars() as usize;
+    if n < 2 {
+        return (n == 1).then(|| Vtree::balanced(1));
+    }
+    learn(formula, DRAW, true, None, &mut Spend::new(allowance)).map(|l| l.tree.to_vtree())
+}
+
+/// The tree in the text format `vtree N`, then `L id var` and
+/// `I id left right` lines in node order, variables from 1.
+fn tree_text(tree: &Tree) -> String {
+    use std::fmt::Write as _;
+    let mut out = format!("vtree {}\n", tree.kids.len());
+    for (v, kids) in tree.kids.iter().enumerate() {
+        match *kids {
+            None => writeln!(out, "L {v} {}", tree.order[tree.run[v].0 as usize] + 1),
+            Some((l, r)) => writeln!(out, "I {v} {l} {r}"),
+        }
+        .unwrap();
+    }
+    out
 }
 
 fn random_sets(rng: &mut StdRng, n: usize, count: usize, max: usize) -> Vec<Vec<u32>> {
@@ -199,7 +223,7 @@ fn lanczos_finds_the_dense_fiedler_order() {
         let sets = weighted(&mut rng, n, count, 6, true);
         let star = trial % 3 == 2;
         let m = dense(&sets, n, star);
-        let (got, solve) = fiedler_order(&weight_of(&sets, n, star), false);
+        let got = fiedler_order(&weight_of(&sets, n, star));
         let want = dense_fiedler(&m);
         let mut rev = want.clone();
         rev.reverse();
@@ -207,11 +231,6 @@ fn lanczos_finds_the_dense_fiedler_order() {
             got == want || got == rev,
             "trial {trial} n {n}: {got:?} {want:?}"
         );
-        assert!(solve.steps < n, "trial {trial}");
-        let (flipped, _) = fiedler_order(&weight_of(&sets, n, star), true);
-        let mut back = flipped.clone();
-        back.reverse();
-        assert_eq!(back, got, "trial {trial}");
         checked += 1;
     }
     assert_eq!(checked, 60);
@@ -226,17 +245,17 @@ fn orders_cover_every_variable() {
         .map(|s| (s, 1.0))
         .collect();
     for c in CANDIDATES {
-        let (o, _) = order(c, n, &sets, false, None);
+        let o = order(c, n, &sets, None);
         let mut s = o.clone();
         s.sort_unstable();
         assert_eq!(s, (0..n).collect::<Vec<_>>(), "{c:?}");
     }
     // A recursive order from its flat partner's order is the one found alone.
-    let flat = order(Candidate::Squared, n, &sets, false, None).0;
+    let flat = order(Candidate::Squared, n, &sets, None);
     assert!(Candidate::RecursiveSquared.refines(Candidate::Squared));
     assert_eq!(
-        order(Candidate::RecursiveSquared, n, &sets, false, Some(flat)).0,
-        order(Candidate::RecursiveSquared, n, &sets, false, None).0
+        order(Candidate::RecursiveSquared, n, &sets, Some(flat)),
+        order(Candidate::RecursiveSquared, n, &sets, None)
     );
 }
 
@@ -302,7 +321,7 @@ fn trees_are_vtrees_over_the_order() {
     assert_eq!(bounds, vec![0, 4, 9]);
     let tree = Tree::new(order, &bounds, &[0, 0, 0, 0]);
     assert_eq!(
-        tree.text(),
+        tree_text(&tree),
         "vtree 17\nL 0 5\nL 1 1\nL 2 4\nL 3 2\nI 4 2 3\nI 5 1 4\nI 6 0 5\nL 7 3\nL 8 9\n\
          L 9 6\nL 10 8\nL 11 7\nI 12 10 11\nI 13 9 12\nI 14 8 13\nI 15 7 14\nI 16 6 15\n"
     );
@@ -631,8 +650,7 @@ fn under_charged_work_the_build_ends_at_the_run_deadline() {
     let clock = PreprocessClock::Deterministic {
         configured_wall_ms: None,
     };
-    let nominal = Duration::from_secs(60);
-    let charged = Allowance::of_run(clock, nominal, nominal, None);
+    let charged = Allowance::new(clock, Duration::from_secs(60), None);
     let within = pick(&formula, &portfolio, DRAW, true, &charged);
     assert!(within.figures.is_some());
     let passed = Allowance {

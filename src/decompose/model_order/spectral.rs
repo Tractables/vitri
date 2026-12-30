@@ -154,20 +154,12 @@ impl Weight {
     }
 }
 
-/// How a Lanczos run ended.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Solve {
-    pub steps: usize,
-    pub residual: f64,
-}
-
 /// The variables in the order of the weight's Fiedler vector, the vector
-/// oriented so that it rises with the variable index on balance; `flip`
-/// takes the other orientation.
-pub(super) fn fiedler_order(w: &Weight, flip: bool) -> (Vec<usize>, Solve) {
+/// oriented so that it rises with the variable index on balance.
+pub(super) fn fiedler_order(w: &Weight) -> Vec<usize> {
     let n = w.len();
     if n < 2 {
-        return ((0..n).collect(), Solve::default());
+        return (0..n).collect();
     }
     let scale = 1.0 / w.max_entry().max(1e-300);
     let mut deg = vec![0.0; n];
@@ -190,7 +182,7 @@ pub(super) fn fiedler_order(w: &Weight, flip: bool) -> (Vec<usize>, Solve) {
     };
     let norm = root.iter().map(|r| r * r).sum::<f64>().sqrt();
     let top: Vec<f64> = root.iter().map(|r| r / norm).collect();
-    let (vector, solve) = second_eigenvector(n, op, &top);
+    let vector = second_eigenvector(n, op, &top);
     let mut v: Vec<f64> = vector.iter().zip(&root).map(|(y, r)| y / r).collect();
     let mid = (n - 1) as f64 / 2.0;
     let rise: f64 = v
@@ -198,29 +190,25 @@ pub(super) fn fiedler_order(w: &Weight, flip: bool) -> (Vec<usize>, Solve) {
         .enumerate()
         .map(|(i, x)| x * (i as f64 - mid))
         .sum();
-    if (rise < 0.0) != flip {
+    if rise < 0.0 {
         v.iter_mut().for_each(|x| *x = -*x);
     }
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| v[a].total_cmp(&v[b]));
-    (order, solve)
+    order
 }
 
 /// The eigenvector of the largest eigenvalue of the symmetric operator `op`
 /// on the complement of the unit vector `top`, by Lanczos iteration from a
 /// fixed start vector with full reorthogonalisation.
-fn second_eigenvector(
-    n: usize,
-    mut op: impl FnMut(&[f64], &mut [f64]),
-    top: &[f64],
-) -> (Vec<f64>, Solve) {
+fn second_eigenvector(n: usize, mut op: impl FnMut(&[f64], &mut [f64]), top: &[f64]) -> Vec<f64> {
     let dim = n - 1;
     let mut basis: Vec<Vec<f64>> = Vec::new();
     let (mut alpha, mut beta): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
     let mut seed = 0x9e37_79b9_7f4a_7c15u64;
     let mut q = start_vector(n, &mut seed, top, &basis);
     let mut w = vec![0.0; n];
-    let (ritz, solve) = loop {
+    let ritz = loop {
         op(&q, &mut w);
         let a = dot(&q, &w);
         for (wi, qi) in w.iter_mut().zip(&q) {
@@ -238,12 +226,8 @@ fn second_eigenvector(
         }
         let b = norm2(&w);
         let s = top_eigenvector(&alpha, &beta);
-        let solve = Solve {
-            steps: basis.len(),
-            residual: b * s.last().unwrap().abs(),
-        };
-        if solve.residual <= RESIDUAL || basis.len() == dim {
-            break (s, solve);
+        if b * s.last().unwrap().abs() <= RESIDUAL || basis.len() == dim {
+            break s;
         }
         if b <= 1e-12 {
             // An invariant subspace: carry on from a fresh direction, which
@@ -261,7 +245,7 @@ fn second_eigenvector(
             *yi += s * qi;
         }
     }
-    (y, solve)
+    y
 }
 
 /// A unit vector orthogonal to `top` and `basis`, from a fixed sequence.

@@ -344,16 +344,15 @@ pub(super) fn reduce_anytime_inner(
         },
     };
 
-    // Harvest backbone + equivalences in the INPUT var space, between the two
-    // stages — before the heavy simplify renumbers and eliminates. They let a
-    // caller working on the un-Arjun'd input formula seed it with constraints
-    // it would otherwise never see; an empty budget or a failed simplify still
-    // keeps them, since they describe the input, not the reduced output.
+    // Harvest backbone literals in the INPUT var space, between the two
+    // stages — before the heavy simplify renumbers and eliminates. An empty
+    // budget or a failed simplify still keeps them, since they describe the
+    // input, not the reduced output.
     let StagedArjun {
         shim: a,
         started,
-        harvest: (backbone, equiv),
-    } = run_stages(formula, &spec, |a| (a.backbone(), a.eq_lits()))?;
+        harvest: backbone,
+    } = run_stages(formula, &spec, ArjunLib::backbone)?;
     let multiplier_exp = read_multiplier_exp(&a, Spent::Elapsed(started.elapsed()))?;
     let full_formula = a.cur_formula();
     // The independent support is rewritten in lock-step with the formula by
@@ -370,7 +369,6 @@ pub(super) fn reduce_anytime_inner(
         formula: full_formula,
         multiplier_exp,
         backbone,
-        equiv,
         learnt_clauses,
         independent_support,
         input_to_reduced_lit,
@@ -676,8 +674,8 @@ fn reduce_anytime_weighted_projected_inner<S: Space>(
         weights,
         // The same uninterruptible overrun source as the integer projected path
         // and, like it, this single lane keeps its checkpoint regardless of
-        // overrun, so a large formula's overrun eats the budget. Own knob,
-        // shared projected default.
+        // overrun, so a large formula's overrun eats the budget. Own knob
+        // (`weighted_projected`, default 0 to skip the oracle at every size).
         oracle: Oracle::Gated {
             max_vars: arjun.oracle_max_vars.weighted_projected.unwrap_or(u32::MAX),
             scale_mult: true,

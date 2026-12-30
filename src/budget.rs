@@ -1,5 +1,5 @@
-//! Time-budget helpers: scale internal sub-budgets as a fraction of the
-//! per-run wall-clock hint.
+//! Time-budget helpers: clamp deadlines and derive Arjun's and vtree
+//! construction's shares of the per-run wall-clock hint.
 //!
 //! Every function here is pure. The hint itself is
 //! [`RunConfig::budget_ms`](crate::config::RunConfig::budget_ms), carried to
@@ -96,18 +96,10 @@ pub(crate) fn clamp(
 
 /// Arjun's share, in ms, of a run whose wall-clock hint is `budget_ms`.
 ///
-/// Up to a 300 s limit Arjun gets a tenth of it (it was a sixth). At a
-/// two-minute limit that is 12 s instead of 20 s, and a formula whose stage 1
-/// runs long enters stage 2 below the oracle's runway, so stage 2 skips the
-/// oracle and reaches SBVA. On a model-counting-competition board at a
-/// two-minute timeout this solved three more instances in each of two runs and
-/// lost none, at 0.96x geometric-mean time.
-///
-/// Above 300 s it gets a quarter, up to 900 s (the cap was 600 s), which is
-/// also the budget without a limit. At a one-hour limit, on the nine
-/// competition instances whose reduction ran longest, 900 s and 600 s each
-/// solved five in each of two runs and 360 s solved four; at 900 s one of the
-/// five reduced far enough to compile in 17 minutes instead of 57.
+/// Up to a 300 s limit Arjun gets a tenth of it, leaving room for construction
+/// and keeping a long stage 1 from starving stage 2's cheap passes. Above 300 s
+/// it gets a quarter up to [`ARJUN_BUDGET_CAP_MS`], which is also the cap when
+/// no budget is set.
 pub(crate) fn arjun_budget_ms(budget_ms: Option<u64>) -> u64 {
     match budget_ms {
         Some(t) if t <= 300_000 => t / 10,

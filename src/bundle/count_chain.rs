@@ -185,7 +185,7 @@ pub(super) fn finish_count_preserving_attempt(
     config: &RunConfig,
 ) -> Result<PreprocessBundle, VitriError> {
     if let Some(split) = &stage1.split {
-        return finish_marked(stage1, split, config);
+        return Ok(finish_marked(stage1, split));
     }
     let weighted = stage1.mode.is_weighted();
     finish_count_preserving_attempt_using(stage1, config, |formula, weights, report, telemetry| {
@@ -281,11 +281,7 @@ fn finish_count_preserving_attempt_using(
 /// called: the split is taken only when every variable is a function of the
 /// held ones, which Arjun would have to keep. Then the set-apart clauses are
 /// written over stage 1's formula, the marked gates numbered last.
-fn finish_marked(
-    stage1: &CountStage1,
-    split: &GateSplit,
-    config: &RunConfig,
-) -> Result<PreprocessBundle, VitriError> {
+fn finish_marked(stage1: &CountStage1, split: &GateSplit) -> PreprocessBundle {
     let simplified = &stage1.simplified;
     let mut stages = stage1.stages.clone();
     let telemetry = stage1.telemetry;
@@ -295,7 +291,7 @@ fn finish_marked(
         &stages,
         telemetry,
     ) {
-        return Ok(bundle);
+        return bundle;
     }
     let fates = simplified
         .held_fates(&split.held)
@@ -342,30 +338,12 @@ fn finish_marked(
         simplify_pow2: simplified.count_lift_pow2(0) - resurrected,
         arjun_pow2: 0,
     };
-    // The record composes stage 1's map with the identity on its variables.
-    let stage1_map: Vec<Option<i32>> = (0..ns)
-        .map(|v| Some(VarId::from_idx(v as usize).to_dimacs()))
-        .collect();
-    let record_arjun = CountArjun::Plain(ArjunResult {
-        formula: reduced,
-        multiplier_exp: 0,
-        backbone: Vec::new(),
-        equiv: Vec::new(),
-        learnt_clauses: Vec::new(),
-        independent_support: ShowSet::from_vars(Vec::new()),
-        input_to_reduced_lit: VarMap::from_entries(stage1_map),
-    });
-    let mut record = count_preserving_record(stage1, &record_arjun, count_lift);
+    let mut record = count_preserving_record(stage1, &CountArjun::Skipped, count_lift);
     reattach_in_record(&mut record, split, &held, &gate_marks);
-    let (reduced, learnt_clauses_reduced_dimacs, _) = unpack_count_arjun(
-        record_arjun,
-        simplified,
-        config.arjun.export_learned_clauses,
-    );
-    Ok(PreprocessBundle {
+    PreprocessBundle {
         reduced,
         record,
-        learnt_clauses_reduced_dimacs,
+        learnt_clauses_reduced_dimacs: Vec::new(),
         stages,
         count_lift,
         telemetry,
@@ -373,7 +351,7 @@ fn finish_marked(
         arjun_input: None,
         independent_support_reduced: None,
         gate_marks: Some(gate_marks),
-    })
+    }
 }
 
 fn count_refuted(

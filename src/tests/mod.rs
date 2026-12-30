@@ -13,6 +13,7 @@
 //! each of those crates in turn.
 
 mod budget;
+mod build;
 mod bundle;
 mod candidates;
 pub(crate) mod circuit_fixture;

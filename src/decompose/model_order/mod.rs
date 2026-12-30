@@ -177,11 +177,6 @@ pub(crate) struct Stages {
     pub minimal: usize,
     /// Models asked of the last building draw.
     pub models: usize,
-    /// Solver calls of the repairs.
-    pub calls: u64,
-    /// The weights' cheap signals (mutual information, clause sets, the
-    /// choice of pairs to repair).
-    pub cheap: Duration,
     /// The blend's first tree's `s` less the portfolio tree's, both on the
     /// building draw ([`EARLY_STOP`]), and what the build had spent then.
     pub early: Option<(f64, Duration)>,
@@ -338,21 +333,20 @@ fn draw(
 }
 
 /// The repairs of `pairs` in `session` while what is left of the allowance
-/// stays above `reserve`, and whether they stopped there first.
+/// stays above `reserve`.
 fn repair(
     session: &mut models::RepairSession<'_>,
     pairs: &[(usize, u32)],
     spend: &mut Spend,
     reserve: Duration,
-) -> (Vec<Repair>, bool) {
+) -> Vec<Repair> {
     let t = Instant::now();
     let got = session.run(pairs, &spend.rest(reserve));
     spend.solver += got.spent;
     spend.stages.repairs += t.elapsed();
     spend.stages.solver[2] += got.spent;
     spend.stages.pairs += got.found.len();
-    spend.stages.calls += got.calls;
-    (got.found, got.ran_out)
+    got.found
 }
 
 /// The minimal repairs among `found`, those of `pairs`, each as the flipped
@@ -382,11 +376,9 @@ fn blend_sets(formula: &CnfFormula, train: &ModelMatrix, spend: &mut Spend) -> O
     if spend.out() {
         return None;
     }
-    let t = Instant::now();
     let mi = weights::mutual(train);
     let mutual = weights::mutual_sets(&mi, n);
-    let clauses = weights::clause_sets(&dimacs(formula));
-    spend.stages.cheap += t.elapsed();
+    let clauses = weights::clause_sets(formula);
     Some(weights::blend(n, mutual, clauses))
 }
 
@@ -572,7 +564,7 @@ fn candidate_orders(
         out.push(Order {
             source,
             candidate: c,
-            order: orders::order(c, n, sets, false, first).0,
+            order: orders::order(c, n, sets, first),
         });
     }
     spend.stages.orders += t.elapsed();
@@ -604,7 +596,7 @@ fn repairs_within(
     else {
         return Sets::new();
     };
-    let (found, _) = repair(&mut session, &pairs, spend, reserve);
+    let found = repair(&mut session, &pairs, spend, reserve);
     repair_sets(&pairs, &found)
 }
 
@@ -743,17 +735,6 @@ fn learn(
         figures,
         at_gap,
     })
-}
-
-/// The learned tree of `formula`, or none when the formula has no model or
-/// the allowance runs out first.
-#[cfg(test)]
-pub(crate) fn build(formula: &CnfFormula, allowance: &Allowance) -> Option<Vtree> {
-    let n = formula.num_vars() as usize;
-    if n < 2 {
-        return (n == 1).then(|| Vtree::balanced(1));
-    }
-    learn(formula, DRAW, true, None, &mut Spend::new(allowance)).map(|l| l.tree.to_vtree())
 }
 
 /// One tree's figures.

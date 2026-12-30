@@ -2,8 +2,9 @@ use std::time::{Duration, Instant};
 
 use crate::cnf::{Clause, CnfFormula, Literal};
 use crate::config::PreprocessClock;
-use crate::preprocess::allowance::Allowance;
-use crate::preprocess::implicates::{Found, Keep, StoppedBy, candidate_cells, find, find_shared};
+use crate::preprocess::implicates::{
+    Found, ImplicatesBudget, Keep, StoppedBy, candidate_cells, find, find_shared, selector_base,
+};
 use crate::preprocess::unit_propagation::ScopedUnits;
 use crate::tests::pmc_oracle::{
     brute_force_mc, brute_force_pmc, brute_force_pwmc, brute_force_wmc, satisfies,
@@ -26,17 +27,17 @@ fn tree(text: &str) -> Vtree {
     Vtree::from_vtree_text(text).expect("valid vtree")
 }
 
-fn wall(ms: u64) -> Allowance {
+fn wall(ms: u64) -> ImplicatesBudget {
     let ms = Duration::from_millis(ms);
-    Allowance::of_run(PreprocessClock::WallClock, ms, ms, None)
+    ImplicatesBudget::of_run(PreprocessClock::WallClock, ms, ms, None)
 }
 
-fn charged(ms: u64) -> Allowance {
+fn charged(ms: u64) -> ImplicatesBudget {
     let ms = Duration::from_millis(ms);
     let clock = PreprocessClock::Deterministic {
         configured_wall_ms: None,
     };
-    Allowance::of_run(clock, ms, ms, None)
+    ImplicatesBudget::of_run(clock, ms, ms, None)
 }
 
 fn dimacs(found: &Found) -> Vec<Vec<i32>> {
@@ -488,14 +489,14 @@ fn a_drought_of_proofs_ends_the_pass_before_its_allowance() {
 #[test]
 fn the_drought_is_a_fifth_of_the_runs_allowance() {
     let clock = PreprocessClock::WallClock;
-    let a = Allowance::of_run(
+    let a = ImplicatesBudget::of_run(
         clock,
         Duration::from_millis(500),
         Duration::from_millis(2_000),
         None,
     );
     assert_eq!(a.drought, Duration::from_millis(400));
-    let a = Allowance::of_run(
+    let a = ImplicatesBudget::of_run(
         clock,
         Duration::from_secs(60),
         Duration::from_secs(60),
@@ -522,7 +523,7 @@ fn the_keep_caps_grow_with_the_runs_allowance() {
         }
     );
     let clock = PreprocessClock::WallClock;
-    let a = Allowance::of_run(
+    let a = ImplicatesBudget::of_run(
         clock,
         Duration::from_millis(500),
         Duration::from_secs(6),
@@ -547,4 +548,14 @@ fn scoped_propagation_skips_an_inactive_clause() {
     assert!(units.refutes(&[1, -2], 0, 2).0);
     units.set_active(id, false);
     assert!(!units.refutes(&[1, -2], 0, 2).0);
+}
+
+#[test]
+fn local_check_selector_base_rejects_ids_past_i32_max() {
+    let max = i32::MAX as u32;
+    assert_eq!(selector_base(max - 5, 5), Some(i32::MAX - 4));
+    assert_eq!(selector_base(max - 5, 6), None);
+    assert_eq!(selector_base(max, 1), None);
+    assert_eq!(selector_base(u32::MAX, 1), None);
+    assert_eq!(selector_base(0, usize::MAX), None);
 }

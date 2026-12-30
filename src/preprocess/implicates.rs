@@ -113,7 +113,7 @@ const LOCAL_SHARE: f64 = 0.1;
 const PHASE_SEED: u64 = 1;
 /// The proof steps end once the run's whole allowance divided by this passes,
 /// in the clock's currency, with no clause proven that could be emitted.
-pub(super) const DROUGHT_PARTS: u32 = 5;
+const DROUGHT_PARTS: u32 = 5;
 /// Under the deterministic clock, a proof stage that reaches its end while
 /// clauses are still being proven goes on until the drought passes with no
 /// proof, but not once the component has been charged this many times its
@@ -149,6 +149,34 @@ impl Keep {
         Keep {
             node: scale(NODE_KEEP),
             component: scale(COMPONENT_KEEP),
+        }
+    }
+}
+
+/// What one component's implied-clause search may spend, together with the
+/// whole run's drought and candidate caps.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ImplicatesBudget {
+    pub allowance: Allowance,
+    /// How long the proof steps go on with no clause proven that could be
+    /// emitted: the whole run's allowance over [`DROUGHT_PARTS`].
+    pub drought: Duration,
+    /// How many candidates a step keeps, from the whole run's allowance.
+    pub keep: Keep,
+}
+
+impl ImplicatesBudget {
+    /// `nominal` out of a run whose whole allowance is `total`.
+    pub(crate) fn of_run(
+        clock: PreprocessClock,
+        nominal: Duration,
+        total: Duration,
+        deadline: Option<Instant>,
+    ) -> Self {
+        ImplicatesBudget {
+            allowance: Allowance::new(clock, nominal, deadline),
+            drought: total / DROUGHT_PARTS,
+            keep: Keep::of_run(total),
         }
     }
 }
@@ -224,7 +252,11 @@ pub(crate) fn find_shared(
         let left = total.saturating_sub(spent);
         let share = left.mul_f64(c as f64 / cells_left as f64);
         cells_left -= c;
-        let found = find(f, t, &Allowance::of_run(clock, share, total, deadline));
+        let found = find(
+            f,
+            t,
+            &ImplicatesBudget::of_run(clock, share, total, deadline),
+        );
         // A part that ran past the run's deadline reports `Duration::MAX`.
         spent = spent.saturating_add(found.spent);
         out.push(Some(drop_if_mostly_at_empty_nodes(found)));
@@ -257,12 +289,13 @@ fn drop_if_mostly_at_empty_nodes(mut found: Found) -> Found {
 
 /// Binary clauses `formula` implies whose two variables are open at their
 /// lowest common ancestor in `vtree`, and ternary clauses it implies over
-/// three variables open at one node, found within `allowance`.
-pub(crate) fn find(formula: &CnfFormula, vtree: &Vtree, allowance: &Allowance) -> Found {
+/// three variables open at one node, found within `budget`.
+pub(crate) fn find(formula: &CnfFormula, vtree: &Vtree, budget: &ImplicatesBudget) -> Found {
     let layout = Layout::new(vtree);
     let reach = Reach::new(formula, &layout);
     let open = OpenCounts::new(vtree, &layout, &reach);
 
+    let allowance = &budget.allowance;
     let meter = PreprocessMeter::new(allowance.clock).with_backstop(allowance.deadline);
     let allowed = allowance.limit();
     // Under the wall clock each solver call stops at its stage's end, so a
@@ -275,7 +308,7 @@ pub(crate) fn find(formula: &CnfFormula, vtree: &Vtree, allowance: &Allowance) -
         Duration::ZERO
     };
     let base = Spend::begin(meter, PreprocessPhase::Implicates, allowed, allowed / 2);
-    let mut spend = StepSpend::new(base, allowance.drought, bound);
+    let mut spend = StepSpend::new(base, budget.drought, bound);
     let literals: usize = formula.clauses().iter().map(|c| c.literals.len()).sum();
     spend
         .base
@@ -287,7 +320,7 @@ pub(crate) fn find(formula: &CnfFormula, vtree: &Vtree, allowance: &Allowance) -
         layout: &layout,
         reach: &reach,
         open: &open,
-        keep: allowance.keep,
+        keep: budget.keep,
     };
     let (mut clauses, ran_out) = if open.any() {
         spend.arm();
@@ -341,7 +374,7 @@ fn run_steps(tree: &Tree<'_>, spend: &mut StepSpend, allowed: Duration) -> (Vec<
         return (Vec::new(), false);
     };
     let n = formula.num_vars() as usize;
-    add_formula(&mut solver, formula);
+    solver.add_formula(formula);
     let Some(batch) = draw_models(&mut solver, n, spend) else {
         return (Vec::new(), false);
     };
@@ -737,23 +770,13 @@ impl Cells {
         if batch.count == 0 {
             return 0;
         }
-        let full = if batch.count == 64 {
-            u64::MAX
-        } else {
-            (1u64 << batch.count) - 1
-        };
         let mut read = 0u64;
         for i in 0..self.len() {
             if !self.status[i].open() {
                 continue;
             }
-            let mut f = full;
-            for &l in self.lits(i) {
-                let w = batch.words[l.unsigned_abs() as usize - 1];
-                f &= if l > 0 { !w & full } else { w };
-            }
             read += self.r as u64;
-            if f != 0 {
+            if batch.refutes(self.lits(i)) {
                 self.status[i] = Cell::Refuted;
             }
         }
@@ -919,7 +942,6 @@ struct Gather {
     in_formula: HashSet<[i32; 3]>,
     /// Whether candidates in the formula are kept, as known (uncapped).
     keep_known: bool,
-    full: u64,
     node: Vec<Ranked>,
     all: Vec<Ranked>,
     known: Vec<Ranked>,
@@ -927,7 +949,7 @@ struct Gather {
 }
 
 impl Gather {
-    fn new(formula: &CnfFormula, r: usize, emits: bool, keep: Keep, batch: &ModelBatch) -> Self {
+    fn new(formula: &CnfFormula, r: usize, emits: bool, keep: Keep) -> Self {
         let in_formula = formula
             .clauses()
             .iter()
@@ -947,11 +969,6 @@ impl Gather {
             emits,
             in_formula,
             keep_known: r == 2,
-            full: if batch.count == 64 {
-                u64::MAX
-            } else {
-                (1u64 << batch.count) - 1
-            },
             node: Vec::new(),
             all: Vec::new(),
             known: Vec::new(),
@@ -962,12 +979,7 @@ impl Gather {
     /// Consider the candidate `lits` of node `node`, `seq`-th in candidate
     /// order.
     fn offer(&mut self, lits: &[i32], node: usize, seq: u64, batch: &ModelBatch) {
-        let mut f = self.full;
-        for &l in lits {
-            let w = batch.words[l.unsigned_abs() as usize - 1];
-            f &= if l > 0 { !w & self.full } else { w };
-        }
-        if f != 0 {
+        if batch.refutes(lits) {
             return;
         }
         let mut item = Ranked {
@@ -1040,7 +1052,7 @@ fn pair_cells(
     spend: &mut StepSpend,
 ) -> Cells {
     const SIGNS: [(i32, i32); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
-    let mut gather = Gather::new(tree.formula, 2, true, tree.keep, batch);
+    let mut gather = Gather::new(tree.formula, 2, true, tree.keep);
     let until = spend.gather_until();
     let mut seq = 0u64;
     'nodes: for node in 0..tree.layout.nodes.len() {
@@ -1082,7 +1094,7 @@ fn set_cells(
     rank: &mut Rank,
     spend: &mut StepSpend,
 ) -> Cells {
-    let mut gather = Gather::new(tree.formula, r, r == 3, tree.keep, batch);
+    let mut gather = Gather::new(tree.formula, r, r == 3, tree.keep);
     let mut lits = vec![0i32; r];
     let until = spend.gather_until();
     let mut seq = 0u64;
@@ -1188,6 +1200,21 @@ impl ModelBatch {
             }
         }
         self.count += 1;
+    }
+
+    /// Whether some model in this batch falsifies every literal of `lits`.
+    fn refutes(&self, lits: &[i32]) -> bool {
+        let full = if self.count == 64 {
+            u64::MAX
+        } else {
+            (1u64 << self.count) - 1
+        };
+        let mut f = full;
+        for &l in lits {
+            let w = self.words[l.unsigned_abs() as usize - 1];
+            f &= if l > 0 { !w } else { w };
+        }
+        f != 0
     }
 }
 
@@ -1371,15 +1398,6 @@ fn add_clause(solver: &mut CaDiCal, lits: &[i32]) {
         solver.add(l);
     }
     solver.add(0);
-}
-
-fn add_formula(solver: &mut CaDiCal, formula: &CnfFormula) {
-    for clause in formula.clauses() {
-        for lit in &clause.literals {
-            solver.add(lit.to_dimacs());
-        }
-        solver.add(0);
-    }
 }
 
 /// Freeze every variable a clause of `formula` holds, so no later call
@@ -1590,7 +1608,7 @@ fn propagation_tries(
     let Some(mut own) = CaDiCal::new() else {
         return;
     };
-    add_formula(&mut own, formula);
+    own.add_formula(formula);
     spend.scan(
         formula
             .clauses()
@@ -1732,6 +1750,17 @@ fn propagation_pass(
 /// guarded by a selector of its lowest common ancestor, and a node's selector
 /// switches on its children's, so assuming a node's selector switches on
 /// exactly the clauses inside it.
+/// First selector variable id for `local_check`, if every selector
+/// `num_vars + 1 ..= num_vars + num_nodes` fits in positive DIMACS `i32` ids.
+pub(super) fn selector_base(num_vars: u32, num_nodes: usize) -> Option<i32> {
+    let base = i32::try_from(num_vars).ok()?.checked_add(1)?;
+    if num_nodes > 0 {
+        let last_offset = i32::try_from(num_nodes - 1).ok()?;
+        base.checked_add(last_offset)?;
+    }
+    Some(base)
+}
+
 fn local_check(
     formula: &CnfFormula,
     vtree: &Vtree,
@@ -1745,11 +1774,13 @@ fn local_check(
     if proven.is_empty() {
         return emitted;
     }
+    let Some(base) = selector_base(formula.num_vars(), vtree.num_nodes()) else {
+        return emitted;
+    };
     let Some(mut solver) = CaDiCal::new() else {
         return emitted;
     };
-    let base = formula.num_vars() as i32 + 1;
-    let select = |t: VtreeIdx| base + t.0 as i32;
+    let select = |t: VtreeIdx| base + i32::try_from(t.0).expect("selector_base checked num_nodes");
     for t in 0..vtree.num_nodes() {
         let t = VtreeIdx(t as u32);
         if let Some(p) = vtree.node(t).parent() {

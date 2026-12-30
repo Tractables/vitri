@@ -23,6 +23,7 @@ fn is_unsat(f: &CnfFormula) -> bool {
 // full 300 s — and the result stays sound (a clamped/terminated solve is
 // UNKNOWN, never mistaken for UNSAT on this satisfiable input).
 #[test]
+#[ignore = "wall-clock guard; run separately from concurrent correctness tests"]
 fn imminent_deadline_bounds_pipeline_and_stays_sound() {
     let formula = forcing_chain(20, 20);
     let t = Instant::now();

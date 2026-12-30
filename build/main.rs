@@ -39,19 +39,20 @@ fn main() {
 
     // One compiler choice and one prerequisite check for the Arjun build.
     println!("cargo:rerun-if-env-changed=VITRI_CXX");
-    println!(
-        "cargo:rerun-if-env-changed={}",
-        toolchain::EMSCRIPTEN_PREFIX
-    );
+    println!("cargo:rerun-if-env-changed=AR");
+    for var in cmake::CACHE_ENV_VARS {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     // Set by cargo for build scripts; the target's OS, not the host's.
     let toolchain = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("emscripten") {
-        prereqs::require_prereqs(&out_dir, None);
+        prereqs::require_prereqs(&out_dir, None, "emar");
         toolchain::Toolchain::emscripten()
     } else {
         let (cc, cxx) = toolchain::find_cxx();
-        prereqs::require_prereqs(&out_dir, Some((&cc, &cxx)));
-        toolchain::Toolchain::native(cc, cxx)
+        let ar = toolchain::find_ar();
+        prereqs::require_prereqs(&out_dir, Some((&cc, &cxx)), &ar);
+        toolchain::Toolchain::native(cc, cxx, ar)
     };
 
     build_arjun(&out_dir, &toolchain);

@@ -175,17 +175,14 @@ fn anytime_count_preserving_no_sbva() {
     );
 }
 
-/// Seeding soundness: the backbone units + equiv clauses harvested from
-/// Arjun's minimize stage, when appended to the ORIGINAL formula, must
-/// preserve its full model count exactly (they are redundant — satisfied by
-/// every model). This is the invariant the raw-lane seeding relies on, in
-/// the same var space the raw lane augments (no renumber). Also asserts the
+/// Seeding soundness: the backbone units harvested from Arjun's minimize stage,
+/// when appended to the ORIGINAL formula, must preserve its full model count
+/// exactly (they are redundant — satisfied by every model). Also asserts the
 /// harvest actually fires (backbone non-empty) on a formula with a forced
 /// literal, so the test would catch a silently-empty getter.
 #[test]
-fn seed_backbone_equiv_count_preserving() {
-    // variable 1 forced true (unit); 1→2→3 implication chain; variable 4 mirrors
-    // variable 5 via (4≡5)-style binaries so a binary-xor equivalence is available.
+fn seed_backbone_count_preserving() {
+    // variable 1 forced true (unit); 1→2→3 implication chain.
     let formula = CnfFormula::from_parts(
         5,
         vec![
@@ -213,8 +210,8 @@ fn seed_backbone_equiv_count_preserving() {
         "expected a non-empty backbone harvest"
     );
 
-    // Augment the ORIGINAL formula exactly as the raw lane's seeding does,
-    // then brute-count — must be unchanged.
+    // Augment the ORIGINAL formula with the harvested backbone units, then
+    // brute-count — must be unchanged.
     let mut seeded = formula.clone();
     for &l in &r.backbone {
         assert!(
@@ -223,18 +220,10 @@ fn seed_backbone_equiv_count_preserving() {
         );
         seeded.clauses_mut().push(Clause::new(vec![l]));
     }
-    for &(a, b) in &r.equiv {
-        assert!(
-            a.var.get() <= formula.num_vars() && b.var.get() <= formula.num_vars(),
-            "equiv var out of input space"
-        );
-        seeded.clauses_mut().push(Clause::new(vec![a, b.negated()]));
-        seeded.clauses_mut().push(Clause::new(vec![a.negated(), b]));
-    }
     assert_eq!(
         brute_force_mc(&seeded),
         expected,
-        "seeding backbone+equiv changed the model count (unsound translation/encoding)"
+        "seeding backbone changed the model count (unsound translation/encoding)"
     );
 }
 

@@ -22,12 +22,12 @@ use crate::cnf::CnfFormula;
 use crate::error::VitriError;
 use crate::vtree::{Vtree, VtreeIdx};
 use rustc_hash::FxHashMap;
-use std::collections::VecDeque;
 
 pub(crate) mod agg;
-/// A formula's shape, which structure-sensitive selection reads. Defined in
-/// [`crate::cnf`], beside the statistics it is made of, and named here because
-/// selection is what consults it.
+/// Whole-formula shape statistics (clause-width and occurrence dispersion,
+/// and `coloring_like`). Defined in [`crate::cnf`] beside the statistics it
+/// is made of, and re-exported here for callers inspecting structure metrics
+/// alongside vtree scores.
 pub use crate::cnf::StructureProfile;
 pub use agg::DEFAULT_MARGIN;
 mod memo;
@@ -35,14 +35,13 @@ mod per_node;
 pub(crate) mod tables;
 
 pub(crate) use memo::CostMemo;
+pub(crate) use per_node::FormulaIndex;
 use per_node::{
     Layout, SubtreeTables, context_width_from_high_lca, max_from_counts, stddev_from_counts,
 };
 pub(crate) use per_node::{
     clause_lca_counts, clause_lca_nodes, load_stats, vtree_context_width_per_node,
 };
-#[cfg(test)]
-use per_node::{crossing_clauses, node_depths, outside_context_tables, subtree_tables};
 
 /// Check that `vtree` has a leaf for every variable `formula` names, which is
 /// what every scan below indexes on.
@@ -99,7 +98,28 @@ pub(crate) const BUILT_FROM_THIS_FORMULA: &str = "vtree was built from this form
 /// for, which is the one way the two arguments can fail to be about the same
 /// formula.
 pub fn vtree_cost(vtree: &Vtree, formula: &CnfFormula) -> Result<f64, VitriError> {
-    Ok(VtreeScores::compute(vtree, formula, None)?.cost)
+    covered_by(vtree, formula)?;
+    let tables = tables::Tables::build_with_index(vtree, formula, false, false, None);
+    let load_stddev = stddev_from_counts(tables.clause_at());
+    Ok(
+        unified_cost_terms(vtree, formula, tables.cost_tables(), load_stddev)
+            .iter()
+            .sum(),
+    )
+}
+
+/// [`vtree_cost`] reusing precomputed formula-side indices, after [`covered_by`]
+/// has already succeeded.
+pub(super) fn vtree_cost_with_index(
+    vtree: &Vtree,
+    formula: &CnfFormula,
+    index: &FormulaIndex,
+) -> f64 {
+    let tables = tables::Tables::build_with_index(vtree, formula, false, false, Some(index));
+    let load_stddev = stddev_from_counts(tables.clause_at());
+    unified_cost_terms(vtree, formula, tables.cost_tables(), load_stddev)
+        .iter()
+        .sum()
 }
 
 /// Which whole-tree aggregate ranker selects a portfolio build's candidates.
@@ -184,46 +204,95 @@ fn separator_terms(
     tight_widths: &[u32],
     clause_count: u64,
 ) -> (f64, f64, f64) {
-    let mut second = vec![0u32; vtree.num_nodes()];
-    let mut cross_width = vec![0u32; vtree.num_nodes()];
-    let mut width = vec![0f64; vtree.num_nodes()];
-    for t in vtree.bottomup() {
-        let i = t.idx();
-        let is_leaf = vtree.node(t).is_leaf();
-        let bounds = sorted_bounds(ctx_in[i], ctx_out[i], cross[i], is_leaf);
-        let leaf_cap = if is_leaf { 1 } else { u32::MAX };
-        second[i] = bounds[1];
-        cross_width[i] = cross[i].min(leaf_cap);
-        width[i] = if is_leaf {
-            f64::from(tight_widths[i])
+    let update_peak = |peak: &mut Option<f64>, value: f64| {
+        if value > 0.0 {
+            *peak = Some(peak.map_or(value, |cur| cur.max(value)));
+        }
+    };
+    let cross_width = |node: VtreeIdx| -> f64 {
+        let c = cross[node.idx()];
+        f64::from(if vtree.node(node).is_leaf() {
+            c.min(1)
         } else {
-            cut_width(ctx_in[i], cross[i], clause_count)
-        };
-    }
+            c
+        })
+    };
 
-    let mut tight_terms = Vec::with_capacity(vtree.num_nodes() / 2);
-    let mut bound_terms = Vec::with_capacity(vtree.num_nodes() / 2);
-    let mut capped_terms = Vec::with_capacity(vtree.num_nodes() / 2);
-    let mut pair_cross_terms = Vec::with_capacity(vtree.num_nodes() / 2);
-    let mut out_terms = Vec::with_capacity(vtree.num_nodes() / 2);
+    let mut peak_tight = None;
+    let mut peak_bound = None;
+    let mut peak_capped = None;
+    let mut peak_pair_cross = None;
+    let mut peak_out = None;
     for (t, left, right) in vtree.internal_bottomup() {
         let i = t.idx();
-        tight_terms.push(width[i]);
-        bound_terms.push(f64::from(tight_widths[i]));
-        capped_terms
-            .push(f64::from(tight_widths[i]) + f64::from((second[i] - tight_widths[i]).min(7)));
-        pair_cross_terms
-            .push(f64::from(cross_width[left.idx()]) + f64::from(cross_width[right.idx()]));
-        out_terms.push(f64::from(ctx_out[i]));
+        let tw = tight_widths[i];
+        let second = sorted_bounds(ctx_in[i], ctx_out[i], cross[i], false)[1];
+        update_peak(
+            &mut peak_tight,
+            cut_width(ctx_in[i], cross[i], clause_count),
+        );
+        update_peak(&mut peak_bound, f64::from(tw));
+        update_peak(
+            &mut peak_capped,
+            f64::from(tw) + f64::from((second - tw).min(7)),
+        );
+        update_peak(&mut peak_pair_cross, cross_width(left) + cross_width(right));
+        update_peak(&mut peak_out, f64::from(ctx_out[i]));
     }
-    let tight = log2_sum_exp(&tight_terms);
+    let Some(pt) = peak_tight else {
+        return (0.0, 0.0, 0.0);
+    };
+
+    let mut sum_tight = 0.0f64;
+    let mut sum_bound = 0.0f64;
+    let mut sum_capped = 0.0f64;
+    let mut sum_pair_cross = 0.0f64;
+    let mut sum_out = 0.0f64;
+    for (t, left, right) in vtree.internal_bottomup() {
+        let i = t.idx();
+        let w = cut_width(ctx_in[i], cross[i], clause_count);
+        if w > 0.0 {
+            sum_tight += 2f64.powf(w - pt);
+        }
+        let tw = tight_widths[i];
+        if let Some(pb) = peak_bound {
+            let b = f64::from(tw);
+            if b > 0.0 {
+                sum_bound += 2f64.powf(b - pb);
+            }
+        }
+        if let Some(pc) = peak_capped {
+            let second = sorted_bounds(ctx_in[i], ctx_out[i], cross[i], false)[1];
+            let c = f64::from(tw) + f64::from((second - tw).min(7));
+            if c > 0.0 {
+                sum_capped += 2f64.powf(c - pc);
+            }
+        }
+        if let Some(pp) = peak_pair_cross {
+            let p = cross_width(left) + cross_width(right);
+            if p > 0.0 {
+                sum_pair_cross += 2f64.powf(p - pp);
+            }
+        }
+        if let Some(po) = peak_out {
+            let o = f64::from(ctx_out[i]);
+            if o > 0.0 {
+                sum_out += 2f64.powf(o - po);
+            }
+        }
+    }
+
+    let tight = pt + sum_tight.log2();
     // The excess term is the gap between the smallest and the second-smallest
     // of the three bounds, so it is measured against the sum of the smallest.
-    let tight_bound = log2_sum_exp(&bound_terms);
-    let capped_gap = (log2_sum_exp(&capped_terms) - tight_bound).max(0.0);
-    let pair_cross_gap = (log2_sum_exp(&pair_cross_terms) - tight_bound).max(0.0);
+    let tight_bound = peak_bound.map_or(0.0, |p| p + sum_bound.log2());
+    let capped_sum = peak_capped.map_or(0.0, |p| p + sum_capped.log2());
+    let pair_cross_sum = peak_pair_cross.map_or(0.0, |p| p + sum_pair_cross.log2());
+    let out_sum = peak_out.map_or(0.0, |p| p + sum_out.log2());
+    let capped_gap = (capped_sum - tight_bound).max(0.0);
+    let pair_cross_gap = (pair_cross_sum - tight_bound).max(0.0);
     let excess = (capped_gap - (1.0 + pair_cross_gap).log2()).max(0.0);
-    (tight, excess, log2_sum_exp(&out_terms))
+    (tight, excess, out_sum)
 }
 
 const UNIQUE_PRESSURE_THRESHOLD: f64 = 7.672_358_059_638_748;
@@ -285,19 +354,41 @@ fn successor_guard_correction(
         + 1.5 * (63.0 - f64::from(outside_symmetric_difference_max)).clamp(0.0, 1.0)
 }
 
-#[cfg(test)]
-fn vtree_depth(vtree: &Vtree) -> u32 {
-    node_depths(vtree).into_iter().max().unwrap_or(0)
-}
-
 fn context_direction_sums(vtree: &Vtree, ctx_in: &[u32]) -> (f64, f64) {
-    let mut left_terms = Vec::with_capacity(vtree.num_nodes() / 2);
-    let mut right_terms = Vec::with_capacity(vtree.num_nodes() / 2);
+    let mut peak_left: Option<f64> = None;
+    let mut peak_right: Option<f64> = None;
     for (_, left, right) in vtree.internal_bottomup() {
-        left_terms.push(f64::from(ctx_in[left.idx()]));
-        right_terms.push(f64::from(ctx_in[right.idx()]));
+        let l = f64::from(ctx_in[left.idx()]);
+        if l > 0.0 {
+            peak_left = Some(peak_left.map_or(l, |cur| cur.max(l)));
+        }
+        let r = f64::from(ctx_in[right.idx()]);
+        if r > 0.0 {
+            peak_right = Some(peak_right.map_or(r, |cur| cur.max(r)));
+        }
     }
-    (log2_sum_exp(&left_terms), log2_sum_exp(&right_terms))
+    let mut sum_left = 0.0f64;
+    let mut sum_right = 0.0f64;
+    if peak_left.is_some() || peak_right.is_some() {
+        for (_, left, right) in vtree.internal_bottomup() {
+            if let Some(pl) = peak_left {
+                let l = f64::from(ctx_in[left.idx()]);
+                if l > 0.0 {
+                    sum_left += 2f64.powf(l - pl);
+                }
+            }
+            if let Some(pr) = peak_right {
+                let r = f64::from(ctx_in[right.idx()]);
+                if r > 0.0 {
+                    sum_right += 2f64.powf(r - pr);
+                }
+            }
+        }
+    }
+    (
+        peak_left.map_or(0.0, |p| p + sum_left.log2()),
+        peak_right.map_or(0.0, |p| p + sum_right.log2()),
+    )
 }
 
 fn directional_context_excess(vtree: &Vtree, ctx_in: &[u32], depth: u32) -> f64 {
@@ -335,62 +426,151 @@ fn clause_load_cost(vtree: &Vtree, clause_at: &[u32], subtree: &SubtreeTables) -
 }
 
 fn maximum_matching_size(adjacency: &[Vec<usize>]) -> u32 {
-    let mut pair_left = vec![None; adjacency.len()];
-    let mut pair_right = FxHashMap::default();
-    let mut left_seen = vec![0u32; adjacency.len()];
-    let mut right_seen = FxHashMap::default();
-    let mut parent_right = FxHashMap::default();
-    let mut visit = 0u32;
-    let mut size = 0u32;
+    const NONE: u32 = u32::MAX;
+    let n_left = adjacency.len();
+    if n_left == 0 {
+        return 0;
+    }
+    if n_left == 1 {
+        return u32::from(!adjacency[0].is_empty());
+    }
 
-    for start in 0..adjacency.len() {
-        if pair_left[start].is_some() {
-            continue;
+    // Remap arbitrary right-side ids to dense `0..n_right` once into a flat CSR
+    // so the Hopcroft-Karp phases index plain slices with no hashing.
+    let total_edges: usize = adjacency.iter().map(Vec::len).sum();
+    if total_edges == 0 {
+        return 0;
+    }
+    let mut right_ids: FxHashMap<usize, u32> = FxHashMap::default();
+    let mut adj_starts = Vec::with_capacity(n_left + 1);
+    let mut adj_edges = Vec::with_capacity(total_edges);
+    adj_starts.push(0u32);
+    for neighbours in adjacency {
+        for &right in neighbours {
+            let next = right_ids.len() as u32;
+            let dense = *right_ids.entry(right).or_insert(next);
+            adj_edges.push(dense);
         }
-        visit = visit.checked_add(1).unwrap_or_else(|| {
-            left_seen.fill(0);
-            right_seen.clear();
-            1
-        });
-        let mut queue = VecDeque::from([start]);
-        left_seen[start] = visit;
-        let mut endpoint = None;
-        'search: while let Some(left) = queue.pop_front() {
-            for &right in &adjacency[left] {
-                if right_seen.get(&right) == Some(&visit) {
-                    continue;
-                }
-                right_seen.insert(right, visit);
-                parent_right.insert(right, left);
-                match pair_right.get(&right).copied() {
-                    None => {
-                        endpoint = Some(right);
-                        break 'search;
-                    }
-                    Some(mate) if left_seen[mate] != visit => {
-                        left_seen[mate] = visit;
-                        queue.push_back(mate);
-                    }
-                    Some(_) => {}
+        adj_starts.push(adj_edges.len() as u32);
+    }
+    let n_right = right_ids.len();
+    if n_right <= 1 {
+        return n_right as u32;
+    }
+
+    let mut pair_left = vec![NONE; n_left];
+    let mut pair_right = vec![NONE; n_right];
+    let mut matched = 0usize;
+    for u in 0..n_left {
+        let s = adj_starts[u] as usize;
+        let e = adj_starts[u + 1] as usize;
+        for &v in &adj_edges[s..e] {
+            if pair_right[v as usize] == NONE {
+                pair_left[u] = v;
+                pair_right[v as usize] = u as u32;
+                matched += 1;
+                break;
+            }
+        }
+    }
+    if matched == n_left || matched == n_right {
+        return matched as u32;
+    }
+
+    let mut dist = vec![NONE; n_left];
+    let mut queue = Vec::with_capacity(n_left);
+    let mut next_edge = vec![0u32; n_left];
+    let mut stack_u: Vec<u32> = Vec::new();
+    let mut stack_v: Vec<u32> = Vec::new();
+
+    loop {
+        queue.clear();
+        dist.fill(NONE);
+        for (u, &mate) in pair_left.iter().enumerate() {
+            if mate == NONE {
+                dist[u] = 0;
+                queue.push(u as u32);
+            }
+        }
+        let mut best_dist = NONE;
+        let mut head = 0usize;
+        while head < queue.len() {
+            let u = queue[head] as usize;
+            head += 1;
+            let d = dist[u];
+            if d >= best_dist {
+                break;
+            }
+            let s = adj_starts[u] as usize;
+            let e = adj_starts[u + 1] as usize;
+            for &v in &adj_edges[s..e] {
+                let mate = pair_right[v as usize];
+                if mate == NONE {
+                    best_dist = d;
+                    break;
+                } else if dist[mate as usize] == NONE {
+                    dist[mate as usize] = d + 1;
+                    queue.push(mate);
                 }
             }
         }
-        let Some(mut right) = endpoint else {
-            continue;
-        };
-        loop {
-            let left = parent_right[&right];
-            let previous = pair_left[left];
-            pair_left[left] = Some(right);
-            pair_right.insert(right, left);
-            let Some(previous) = previous else {
-                break;
-            };
-            right = previous;
+        if best_dist == NONE {
+            break;
         }
-        size += 1;
+
+        next_edge.copy_from_slice(&adj_starts[..n_left]);
+        for start in 0..n_left {
+            if pair_left[start] != NONE {
+                continue;
+            }
+            stack_u.clear();
+            stack_v.clear();
+            stack_u.push(start as u32);
+            let mut augmented = false;
+            while let Some(&u_u32) = stack_u.last() {
+                let u = u_u32 as usize;
+                let end = adj_starts[u + 1];
+                let d_next = dist[u] + 1;
+                let mut pushed = false;
+                while next_edge[u] < end {
+                    let v = adj_edges[next_edge[u] as usize];
+                    next_edge[u] += 1;
+                    let mate = pair_right[v as usize];
+                    if mate == NONE {
+                        stack_v.push(v);
+                        augmented = true;
+                        break;
+                    }
+                    if dist[mate as usize] == d_next {
+                        stack_v.push(v);
+                        stack_u.push(mate);
+                        pushed = true;
+                        break;
+                    }
+                }
+                if augmented {
+                    break;
+                }
+                if !pushed {
+                    dist[u] = NONE;
+                    stack_u.pop();
+                    stack_v.pop();
+                }
+            }
+            if augmented {
+                for (&u, &v) in stack_u.iter().zip(&stack_v) {
+                    pair_left[u as usize] = v;
+                    pair_right[v as usize] = u;
+                    dist[u as usize] = NONE;
+                }
+                matched += 1;
+            }
+        }
+        if matched == n_left || matched == n_right {
+            break;
+        }
     }
-    size
+    matched as u32
 }
 
 /// Every clause bucketed at one node, split into the literals whose variables
@@ -465,6 +645,7 @@ fn local_join_features(
         return (0.0, 0.0);
     }
     let (entry, exit) = layout.intervals();
+    let denom = clause_count.max(1) as f64;
     let mut peak_excess = 0.0f64;
     let mut tight_unique_pressure_max = 0.0f64;
     for (t, left, _) in vtree.internal_bottomup() {
@@ -478,12 +659,83 @@ fn local_join_features(
         else {
             continue;
         };
-        let split = split_at_node(clause_ids, formula, vtree, left, entry, exit);
-        let left_adjacency: Vec<Vec<usize>> = split.iter().map(|(l, _)| variables_of(l)).collect();
-        let right_adjacency: Vec<Vec<usize>> = split.iter().map(|(_, r)| variables_of(r)).collect();
-        let matching =
-            maximum_matching_size(&left_adjacency).min(maximum_matching_size(&right_adjacency));
-        let density = f64::from(matching) * clause_ids.len() as f64 / clause_count.max(1) as f64;
+        let (lo, hi) = (entry[left.idx()], exit[left.idx()]);
+        let matching = if clause_ids.len() == 1 {
+            let (mut has_left, mut has_right) = (false, false);
+            for lit in &formula.clauses()[clause_ids[0]].literals {
+                let at = entry[vtree.leaf_of(lit.var).idx()];
+                if lo <= at && at < hi {
+                    has_left = true;
+                } else {
+                    has_right = true;
+                }
+                if has_left && has_right {
+                    break;
+                }
+            }
+            u32::from(has_left && has_right)
+        } else {
+            let mut left_adjacency: Vec<Vec<usize>> = Vec::with_capacity(clause_ids.len());
+            let mut right_adjacency: Vec<Vec<usize>> = Vec::with_capacity(clause_ids.len());
+            for &clause_idx in clause_ids {
+                let mut left_vars = Vec::new();
+                let mut right_vars = Vec::new();
+                for lit in &formula.clauses()[clause_idx].literals {
+                    let at = entry[vtree.leaf_of(lit.var).idx()];
+                    let var = lit.var.idx();
+                    if lo <= at && at < hi {
+                        left_vars.push(var);
+                    } else {
+                        right_vars.push(var);
+                    }
+                }
+                for side in [&mut left_vars, &mut right_vars] {
+                    side.sort_unstable();
+                    side.dedup();
+                }
+                left_adjacency.push(left_vars);
+                right_adjacency.push(right_vars);
+            }
+            let m_left = maximum_matching_size(&left_adjacency);
+            let upper_density = f64::from(m_left) * clause_ids.len() as f64 / denom;
+            let can_improve_excess = shallow && upper_density - 4.0 > peak_excess;
+            let can_improve_pressure = upper_density * unique_scale > tight_unique_pressure_max;
+            if !can_improve_excess && !can_improve_pressure {
+                continue;
+            }
+            m_left.min(maximum_matching_size(&right_adjacency))
+        };
+        let density = f64::from(matching) * clause_ids.len() as f64 / denom;
+        if shallow {
+            peak_excess = peak_excess.max(density - 4.0);
+        }
+        tight_unique_pressure_max = tight_unique_pressure_max.max(density * unique_scale);
+    }
+    (peak_excess, tight_unique_pressure_max)
+}
+
+fn local_join_features_from_density(
+    vtree: &Vtree,
+    clause_at: &[u32],
+    density_total: &[f64],
+    clause_count: u64,
+    shallow: bool,
+    tight_unique_sum: &[u32],
+) -> (f64, f64) {
+    let mut peak_excess = 0.0f64;
+    let mut tight_unique_pressure_max = 0.0f64;
+    for (t, _, _) in vtree.internal_bottomup() {
+        let i = t.idx();
+        let load = u64::from(clause_at[i]);
+        if load == 0 {
+            continue;
+        }
+        let Some(unique_scale) =
+            matching_activates(load, tight_unique_sum[i], clause_count, shallow)
+        else {
+            continue;
+        };
+        let density = density_total[i];
         if shallow {
             peak_excess = peak_excess.max(density - 4.0);
         }
@@ -504,6 +756,8 @@ struct UnifiedCostTables<'a> {
     subtree: &'a SubtreeTables,
     boundaries: &'a BoundaryTables,
     depth: &'a [u32],
+    /// Precomputed `local_join_density_total` per node when the split pass ran.
+    density_total: Option<&'a [f64]>,
 }
 
 /// The eleven weighted addends [`vtree_cost`] sums, in the order it sums them
@@ -572,16 +826,27 @@ pub(in crate::score) fn unified_cost_terms(
     let chain = (1.0 + (5.0 * f64::from(depth) - leaves - 1.0).max(0.0)).log2();
     let high_load = (1.0 + load_stddev).log2() * (tight - 16.0).max(0.0);
     let shallow = 5 * u64::from(depth) <= u64::from(vtree.num_leaves()) + 1;
-    let clauses_at = matching_clauses_at(vtree, &tables, clause_count, shallow);
-    let (join, tight_unique_pressure) = local_join_features(
-        vtree,
-        formula,
-        tables.layout,
-        &clauses_at,
-        clause_count,
-        shallow,
-        &child_boundaries.tight_unique_sum,
-    );
+    let (join, tight_unique_pressure) = if let Some(density_total) = tables.density_total {
+        local_join_features_from_density(
+            vtree,
+            tables.clause_at,
+            density_total,
+            clause_count,
+            shallow,
+            &child_boundaries.tight_unique_sum,
+        )
+    } else {
+        let clauses_at = matching_clauses_at(vtree, &tables, clause_count, shallow);
+        local_join_features(
+            vtree,
+            formula,
+            tables.layout,
+            &clauses_at,
+            clause_count,
+            shallow,
+            &child_boundaries.tight_unique_sum,
+        )
+    };
     let directional_context = directional_context_excess(vtree, tables.ctx_in, depth);
     let output_gap = output_gap_bits(tight, outside);
     let extreme_chain = extreme_chain_guard(vtree.num_leaves(), depth);
@@ -612,17 +877,28 @@ fn matching_clauses_at(
     clause_count: u64,
     shallow: bool,
 ) -> Vec<Vec<usize>> {
-    let needs_matching = vtree.internal_bottomup().any(|(node, _, _)| {
-        matching_activates(
-            u64::from(tables.clause_at[node.idx()]),
-            tables.boundaries.tight_unique_sum[node.idx()],
-            clause_count,
-            shallow,
-        )
-        .is_some()
-    });
-    if needs_matching {
-        tables.layout.members(vtree)
+    let mut want = vec![false; vtree.num_nodes()];
+    let mut any = false;
+    for (node, _, _) in vtree.internal_bottomup() {
+        let i = node.idx();
+        let load = u64::from(tables.clause_at[i]);
+        if load > 0
+            && matching_activates(
+                load,
+                tables.boundaries.tight_unique_sum[i],
+                clause_count,
+                shallow,
+            )
+            .is_some()
+        {
+            want[i] = true;
+            any = true;
+        }
+    }
+    if any {
+        tables
+            .layout
+            .members(vtree, Some((tables.clause_at, &want)))
     } else {
         Vec::new()
     }
@@ -701,31 +977,34 @@ impl VtreeScores {
                 .max()
                 .unwrap_or(0)
         });
-        Ok(Self::from_tables(vtree, formula, tables.cost_tables(), peak_show).0)
+        Ok(Self::from_tables(
+            vtree,
+            formula,
+            tables.cost_tables(),
+            peak_show,
+        ))
     }
 
-    /// Structural statistics and the cost addends, sharing the caller's tables.
+    /// Structural statistics, sharing the caller's tables.
     fn from_tables(
         vtree: &Vtree,
         formula: &CnfFormula,
         tables: UnifiedCostTables<'_>,
         peak_context_width_show: Option<u32>,
-    ) -> (Self, [f64; 11]) {
+    ) -> Self {
         let clause_load_stddev = stddev_from_counts(tables.clause_at);
         let max_clause_load = max_from_counts(tables.clause_at);
         let peak_context_width_all = tables.ctx_in.iter().copied().max().unwrap_or(0);
-        let terms = unified_cost_terms(vtree, formula, tables, clause_load_stddev);
-        let cost = terms.iter().sum();
-        (
-            Self {
-                clause_load_stddev,
-                max_clause_load,
-                peak_context_width_all,
-                peak_context_width_show,
-                cost,
-            },
-            terms,
-        )
+        let cost = unified_cost_terms(vtree, formula, tables, clause_load_stddev)
+            .iter()
+            .sum();
+        Self {
+            clause_load_stddev,
+            max_clause_load,
+            peak_context_width_all,
+            peak_context_width_show,
+            cost,
+        }
     }
 }
 

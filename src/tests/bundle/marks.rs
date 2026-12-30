@@ -181,3 +181,161 @@ fn definition_clauses_are_recognized() {
     assert!(!marks.is_definition_clause(&[-4, 3]));
     assert_eq!(marks.supports(), vec![vec![1, 2]]);
 }
+
+/// [`DEEPER`] plus a non-held variable (10) bound by equivalence to held input
+/// 1: variable 10 stays out of every gate clause, so marks activate only
+/// because equivalence-bound variables do not count as outside variables.
+#[test]
+fn a_variable_bound_to_a_held_input_still_activates_marks() {
+    let dimacs = DEEPER.replace("p cnf 9 23", "p cnf 10 25") + "10 -1 0\n-10 1 0\n";
+    check(&dimacs);
+}
+
+/// Marked gates are set apart for plain `mc` only: the same circuit under
+/// `compile`, `wmc`, `pmc`, and `pwmc` produces no `gate_marks`.
+#[test]
+fn non_mc_modes_do_not_attach_gate_marks() {
+    let with_header = |head: &str, extra: &str| {
+        let mut out = String::from(head);
+        let (first, rest) = DEEPER.split_once('\n').expect("header line");
+        out.push_str(first);
+        out.push('\n');
+        out.push_str(extra);
+        out.push_str(rest);
+        out
+    };
+    let cases = [
+        (Mode::Compile, DEEPER.to_string()),
+        (
+            Mode::Wmc,
+            with_header("c t wmc\n", "c p weight 1 2/3 0\nc p weight -1 1/3 0\n"),
+        ),
+        (Mode::Pmc, with_header("c t pmc\n", "c p show 1 2 3 4 0\n")),
+        (
+            Mode::Pwmc,
+            with_header(
+                "c t pwmc\n",
+                "c p show 1 2 3 4 0\nc p weight 1 2/3 0\nc p weight -1 1/3 0\n",
+            ),
+        ),
+    ];
+    for (mode, dimacs) in cases {
+        let (formula, meta) = parse(&dimacs);
+        let config = RunConfig {
+            mode: Some(mode),
+            ..RunConfig::default()
+        };
+        let bundle = preprocess(&formula, &meta, &config).expect("preprocessing runs");
+        assert!(
+            bundle.gate_marks.is_none(),
+            "mode {mode:?} must not attach gate marks",
+        );
+    }
+}
+
+/// An unsatisfiable formula whose contradiction over held inputs survives unit
+/// propagation and binary equivalence extraction: `split_marked` succeeds,
+/// stage-1 simplify refutes the kept clauses (hitting `count_refuted` with no
+/// marks), and with simplify off the marked bundle still counts zero models.
+#[test]
+fn an_unsat_formula_with_marked_gates_reports_zero_models() {
+    // DEEPER already has `1 2 3 0`; the remaining seven 3-clauses over {1,2,3}
+    // make the held-input subformula UNSAT without unit or binary clauses.
+    let extra = "1 2 -3 0\n\
+                 1 -2 3 0\n\
+                 1 -2 -3 0\n\
+                 -1 2 3 0\n\
+                 -1 2 -3 0\n\
+                 -1 -2 3 0\n\
+                 -1 -2 -3 0\n";
+    let dimacs = DEEPER.replace("p cnf 9 23", "p cnf 9 30") + extra;
+    let (formula, meta) = parse(&dimacs);
+    assert_eq!(brute_force_mc(&formula), BigUint::ZERO);
+
+    for arjun in [true, false] {
+        let simp = preprocess(
+            &formula,
+            &meta,
+            &counting(PreprocessStages {
+                simplify: true,
+                arjun,
+            }),
+        )
+        .expect("preprocessing runs");
+        assert!(simp.record.unsat, "arjun={arjun} should record UNSAT");
+        assert!(
+            simp.gate_marks.is_none(),
+            "refuted bundle must carry no gate marks",
+        );
+        assert_eq!(bundle_count(&simp), BigUint::ZERO);
+
+        let raw = preprocess(
+            &formula,
+            &meta,
+            &counting(PreprocessStages {
+                simplify: false,
+                arjun,
+            }),
+        )
+        .expect("preprocessing runs");
+        assert!(
+            raw.gate_marks.is_some(),
+            "unsimplified UNSAT split keeps its gate marks",
+        );
+        assert_eq!(bundle_count(&raw), BigUint::ZERO);
+    }
+}
+
+/// A constant-folded gate (`ins.is_empty()`) has one unit definition clause
+/// `(out)` and no binary clauses.
+#[test]
+fn definition_clauses_are_recognized_for_constant_folded_gates() {
+    let marks = crate::preprocess::GateMarks {
+        unmarked: 3,
+        definitions: vec![
+            crate::preprocess::GateDefinition {
+                out: -4,
+                ins: Vec::new(),
+            },
+            crate::preprocess::GateDefinition {
+                out: 5,
+                ins: Vec::new(),
+            },
+        ],
+    };
+    assert!(marks.is_definition_clause(&[-4]));
+    assert!(!marks.is_definition_clause(&[4]));
+    assert!(!marks.is_definition_clause(&[-4, 1]));
+    assert!(!marks.is_definition_clause(&[4, 1]));
+    assert!(marks.is_definition_clause(&[5]));
+    assert!(!marks.is_definition_clause(&[-5]));
+    assert!(!marks.is_definition_clause(&[5, -1]));
+    assert!(!marks.is_definition_clause(&[-5, 1]));
+    assert!(!marks.is_definition_clause(&[]));
+    assert_eq!(marks.supports(), vec![Vec::<u32>::new(), Vec::<u32>::new()]);
+
+    // End-to-end: forcing held input 1 false via binary clauses constant-folds
+    // gates 5 (= 1 & 2) and 7 (= 1 & -4) inside `GateSplit::attach`.
+    let dimacs = DEEPER.replace("p cnf 9 23", "p cnf 9 25") + "-1 4 0\n-1 -4 0\n";
+    let (formula, meta) = parse(&dimacs);
+    let expected = brute_force_mc(&formula);
+    assert!(expected > BigUint::ZERO);
+    let bundle = preprocess(&formula, &meta, &counting(PreprocessStages::default()))
+        .expect("preprocessing runs");
+    assert_eq!(bundle_count(&bundle), expected);
+    let marks = bundle.gate_marks.as_ref().expect("the gates are marked");
+    let folded: Vec<_> = marks
+        .definitions
+        .iter()
+        .filter(|d| d.ins.is_empty())
+        .collect();
+    assert!(
+        !folded.is_empty(),
+        "expected at least one constant-folded gate in {:?}",
+        marks.definitions,
+    );
+    for d in folded {
+        assert!(marks.is_definition_clause(&[d.out]));
+        assert!(!marks.is_definition_clause(&[-d.out]));
+    }
+}

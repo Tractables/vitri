@@ -35,7 +35,7 @@ use crate::vtree::Vtree;
 use load::feature_name;
 pub(crate) use load::{AGG_VAR, COST_ONLY, load, ranker_from_env};
 
-use super::VtreeScores;
+use super::FormulaIndex;
 use super::tables::{Feature, Tables};
 
 // ---------------------------------------------------------------------------
@@ -84,30 +84,43 @@ impl Aggregate {
     /// a 0 here is a tree that fit never saw; [`agg_score`] says so on stderr
     /// when it happens.
     ///
-    /// `values` is sorted in place by the two percentiles.
-    fn of(self, values: &mut [f64]) -> f64 {
+    /// `values` is sorted in place by the two percentiles. `sorted` tracks
+    /// whether an earlier percentile already sorted `values` in `f64::total_cmp`
+    /// order so a second percentile reuses the sorted slice.
+    fn of(self, values: &mut [f64], sorted: &mut bool) -> f64 {
         if values.is_empty() {
             return 0.0;
         }
         match self {
             Aggregate::Max => values.iter().copied().fold(f64::NEG_INFINITY, f64::max),
             Aggregate::Mean => values.iter().sum::<f64>() / values.len() as f64,
-            Aggregate::P90 => percentile(values, 90.0),
-            Aggregate::P99 => percentile(values, 99.0),
+            Aggregate::P90 => {
+                if !*sorted {
+                    values.sort_unstable_by(f64::total_cmp);
+                    *sorted = true;
+                }
+                percentile_sorted(values, 90.0)
+            }
+            Aggregate::P99 => {
+                if !*sorted {
+                    values.sort_unstable_by(f64::total_cmp);
+                    *sorted = true;
+                }
+                percentile_sorted(values, 99.0)
+            }
             Aggregate::Lse => super::log2_sum_exp(values),
         }
     }
 }
 
-/// The `q`th percentile with linear interpolation, which is what
-/// `numpy.percentile` computes by default.
+/// The `q`th percentile with linear interpolation over a slice already sorted
+/// by `f64::total_cmp`, which is what `numpy.percentile` computes by default.
 ///
 /// The position is `q/100` of the way through the order statistics; when it
 /// falls between two of them the answer is interpolated between the pair. The
 /// two-sided form is numpy's own: it interpolates from whichever end is nearer,
 /// so neither endpoint is recovered through a cancelling subtraction.
-fn percentile(values: &mut [f64], q: f64) -> f64 {
-    values.sort_by(f64::total_cmp);
+fn percentile_sorted(values: &[f64], q: f64) -> f64 {
     let last = values.len() - 1;
     let pos = q / 100.0 * last as f64;
     let below = pos.floor();
@@ -280,24 +293,36 @@ impl AggModel {
 /// four cut columns at the root and nothing else — the cut pass writes no row
 /// for it. Everywhere else every internal node contributes.
 fn gather(vtree: &Vtree, tables: &Tables, columns: &[Feature]) -> Vec<Vec<f64>> {
-    let mut gathered: Vec<Vec<f64>> = vec![Vec::new(); columns.len()];
-    for (node, left, right) in vtree.internal_bottomup() {
-        for (column, values) in columns.iter().zip(&mut gathered) {
-            if column.is_from_cut() && !tables.has_cut_row(node) {
-                continue;
+    let n_internal = vtree.internal_bottomup().len();
+    columns
+        .iter()
+        .map(|&column| {
+            let from_cut = column.is_from_cut();
+            let mut values = Vec::with_capacity(n_internal);
+            if from_cut {
+                for (node, left, right) in vtree.internal_bottomup() {
+                    if tables.has_cut_row(node) {
+                        values.push(tables.value(column, node, left, right));
+                    }
+                }
+            } else {
+                for (node, left, right) in vtree.internal_bottomup() {
+                    values.push(tables.value(column, node, left, right));
+                }
             }
-            values.push(tables.value(*column, node, left, right));
-        }
-    }
-    gathered
+            values
+        })
+        .collect()
 }
 
-/// Structural statistics and what `model` computes for `vtree` against
-/// `formula`, sharing their clause and context tables. The linear kind: the
+/// What `model` computes for `vtree` against `formula`. The linear kind: the
 /// intercept, plus each addend of the structural cost at its weight, plus each
 /// standardized aggregate at its weight, lower is better. The boosted kind: the
 /// raw input vector, which [`round_robin`] turns into a score once the
 /// component's candidates are all known.
+///
+/// When scoring several candidates against one formula, pass a shared
+/// [`FormulaIndex`] so the formula-side indices are built once.
 ///
 /// # Errors
 ///
@@ -307,9 +332,9 @@ pub(crate) fn agg_score(
     vtree: &Vtree,
     formula: &CnfFormula,
     model: &AggModel,
-    show_mask: Option<&crate::cnf::ShowMask>,
-) -> Result<(VtreeScores, AggScore), VitriError> {
-    let (stats, terms, values) = agg_numbers(vtree, formula, model, show_mask)?;
+    index: Option<&FormulaIndex>,
+) -> Result<AggScore, VitriError> {
+    let (terms, values) = agg_numbers(vtree, formula, model, index)?;
     if model.is_pairwise() {
         let inputs = model
             .inputs
@@ -319,7 +344,7 @@ pub(crate) fn agg_score(
                 Input::Aggregate(at) => values[at],
             })
             .collect();
-        return Ok((stats, AggScore::Inputs(inputs)));
+        return Ok(AggScore::Inputs(inputs));
     }
     let mut score = model.intercept;
     for (weight, term) in model.terms.iter().zip(&terms) {
@@ -328,7 +353,7 @@ pub(crate) fn agg_score(
     for (entry, value) in model.aggregates.iter().zip(&values) {
         score += entry.weight * ((value - entry.mean) / entry.sd);
     }
-    Ok((stats, AggScore::Scalar(score)))
+    Ok(AggScore::Scalar(score))
 }
 
 /// The boosted kind's scores for one component: each candidate's mean predicted
@@ -371,19 +396,21 @@ fn agg_numbers(
     vtree: &Vtree,
     formula: &CnfFormula,
     model: &AggModel,
-    show_mask: Option<&crate::cnf::ShowMask>,
-) -> Result<(VtreeScores, [f64; 11], Vec<f64>), VitriError> {
+    index: Option<&FormulaIndex>,
+) -> Result<([f64; 11], Vec<f64>), VitriError> {
     super::covered_by(vtree, formula)?;
-    let tables = Tables::build(vtree, formula, model.reads_split(), model.reads_cut());
-    let peak_show = show_mask.map(|mask| {
-        super::context_width_from_high_lca(vtree, tables.high_lca(), Some(mask))
-            .into_iter()
-            .max()
-            .unwrap_or(0)
-    });
-    let (stats, terms) = VtreeScores::from_tables(vtree, formula, tables.cost_tables(), peak_show);
+    let tables = Tables::build_with_index(
+        vtree,
+        formula,
+        model.reads_split(),
+        model.reads_cut(),
+        index,
+    );
+    let load_stddev = super::stddev_from_counts(tables.clause_at());
+    let terms = super::unified_cost_terms(vtree, formula, tables.cost_tables(), load_stddev);
 
     let mut gathered = gather(vtree, &tables, &model.columns);
+    let mut sorted = vec![false; model.columns.len()];
 
     let mut values = Vec::with_capacity(model.aggregates.len());
     for entry in &model.aggregates {
@@ -407,10 +434,10 @@ fn agg_numbers(
         }
         // A non-finite aggregate enters as 0 before standardising, which is
         // what the fit did with one.
-        let value = entry.agg.of(column);
+        let value = entry.agg.of(column, &mut sorted[entry.column]);
         values.push(if value.is_finite() { value } else { 0.0 });
     }
-    Ok((stats, terms, values))
+    Ok((terms, values))
 }
 
 // ---------------------------------------------------------------------------
@@ -472,7 +499,7 @@ fn margin_from_value(raw: Option<&str>, ranker_on: bool) -> Result<Option<f64>, 
             format!(
                 "requires a ranker: it narrows the field the ranker chooses from, and under \
                  {AGG_VAR}={COST_ONLY} the cost picks alone. Unset {MARGIN_VAR}, or set {AGG_VAR} \
-                 to a ranker."
+                 to a ranker"
             ),
         ));
     }

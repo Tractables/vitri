@@ -7,7 +7,6 @@
 use std::time::{Duration, Instant};
 
 use super::cadical_ffi::{CaDiCal, Status, Terminator};
-use super::implicates::{DROUGHT_PARTS, Keep};
 use super::meter::{PhaseMark, PreprocessMeter};
 use crate::bundle::PreprocessPhase;
 use crate::config::PreprocessClock;
@@ -21,29 +20,18 @@ pub(crate) struct Allowance {
     pub nominal: Duration,
     /// The run's deadline, which the allowance never passes.
     pub deadline: Option<Instant>,
-    /// How long the implied-clause proof steps go on with no clause proven
-    /// that could be emitted: the whole run's allowance over
-    /// [`DROUGHT_PARTS`].
-    pub drought: Duration,
-    /// How many candidates an implied-clause step keeps, from the whole run's
-    /// allowance.
-    pub keep: Keep,
 }
 
 impl Allowance {
-    /// `nominal` out of a run whose whole allowance is `total`.
-    pub(crate) fn of_run(
+    pub(crate) fn new(
         clock: PreprocessClock,
         nominal: Duration,
-        total: Duration,
         deadline: Option<Instant>,
     ) -> Self {
         Allowance {
             clock,
             nominal,
             deadline,
-            drought: total / DROUGHT_PARTS,
-            keep: Keep::of_run(total),
         }
     }
 
@@ -74,8 +62,6 @@ pub(super) struct Spend {
     pub(super) limit: Duration,
     /// Where it ends in wall time.
     wall: Option<Instant>,
-    /// Solver calls made through [`Spend::solve`].
-    pub(super) calls: u64,
 }
 
 impl Spend {
@@ -103,7 +89,6 @@ impl Spend {
             mark,
             limit,
             wall: None,
-            calls: 0,
         }
     }
 
@@ -123,7 +108,6 @@ impl Spend {
     /// Solve under the solver's assumptions, charging the search's work
     /// ([`PreprocessMeter::solve`]) and the `assumed` literals.
     pub(super) fn solve(&mut self, solver: &mut CaDiCal, assumed: usize) -> Status {
-        self.calls += 1;
         let status = self.meter.solve(self.phase, solver);
         self.meter.charge(assumed as u64);
         status

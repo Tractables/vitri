@@ -111,14 +111,7 @@ fn cadical_freeze_run(
     let num_vars = formula.num_vars();
 
     let mut solver = CaDiCal::new()?;
-
-    // Add all clauses (1-indexed, DIMACS-style, terminated by 0).
-    for clause in formula.clauses() {
-        for lit in &clause.literals {
-            solver.add(lit.to_dimacs());
-        }
-        solver.add(0);
-    }
+    solver.add_formula(formula);
 
     for var_idx in 0..num_vars {
         if appears[var_idx as usize] {

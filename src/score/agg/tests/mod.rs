@@ -5,13 +5,13 @@ use std::path::Path;
 
 use super::load::DEFAULT_MODEL;
 use super::{
-    AGG_VAR, AggModel, AggScore, Aggregate, DEFAULT_MARGIN, MARGIN_VAR, NO_MARGIN, agg_score,
-    gather, margin_from_value, round_robin,
+    AGG_VAR, AggModel, AggScore, Aggregate, DEFAULT_MARGIN, MARGIN_VAR, NO_MARGIN, agg_numbers,
+    agg_score, gather, margin_from_value, round_robin,
 };
 use crate::cnf::CnfFormula;
 use crate::score::tables::{FEATURE_NAMES, Feature, Tables};
-use crate::score::vtree_cost;
-use crate::vtree::{VarId, Vtree};
+use crate::score::{FormulaIndex, vtree_cost, vtree_cost_terms};
+use crate::vtree::Vtree;
 
 /// Where the fixtures sit: four (CNF, vtree) pairs from three panels of the
 /// offline study, and the aggregates that study's own pipeline computed for
@@ -46,7 +46,6 @@ fn model(text: &str) -> AggModel {
 fn linear(vtree: &Vtree, formula: &CnfFormula, model: &AggModel) -> f64 {
     agg_score(vtree, formula, model, None)
         .expect("the pair is scorable")
-        .1
         .scalar()
         .expect("the linear kind scores a candidate on its own")
 }
@@ -77,8 +76,9 @@ fn aggregates(tree: &str) -> std::collections::HashMap<String, f64> {
     let mut gathered = gather(&vtree, &tables, &columns);
     let mut out = std::collections::HashMap::new();
     for ((name, _), values) in FEATURE_NAMES.iter().zip(&mut gathered) {
+        let mut sorted = false;
         for (agg_name, agg) in super::AGGREGATE_NAMES {
-            out.insert(format!("{agg_name}__{name}"), agg.of(values));
+            out.insert(format!("{agg_name}__{name}"), agg.of(values, &mut sorted));
         }
     }
     out
@@ -179,7 +179,7 @@ fn a_model_that_reads_one_column_picks_against_the_cost() {
 /// which is what the fit's `numpy.percentile` did.
 #[test]
 fn the_percentiles_interpolate_the_way_numpy_does() {
-    let of = |agg: Aggregate, values: &[f64]| agg.of(&mut values.to_vec());
+    let of = |agg: Aggregate, values: &[f64]| agg.of(&mut values.to_vec(), &mut false);
     // Four values: the 90th percentile sits at 0.9 * 3 = 2.7, between 3 and 4.
     assert!((of(Aggregate::P90, &[1.0, 2.0, 3.0, 4.0]) - 3.7).abs() < 1e-12);
     assert!((of(Aggregate::P99, &[1.0, 2.0, 3.0, 4.0]) - 3.97).abs() < 1e-12);
@@ -193,7 +193,7 @@ fn the_percentiles_interpolate_the_way_numpy_does() {
 /// with.
 #[test]
 fn the_log_sum_exp_counts_only_the_positive_entries() {
-    let of = |values: &[f64]| Aggregate::Lse.of(&mut values.to_vec());
+    let of = |values: &[f64]| Aggregate::Lse.of(&mut values.to_vec(), &mut false);
     assert!((of(&[1.0, 1.0]) - 2.0).abs() < 1e-12);
     assert!((of(&[1.0, 1.0, 0.0, -3.0]) - 2.0).abs() < 1e-12);
     assert_eq!(of(&[0.0, 0.0]), 0.0);
@@ -211,7 +211,7 @@ fn an_aggregate_over_nothing_is_zero() {
         Aggregate::P99,
         Aggregate::Lse,
     ] {
-        assert_eq!(agg.of(&mut nothing), 0.0, "{agg:?}");
+        assert_eq!(agg.of(&mut nothing, &mut false), 0.0, "{agg:?}");
     }
 }
 
@@ -369,8 +369,7 @@ fn the_round_robin_scores_a_candidate_against_each_sibling() {
 fn the_boosted_kind_carries_the_inputs_the_linear_kind_sums() {
     let m = model(TINY_BOOST);
     let (formula, vtree) = pair("d1_mc2025_track1_145_comp010_rank00");
-    let AggScore::Inputs(inputs) = agg_score(&vtree, &formula, &m, None).expect("scorable").1
-    else {
+    let AggScore::Inputs(inputs) = agg_score(&vtree, &formula, &m, None).expect("scorable") else {
         panic!("the boosted kind carries inputs");
     };
     assert_eq!(inputs.len(), 2);
@@ -461,8 +460,7 @@ fn a_boosted_file_this_crate_cannot_evaluate_is_refused_by_field() {
 }
 
 #[test]
-fn ranked_statistics_match_standalone_scores_with_and_without_projection() {
-    use crate::cnf::{Reduced, ShowSet};
+fn ranked_cost_terms_and_indexed_inputs_match_standalone_scores() {
     let shipped = model(DEFAULT_MODEL);
     for name in [
         "d1_mc2025_track1_145_comp010_rank00",
@@ -471,15 +469,47 @@ fn ranked_statistics_match_standalone_scores_with_and_without_projection() {
         "v1_mc2026_track1_109_comp074_rank00",
     ] {
         let (formula, tree) = pair(name);
-        let mask = ShowSet::<Reduced>::from_vars(VarId::all(tree.num_vars()).step_by(2))
-            .mask(tree.num_vars());
-        for show in [None, Some(&mask)] {
-            let (stats, _) = agg_score(&tree, &formula, &shipped, show).expect("scorable");
-            let standalone =
-                crate::score::VtreeScores::compute(&tree, &formula, show).expect("scorable");
-            assert_eq!(stats, standalone, "{name}");
+        let index = FormulaIndex::new(&formula);
+        let standalone = vtree_cost_terms(&tree, &formula).expect("scorable");
+        let (terms_direct, values_direct) =
+            agg_numbers(&tree, &formula, &shipped, None).expect("scorable");
+        let (terms_indexed, values_indexed) =
+            agg_numbers(&tree, &formula, &shipped, Some(&index)).expect("scorable");
+        for (i, (got, want)) in terms_direct.iter().zip(&standalone).enumerate() {
+            assert_eq!(got.to_bits(), want.to_bits(), "{name} term {i} direct");
         }
+        for (i, (got, want)) in terms_indexed.iter().zip(&standalone).enumerate() {
+            assert_eq!(got.to_bits(), want.to_bits(), "{name} term {i} indexed");
+        }
+        for (i, (a, b)) in values_direct.iter().zip(&values_indexed).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "{name} value {i}");
+        }
+        assert_eq!(
+            agg_score(&tree, &formula, &shipped, None).expect("scorable"),
+            agg_score(&tree, &formula, &shipped, Some(&index)).expect("scorable"),
+            "{name} agg_score parity",
+        );
     }
+}
+
+#[test]
+fn reusing_sorted_column_for_p99_preserves_p99_and_lse_bits() {
+    let original = vec![3.5, 0.0, 7.25, 1.125, 12.0, 0.5, 7.25, 4.0, 2.0, 9.5];
+    let mut with_resort = original.clone();
+    let p90_a = Aggregate::P90.of(&mut with_resort, &mut false);
+    let p99_a = Aggregate::P99.of(&mut with_resort, &mut false);
+    let lse_a = Aggregate::Lse.of(&mut with_resort, &mut false);
+
+    let mut with_reuse = original;
+    let mut sorted = false;
+    let p90_b = Aggregate::P90.of(&mut with_reuse, &mut sorted);
+    assert!(sorted);
+    let p99_b = Aggregate::P99.of(&mut with_reuse, &mut sorted);
+    let lse_b = Aggregate::Lse.of(&mut with_reuse, &mut sorted);
+
+    assert_eq!(p90_a.to_bits(), p90_b.to_bits());
+    assert_eq!(p99_a.to_bits(), p99_b.to_bits());
+    assert_eq!(lse_a.to_bits(), lse_b.to_bits());
 }
 
 #[test]

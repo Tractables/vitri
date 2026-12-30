@@ -407,7 +407,7 @@ pub struct StageSummary {
     pub sbva: Option<&'static str>,
 }
 
-/// The size of the vtree a run built.
+/// The size and structural scores of the vtree a run built.
 #[derive(Clone, Copy, Debug, Serialize)]
 #[non_exhaustive]
 pub struct VtreeSummary {

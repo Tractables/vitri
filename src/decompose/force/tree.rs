@@ -239,6 +239,18 @@ pub(super) fn side_is_left(orient: OrientRule, a: &SideStat, b: &SideStat) -> bo
     }
 }
 
+/// Total order on sides under `orient`, matching [`side_is_left`] for distinct
+/// sides and returning [`std::cmp::Ordering::Equal`] when `a.min_var == b.min_var`.
+pub(super) fn side_cmp(orient: OrientRule, a: &SideStat, b: &SideStat) -> std::cmp::Ordering {
+    if a.min_var == b.min_var {
+        std::cmp::Ordering::Equal
+    } else if side_is_left(orient, a, b) {
+        std::cmp::Ordering::Less
+    } else {
+        std::cmp::Ordering::Greater
+    }
+}
+
 pub(super) fn side_stat(pts: &[Vec<f64>], verts: &[u32]) -> SideStat {
     let mut min_var = u32::MAX;
     let mut sum_x = 0.0;
@@ -323,13 +335,7 @@ pub(super) fn mst_tree(
     // 4. Fold components into one root under the same orientation rule, accumulator
     // LEFT. A single component — always the case on the Prim path — returns directly
     // and adds no fold node.
-    comps.sort_by(|x, y| {
-        if side_is_left(cfg.orient, &x.1, &y.1) {
-            std::cmp::Ordering::Less
-        } else {
-            std::cmp::Ordering::Greater
-        }
-    });
+    comps.sort_by(|x, y| side_cmp(cfg.orient, &x.1, &y.1));
     let mut node = comps[0].0;
     for &(cidx, _) in &comps[1..] {
         let idx = nodes.internal(node, cidx);

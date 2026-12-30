@@ -11,7 +11,9 @@ use crate::vtree::Vtree;
 
 mod best;
 mod multilevel_hg_bisect;
-pub(crate) use multilevel_hg_bisect::{BisectionMemo, IMBALANCE_BALANCED};
+#[cfg(test)]
+pub(crate) use multilevel_hg_bisect::Bisection;
+pub(crate) use multilevel_hg_bisect::{BisectDials, BisectionMemo, IMBALANCE_BALANCED};
 mod force;
 mod goatd;
 pub(crate) mod meter;
@@ -131,10 +133,3 @@ mod td_parse;
 // the argument every backend that decomposes one takes — and the PACE `.gr`/
 // `.td` writer and reader.
 pub use td_parse::{GraphKind, PaceGraph, TdBag, TreeDecomposition, parse_pace_td};
-
-// The `subset[i] -> i` renumbering shared by every construction that works on
-// a variable subset.
-pub(crate) use td_parse::local_index;
-
-mod bisect;
-pub(crate) use bisect::{BisectDials, Bisection, BisectionSolver, run_bisection};

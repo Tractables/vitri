@@ -15,18 +15,21 @@ consumer that needs an ordered vtree chooses that order itself.
 
 The default `--vtree` spec is a **portfolio**. It walks a catalog of
 constructions in order — `flowcutter-incidence`, `flowcutter-primal`,
-`goatd-incidence`, `force` — builds a vtree with each one that passes its
-gate, scores every result against the CNF and keeps the one the ranker shipped
-in the crate prefers. A formula with a show set, as under `pmc` and `pwmc`, is
-ranked on peak context width over the show variables instead
+`goatd-incidence`, `force` (swapping `flowcutter-primal` ahead of
+`flowcutter-incidence` when `clauses / vars >= 20`) — builds a vtree with each
+one whose graph fits, scores every result against the CNF and keeps the one the
+ranker shipped in the crate prefers. A formula with a show set, as under `pmc`
+and `pwmc`, is ranked on peak context width over the show variables instead
 (`decompose::SelectionObjective`), and `VITRI_SCORE_AGG` ([`env.md`](env.md))
 names another ranker. `VITRI_PORTFOLIO_SKIP` leaves entries out. The base
 table below says what each construction builds, and a bundle names the winner
 as a spec that rebuilds it (`SelectionRecord::winning_spec`).
 
-Under a budget the portfolio stops starting candidates once its share is spent,
-though it always attempts one. `VtreeBuild::limits` names the candidates it
-skipped, and `VtreeBuild::construction_ms` is the construction wall. A budgeted
+Under a budget the portfolio stops starting catalog entries once its share is
+spent; if the budget was already spent before any entry built a tree, it skips
+the catalog and falls back to `minfill-primal` (outside the catalog).
+`VtreeBuild::limits` names the candidates it skipped, and
+`VtreeBuild::construction_ms` is the construction wall. A budgeted
 build also tries, on each large component, a tree learned from sampled models,
 and keeps it where it scores better than the portfolio's
 (`RunConfig::model_order_percent`).
@@ -141,9 +144,12 @@ on a deadline.
 `RunConfig::construction_budget` says what share of the run construction gets.
 `ConstructionBudget::Deterministic` bounds construction by work instead and
 selects the same vtree on any machine; `RunConfig::preprocess_clock` does the
-same for the simplify chain. Arjun and the projected chain stay on the wall
-clock; [`preprocessing.md`](preprocessing.md#disabling-preprocessing) says what
-each mode can turn off.
+same for the simplify chain, Arjun across all four counting modes (`mc`, `wmc`,
+`pmc`, `pwmc`), `RunConfig::implicates_ms`, and
+`RunConfig::model_order_percent`. Only the post-Arjun projection tail and the
+zero-weight refutation SAT check stay on the wall clock;
+[`preprocessing.md`](preprocessing.md#disabling-preprocessing) says what each
+mode can turn off.
 
 ## The scores
 

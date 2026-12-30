@@ -308,12 +308,7 @@ fn satisfiable(formula: &CnfFormula, deadline: Option<std::time::Instant>) -> Op
         return Some(false);
     }
     let mut solver = CaDiCal::new()?;
-    for clause in formula.clauses() {
-        for lit in &clause.literals {
-            solver.add(lit.to_dimacs());
-        }
-        solver.add(0);
-    }
+    solver.add_formula(formula);
     let status = match deadline {
         Some(deadline) => {
             let left = deadline.saturating_duration_since(std::time::Instant::now());

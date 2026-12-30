@@ -8,6 +8,7 @@
 //! information with u is at least [`NEAR`] of u's largest, with that largest
 //! as the scale.
 
+use crate::cnf::CnfFormula;
 use crate::preprocess::models::ModelMatrix;
 
 /// Sets of variables, each with its scale.
@@ -90,13 +91,14 @@ pub(super) fn mutual_sets(mi: &[f32], n: usize) -> Sets {
 }
 
 /// Each clause's distinct variables, its first literal's first.
-pub(super) fn clause_sets(clauses: &[Vec<i32>]) -> Sets {
-    clauses
+pub(super) fn clause_sets(formula: &CnfFormula) -> Sets {
+    formula
+        .clauses()
         .iter()
         .map(|c| {
-            let mut s: Vec<u32> = Vec::with_capacity(c.len());
-            for l in c {
-                let v = l.unsigned_abs() - 1;
+            let mut s: Vec<u32> = Vec::with_capacity(c.literals.len());
+            for l in &c.literals {
+                let v = l.var.idx() as u32;
                 if !s.contains(&v) {
                     s.push(v);
                 }

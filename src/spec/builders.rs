@@ -125,8 +125,8 @@ pub(super) fn build_vtree_flowcutter(
     )
 }
 
-/// The portfolio spec `portfolio`: the catalog of FlowCutter, goatd,
-/// force-embedding and bisection candidates, keeping the best-scoring one.
+/// The portfolio spec `portfolio`: the catalog of FlowCutter, goatd, and
+/// force-embedding candidates, keeping the best-scoring one.
 pub(super) fn build_vtree_portfolio(
     formula: &CnfFormula,
     parsed: &ParsedSpec<'_>,

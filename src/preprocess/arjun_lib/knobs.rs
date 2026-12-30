@@ -46,13 +46,8 @@ pub(in crate::preprocess) const PROJECTED_ORACLE_MAX_VARS_DEFAULT: u32 = 100_000
 /// [`OracleCaps::weighted_projected`](crate::preprocess::arjun::OracleCaps::weighted_projected):
 /// 0, so the oracle is skipped at every size.
 ///
-/// On weighted projected model-counting competition instances the oracle is the
-/// largest part of the pre-pass even on small formulas; one 630-variable
-/// instance spent about two thirds of a 124 s pre-pass in the oracle's clause
-/// vivification. With the oracle skipped, a 100-instance set at a 120 s limit
-/// solved the same 58 instances with 10.7% less total time on them, and 24
-/// instances that take 2 to 30 minutes were all solved again at an 1800 s limit
-/// with 8% less total time; no count changed. Skipping is count-preserving: the
+/// On weighted projected instances the oracle's clause vivification dominates
+/// the pre-pass even on small formulas. Skipping is count-preserving: the
 /// reduction comes back larger, never wrong.
 pub(in crate::preprocess) const WEIGHTED_PROJECTED_ORACLE_MAX_VARS_DEFAULT: u32 = 0;
 

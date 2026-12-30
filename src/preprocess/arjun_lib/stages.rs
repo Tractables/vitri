@@ -24,32 +24,22 @@ use super::{Spent, giveup};
 /// operations, not time, so starting it with too little runway spends every
 /// remaining millisecond on a stage that is then killed or discarded, leaving
 /// no checkpoint — whereas skipping it leaves the cheap pipeline's sound
-/// reduction (BVE + SBVA + autarky, under a second). Instances that need the
-/// oracle enter this stage with at least ~8 s of budget, while the ones it
-/// merely starves enter with under ~5 s, so 6000 separates the two classes.
-/// Count-preserving either way (the oracle only proves clause removals, so
-/// skipping it yields a larger-but-exact reduction).
+/// reduction (BVE + SBVA + autarky). Count-preserving either way (the oracle
+/// only proves clause removals, so skipping it yields a larger-but-exact
+/// reduction).
 const ORACLE_MIN_RUNWAY_MS: u128 = 6000;
 
 /// Where stage 1 (independent-support minimization) is checked for progress,
 /// as a share of the budget remaining when it starts.
 ///
-/// Stage 1 that has barely shrunk the support by then is not going to, and
-/// ending the run with no reduction frees the rest of the budget for the
-/// caller's own path. In paired runs at a 120 s limit over formulas on which
-/// Arjun takes at least 2 s, checking at 30% of a 20 s budget (50% did the
-/// same) solved two more formulas and lost none; half of the 12 s budget Arjun
-/// has there now keeps the check at that point. Restarting stage 1 from its
-/// partial support instead lost three, since a restart repeats stage 1's setup;
-/// so the check runs inside stage 1's own loop and leaves a stage 1 that is
-/// progressing alone.
+/// A stage 1 that has barely shrunk the support by then is unlikely to, and
+/// ending early frees the remaining budget for construction. The check runs
+/// inside stage 1's own loop so a progressing run continues without repeating
+/// setup.
 const STAGE1_CHECKPOINT_SHARE: f64 = 0.5;
 
 /// The least fraction of its starting size the support must have shrunk by at
 /// the stage-1 checkpoint ([`STAGE1_CHECKPOINT_SHARE`]) for stage 1 to go on.
-///
-/// 5% separated the stalled runs from the progressing ones in the same paired
-/// runs.
 const STAGE1_MIN_PROGRESS: f64 = 0.05;
 
 /// The share of the Arjun budget remaining when stage 1 starts that stage 1
@@ -58,12 +48,8 @@ const STAGE1_MIN_PROGRESS: f64 = 0.05;
 /// Stage 1 holds a deadline this much earlier than the run's, and the run's
 /// deadline is re-armed for stage 2. A stage 1 that would have run to the
 /// deadline stops there with a sound partial support, and stage 2 eliminates the
-/// variables it has already shown determined. Without the reserve, a stage 1
-/// that met the deadline left stage 2 no time, and the run returned its input
-/// unchanged after spending the whole budget: on a family of track-1 formulas
-/// with about 3300 variables, stage 1 had by then proven about four fifths of
-/// them determined, and stage 2, given the time, removes them in under a
-/// second.
+/// variables it has already shown determined instead of returning the input
+/// unchanged after spending the whole budget.
 const STAGE2_RUNWAY_SHARE: f64 = 0.25;
 
 /// Which arithmetic the shim carries, and hence which constructor a reduction

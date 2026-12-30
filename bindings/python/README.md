@@ -74,8 +74,10 @@ the `vitri` command writes.
 
 `help(vitri.prepare)` covers the settings, the errors, calls from threads and
 budgets. [`examples/`](https://github.com/Tractables/vitri/tree/main/bindings/python/examples)
-counts models with PySDD over the emitted vtree, and runs a call under a hard
-time limit.
+counts models with PySDD over the emitted vtree and runs a call under a hard
+time limit; the
+[counting tutorial](https://github.com/Tractables/vitri/blob/main/docs/getting-started.md)
+shows the same workflow with tididi (TDDs) and PySDD (SDDs).
 
 What vitri does:
 

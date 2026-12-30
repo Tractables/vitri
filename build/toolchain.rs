@@ -5,9 +5,10 @@
 //! One value carries all of it; the steps that use it do not test the target
 //! again.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::run::have;
+use super::run::have;
 
 /// Where the Arjun archives and headers the shim links against live.
 pub(crate) struct Libs {
@@ -21,6 +22,9 @@ pub(crate) struct Libs {
 /// built for Emscripten.
 pub(crate) const EMSCRIPTEN_PREFIX: &str = "VITRI_EMSCRIPTEN_PREFIX";
 
+/// Versioned GCC suffixes tried in order when `VITRI_CXX` is not set.
+pub(crate) const GCC_VERSIONS: &[&str] = &["15", "14", "13", "12"];
+
 /// Everything about the build that depends on the target: how CMake is run
 /// and configured, the compiler and archiver for the translation units
 /// compiled outside CMake, and what the merged archive is linked with.
@@ -29,6 +33,7 @@ pub(crate) struct Toolchain {
     pub(crate) cmake: &'static [&'static str],
     /// Configure settings beyond the ones every build passes.
     pub(crate) cmake_defines: Vec<String>,
+    pub(crate) cc: String,
     pub(crate) cxx: String,
     /// Flags every C++ translation unit takes on this target, inside CMake
     /// and out.
@@ -50,27 +55,41 @@ pub(crate) struct Toolchain {
     pub(crate) side_modules: Vec<PathBuf>,
 }
 
+fn non_empty_env(name: &str) -> Option<OsString> {
+    std::env::var_os(name).filter(|v| !v.is_empty())
+}
+
 impl Toolchain {
-    /// A native build: `cc` and `cxx` as [`find_cxx`] chose them, `AR` or
-    /// else `ar`, and GMP, MPFR, zlib and the C++ runtime from the system.
-    pub(crate) fn native(cc: String, cxx: String) -> Self {
-        if std::env::var_os(EMSCRIPTEN_PREFIX).is_some() {
+    /// A native build: `cc` and `cxx` as [`find_cxx`] chose them, `ar` as
+    /// [`find_ar`] chose it, and GMP, MPFR, zlib and the C++ runtime from the
+    /// system.
+    pub(crate) fn native(cc: String, cxx: String, ar: String) -> Self {
+        Self::native_with_prefix_check(cc, cxx, ar, std::env::var_os(EMSCRIPTEN_PREFIX))
+    }
+
+    pub(crate) fn native_with_prefix_check(
+        cc: String,
+        cxx: String,
+        ar: String,
+        emscripten_prefix: Option<OsString>,
+    ) -> Self {
+        if emscripten_prefix.is_some_and(|p| !p.is_empty()) {
             panic!(
                 "{EMSCRIPTEN_PREFIX} names the GMP and MPFR a build for Emscripten links, \
                  and has no effect on a native build, which uses the system's. Unset it, \
                  or build for wasm32-unknown-emscripten."
             );
         }
-        println!("cargo:rerun-if-env-changed=AR");
         Toolchain {
             cmake: &["cmake"],
             cmake_defines: vec![
                 format!("-DCMAKE_C_COMPILER={cc}"),
                 format!("-DCMAKE_CXX_COMPILER={cxx}"),
             ],
+            cc,
             cxx,
             cxx_flags: &[],
-            ar: std::env::var("AR").unwrap_or_else(|_| "ar".to_string()),
+            ar,
             includes: Vec::new(),
             // arjun_shim exposes Arjun itself; cadical_shim backs our own
             // preprocessing.
@@ -105,15 +124,14 @@ impl Toolchain {
     /// libc's `getrusage` is replaced by `emscripten_getrusage.cpp`, which
     /// says why.
     pub(crate) fn emscripten() -> Self {
-        if std::env::var_os("VITRI_CXX").is_some_and(|cxx| !cxx.is_empty()) {
+        if non_empty_env("VITRI_CXX").is_some() {
             panic!(
                 "VITRI_CXX chooses the compiler of a native build, and has no effect on \
                  a build for Emscripten, which compiles with the SDK's em++. Unset it for \
                  this target."
             );
         }
-        let prefix = std::env::var_os(EMSCRIPTEN_PREFIX)
-            .filter(|p| !p.is_empty())
+        let prefix = non_empty_env(EMSCRIPTEN_PREFIX)
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 panic!(
@@ -148,6 +166,7 @@ impl Toolchain {
                 "-DCMAKE_C_FLAGS=-fPIC".to_string(),
                 "-DNOZLIB=ON".to_string(),
             ],
+            cc: "emcc".to_string(),
             cxx: "em++".to_string(),
             cxx_flags: &["-fwasm-exceptions", "-fPIC"],
             ar: "emar".to_string(),
@@ -166,24 +185,66 @@ impl Toolchain {
     }
 }
 
+/// Derive the matching C compiler path from a C++ compiler path by rewriting
+/// only the final path component (`g++` -> `gcc`, `clang++` -> `clang`,
+/// `c++` -> `cc`), leaving parent directories untouched.
+pub(crate) fn derive_cc_from_cxx(cxx: &str) -> String {
+    let (prefix, base) = match cxx.rsplit_once(std::path::is_separator) {
+        Some((dir, name)) => {
+            let sep = cxx.as_bytes()[dir.len()] as char;
+            (Some((dir, sep)), name)
+        }
+        None => (None, cxx),
+    };
+    // Check `clang++` before `g++`: `"clang++"` ends with `"g++"`, so
+    // replacing `"g++"` first would rewrite `"clang++"` to `"clangcc"`.
+    let cc_base = if base.contains("clang++") {
+        base.replace("clang++", "clang")
+    } else if base.contains("g++") {
+        base.replace("g++", "gcc")
+    } else if let Some(rest) = base.strip_prefix("c++")
+        && (rest.is_empty() || rest.starts_with('-'))
+    {
+        format!("cc{rest}")
+    } else if let Some(stem) = base.strip_suffix("-c++") {
+        format!("{stem}-cc")
+    } else if let Some((stem, rest)) = base.split_once("-c++-") {
+        format!("{stem}-cc-{rest}")
+    } else {
+        base.to_string()
+    };
+    match prefix {
+        Some((dir, sep)) => format!("{dir}{sep}{cc_base}"),
+        None => cc_base,
+    }
+}
+
 /// Arjun's C++20 (`constexpr std::vector` copies) needs gcc-12 or newer;
 /// Ubuntu 22.04 still ships gcc-11 as `g++`. Prefer an explicit `VITRI_CXX`,
 /// else the newest versioned gcc on PATH, else plain `g++` — which may well
 /// be new enough on a current distro.
 ///
 /// Choosing is all this does; whether the choice can build anything is
-/// [`require_prereqs`].
+/// [`super::prereqs::require_prereqs`].
 pub(crate) fn find_cxx() -> (String, String) {
     if let Ok(cxx) = std::env::var("VITRI_CXX")
         && !cxx.is_empty()
     {
-        let cc = cxx.replace("g++", "gcc").replace("clang++", "clang");
+        let cc = derive_cc_from_cxx(&cxx);
         return (cc, cxx);
     }
-    for v in ["14", "13", "12"] {
+    for v in GCC_VERSIONS {
         if have(&format!("g++-{v}")) && have(&format!("gcc-{v}")) {
             return (format!("gcc-{v}"), format!("g++-{v}"));
         }
     }
     ("gcc".into(), "g++".into())
+}
+
+/// Choose the native archiver: `AR` when non-empty, else `ar`.
+pub(crate) fn find_ar() -> String {
+    std::env::var("AR")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "ar".to_string())
 }

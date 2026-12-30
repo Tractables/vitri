@@ -104,7 +104,7 @@ impl OptKey {
                 "`{split}` (default) splits the reduced formula into its\n\
                  independent sub-problems and builds a vtree for each.\n\
                  `{whole}` builds one vtree over everything. {comps} is\n\
-                 written either way.",
+                 written either way whenever a vtree is built.",
                 split = ComponentPolicy::Split.token(),
                 whole = ComponentPolicy::Whole.token(),
                 comps = bundle::components::COMPONENTS_JSON_NAME,
@@ -121,9 +121,9 @@ impl OptKey {
             OptKey::NoArjun => "Skip the Arjun stage. Weaker preprocessing, less\n\
                  time spent. `compile` has no Arjun stage."
                 .to_string(),
-            OptKey::NoSimplify => "Skip this crate's own simplify chain: CaDiCaL clause\n\
-                 simplification, equivalence detection, backbone and\n\
-                 equivalence probing, backbone and dead-variable\n\
+            OptKey::NoSimplify => "Skip this crate's own simplify chain: equivalence\n\
+                 detection, backbone and equivalence probing, CaDiCaL\n\
+                 clause simplification, backbone and dead-variable\n\
                  stripping, equivalence reduction, gate detection, DVE.\n\
                  `pmc` and `pwmc` have no simplify chain, and refuse\n\
                  this flag for the same reason."
@@ -237,9 +237,10 @@ EXAMPLE:
     2^count_lift_pow2 and by weight_lift (an exact `num/den` rational),
     both from bundle/{record}. One of the two is always inert, so a
     consumer applies both unconditionally. Counting the components separately
-    instead: multiply their counts together, then by 2 to the power of the
-    number of entries in free_vars_reduced_dimacs from {comps}, then
-    apply the lift.
+    instead under plain `mc`: multiply their counts together, then by 2 to
+    the power of the number of entries in free_vars_reduced_dimacs from
+    {comps}, then apply the lift (projected and weighted modes weight each
+    free variable by its show/weight status instead).
 ",
         options = options_block(),
         output_files = output_files_block(),
@@ -267,8 +268,10 @@ fn output_files_block() -> String {
                      DIMACS and number the variables of {reduced}; these
                      match the input IDs with --equivalent-cnf.
     {comps:<17}The independent sub-problems of {reduced}: for each, its
-                     LOCAL<->reduced variable map and the files below. Always
-                     written, even for one component.
+                     LOCAL<->reduced variable map and the files below. Written
+                     whenever a vtree is built (even for one component), and
+                     omitted when preprocessing resolves or refutes the
+                     formula.
     {cdir:<17}Per component: compNNN.cnf (LOCAL 1-based DIMACS),
                      compNNN.vtree (LOCAL 1-based). Absent when the formula
                      has one component — {comps} then points at the
@@ -277,12 +280,19 @@ fn output_files_block() -> String {
                      compNNN.rankRR.vtree in the same LOCAL space as their
                      component. Entry 0 is the selected vtree and is not
                      copied here — its entry in {comps} points at the
-                     component's own vtree file.",
+                     component's own vtree file.
+    {implied:<17}Only with VITRI_IMPLICATES_MS: clauses implied over the
+                     vtree, written as {implied} for one component or as
+                     {cdir}compNNN.implied.cnf when split.
+    {dot:<17}Only with --dot: a Graphviz drawing beside every emitted
+                     `.vtree`, with the same stem.",
         reduced = bundle::REDUCED_CNF_NAME,
         record = bundle::PREPROCESS_RECORD_NAME,
         vtree = bundle::VTREE_NAME,
         comps = bundle::components::COMPONENTS_JSON_NAME,
         cdir = format!("{}/", bundle::components::COMPONENTS_DIR),
         altdir = format!("{}/", bundle::components::CANDIDATES_DIR),
+        implied = bundle::components::IMPLIED_CNF_NAME,
+        dot = "*.dot",
     )
 }

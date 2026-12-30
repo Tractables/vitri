@@ -140,14 +140,14 @@ impl FrontendSession<'_> {
                 vtree: RunVtree::FullyResolved,
             });
         }
-        let selection = run_selection(
-            &self.selection,
-            preprocessed.record.show_vars_reduced_dimacs.as_ref(),
-            preprocessed.reduced.num_vars(),
-            preprocessed.record.mode,
-        );
         let built = match &preprocessed.gate_marks {
             None => {
+                let selection = run_selection(
+                    &self.selection,
+                    preprocessed.record.show_vars_reduced_dimacs.as_ref(),
+                    preprocessed.reduced.num_vars(),
+                    preprocessed.record.mode,
+                );
                 crate::component::build_vtree_anchored(&preprocessed.reduced, config, &selection)?
             }
             // The tree is built over the unmarked variables, each constraint a

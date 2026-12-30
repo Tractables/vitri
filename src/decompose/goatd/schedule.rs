@@ -9,10 +9,10 @@ use ::goatd::portfolio::{
 use crate::budget::earliest;
 use crate::cnf::CnfFormula;
 use crate::diagnostics::diag;
-use crate::score::{BUILT_FROM_THIS_FORMULA, vtree_cost};
+use crate::score::BUILT_FROM_THIS_FORMULA;
 
 use super::super::best::{Rule, choose};
-use super::super::td_to_vtree::{ConversionRequest, convert_td};
+use super::super::td_to_vtree::{ConversionMemo, ConversionRequest, convert_td};
 use super::super::{GraphKind, TdConversion};
 use super::polishing::{GoatdLift, GoatdPolishing};
 use super::sat_score;
@@ -161,12 +161,27 @@ pub(crate) fn vtree_from_goatd(
     drop(weights);
     drop(pace);
 
+    let own;
+    let memo = match request.memo {
+        Some(memo) => memo,
+        None => {
+            own = ConversionMemo::new(formula);
+            &own
+        }
+    };
+    let request = ConversionRequest {
+        memo: Some(memo),
+        ..request
+    };
     let best = choose(
         candidates.into_iter().map(|td| {
             let width = td.treewidth();
             let total_bag_size = td.total_bag_size();
             let built = convert_td(formula, &td, request);
-            let cost = vtree_cost(&built.vtree, formula).expect(BUILT_FROM_THIS_FORMULA);
+            let cost = memo
+                .costs
+                .cost(&built.vtree, formula)
+                .expect(BUILT_FROM_THIS_FORMULA);
             (built, (u64::from(width), cost, total_bag_size as u64))
         }),
         Rule::Lowest,
@@ -343,6 +358,18 @@ fn convert_goatd_candidates(
     trace: bool,
     request: ConversionRequest<'_>,
 ) -> Result<Vec<TdConversion>, String> {
+    let own;
+    let memo = match request.memo {
+        Some(memo) => memo,
+        None => {
+            own = ConversionMemo::new(formula);
+            &own
+        }
+    };
+    let request = ConversionRequest {
+        memo: Some(memo),
+        ..request
+    };
     let spec = request.spec.unwrap_or("goatd");
     let baseline = convert_td(formula, &first, request);
     let first = if polishing.is_adaptive() {

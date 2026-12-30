@@ -22,6 +22,7 @@ function vitriAbi(vitri) {
   // module's stack, which a large formula overflows.
   function lend(bytes, body) {
     const at = vitri._malloc(Math.max(1, bytes.length)) >>> 0;
+    if (at === 0) throw new RangeError("out of memory");
     try {
       vitri.HEAPU8.set(bytes, at);
       return body(at);

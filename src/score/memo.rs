@@ -12,7 +12,7 @@
 //! two apart. A hit therefore returns the very number scoring would have, and
 //! whoever reads it decides exactly what it would have decided.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 use rustc_hash::FxHashMap;
 
@@ -20,7 +20,8 @@ use crate::cnf::CnfFormula;
 use crate::error::VitriError;
 use crate::vtree::Vtree;
 
-use super::vtree_cost;
+use super::per_node::FormulaIndex;
+use super::{covered_by, vtree_cost, vtree_cost_with_index};
 
 /// How many tree nodes a memo keeps, summed over the trees it holds. Past it,
 /// trees already kept still answer and new ones are scored without being kept,
@@ -30,6 +31,9 @@ const NODE_CAP: usize = 1 << 20;
 /// [`vtree_cost`] against one formula, remembered per tree.
 pub(crate) struct CostMemo<'f> {
     formula: &'f CnfFormula,
+    /// Formula-side clause and primal-neighbour CSR built once on the first
+    /// cache miss and reused for every subsequent tree scored against `formula`.
+    index: OnceCell<FormulaIndex>,
     /// The trees kept and their costs, bucketed by [`Vtree::fingerprint`].
     kept: RefCell<FxHashMap<u64, Vec<(Vtree, f64)>>>,
     /// Nodes summed over the trees in `kept`, checked against [`NODE_CAP`].
@@ -41,6 +45,7 @@ impl<'f> CostMemo<'f> {
     pub(crate) fn new(formula: &'f CnfFormula) -> Self {
         CostMemo {
             formula,
+            index: OnceCell::new(),
             kept: RefCell::default(),
             nodes: Cell::new(0),
         }
@@ -65,7 +70,9 @@ impl<'f> CostMemo<'f> {
         {
             return Ok(cost);
         }
-        let cost = vtree_cost(vtree, formula)?;
+        covered_by(vtree, formula)?;
+        let index = self.index.get_or_init(|| FormulaIndex::new(self.formula));
+        let cost = vtree_cost_with_index(vtree, formula, index);
         let nodes = self.nodes.get() + vtree.num_nodes();
         if nodes <= NODE_CAP {
             self.nodes.set(nodes);

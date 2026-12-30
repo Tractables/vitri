@@ -113,12 +113,7 @@ pub fn count_models<F: FnMut(EnumerationProgress) -> bool>(
     // of higher ones on the trail, and the propagator, which cuts its copy of
     // the trail at level starts, would lose track of them.
     solver.set_option(c"chrono", 0);
-    for clause in formula.clauses() {
-        for lit in &clause.literals {
-            solver.add(lit.to_dimacs());
-        }
-        solver.add(0);
-    }
+    solver.add_formula(formula);
     let (code, progress) = solver.enumerate(&vars, limits, &mut stop);
     drop(solver);
     let why = match code {

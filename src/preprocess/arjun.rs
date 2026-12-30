@@ -31,11 +31,10 @@ pub enum ArjunSbva {
     Off,
     /// Run it unless the input's structure looks like a graph-colouring
     /// encoding: preprocessing measures how evenly variable occurrences and
-    /// clause widths are spread and turns the addition off when both are
-    /// near-uniform. On those inputs it rewrites the clause set into something
-    /// whose good decomposition the vtree portfolio can no longer find. The
-    /// predicate and its thresholds are the ones the portfolio's own
-    /// colouring-like candidate gate uses, so the two agree by construction.
+    /// clause widths are spread ([`crate::cnf::StructureProfile::coloring_like`])
+    /// and turns the addition off when both are near-uniform. On those inputs
+    /// it rewrites the clause set into something whose good decomposition the
+    /// vtree portfolio can no longer find.
     Auto,
 }
 
@@ -115,12 +114,9 @@ pub(crate) struct ArjunResult {
     /// stage, in the INPUT formula's var space (the formula passed to
     /// `run_arjun_anytime`, NOT the reduced output).
     pub backbone: Vec<Literal>,
-    /// Equivalence pairs `(a, b)` meaning `a ≡ b`, in the INPUT var space (same
-    /// caveats as `backbone`).
-    pub equiv: Vec<(Literal, Literal)>,
     /// Redundant/learnt clauses harvested from Arjun's internal solver during
     /// simplify, as per-clause DIMACS `i32` lists in the **REDUCED output**
-    /// (`formula`) var space — NOT the input space (unlike `backbone`/`equiv`).
+    /// (`formula`) var space — NOT the input space (unlike `backbone`).
     /// Every var appears in `formula`; clauses over eliminated vars are dropped
     /// at harvest. Populated only when the caller asked
     /// ([`run_arjun_anytime`]'s `export_learned_clauses`); empty otherwise.

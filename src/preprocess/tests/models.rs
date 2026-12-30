@@ -67,16 +67,14 @@ fn cases() -> Vec<CnfFormula> {
 }
 
 fn unbounded() -> Allowance {
-    let nominal = Duration::from_secs(600);
-    Allowance::of_run(PreprocessClock::WallClock, nominal, nominal, None)
+    Allowance::new(PreprocessClock::WallClock, Duration::from_secs(600), None)
 }
 
 fn charged(ms: u64) -> Allowance {
     let clock = PreprocessClock::Deterministic {
         configured_wall_ms: None,
     };
-    let nominal = Duration::from_millis(ms);
-    Allowance::of_run(clock, nominal, nominal, None)
+    Allowance::new(clock, Duration::from_millis(ms), None)
 }
 
 fn word(models: &ModelMatrix, row: usize) -> u64 {
@@ -158,7 +156,7 @@ fn a_draw_under_charged_work_ends_at_the_deadline() {
 fn the_wall_stop_is_the_allowance_or_the_deadline_under_charged_work() {
     let t = Instant::now();
     let nominal = Duration::from_secs(1);
-    let wall = Allowance::of_run(PreprocessClock::WallClock, nominal, nominal, None);
+    let wall = Allowance::new(PreprocessClock::WallClock, nominal, None);
     assert_eq!(wall.wall_stop(t), Some(t + nominal));
     assert_eq!(charged(1000).wall_stop(t), None);
     let sooner = Allowance {

@@ -40,6 +40,51 @@ pub(crate) fn have(tool: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Resolve `tool` (either a bare name on `PATH` or an explicit path) to a
+/// string recording its located path and, when it is a symlink, its canonical
+/// target. Recording both catches both wrapper switches (e.g. different
+/// `ccache` symlinks) and distro symlink upgrades (e.g. `/usr/bin/g++` moving
+/// from `g++-11` to `g++-12`).
+pub(crate) fn resolve_tool(tool: &str) -> String {
+    let path = Path::new(tool);
+    let located = if path.components().count() > 1 {
+        Some(path.to_path_buf())
+    } else {
+        std::env::var_os("PATH").and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join(tool))
+                .find(|candidate| is_executable(candidate))
+        })
+    };
+    let Some(located) = located else {
+        return tool.to_string();
+    };
+    match std::fs::canonicalize(&located) {
+        Ok(canonical) if canonical != located => {
+            format!("{} -> {}", located.display(), canonical.display())
+        }
+        _ => located.display().to_string(),
+    }
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 /// The upstream Arjun commit these sources were vendored at, read from the
 /// `ARJUN_PIN_SHA1` text file beside them and passed to CMake as
 /// `-DGIT_SHA1=`. A vendored tree has no `.git`, so upstream's own probe

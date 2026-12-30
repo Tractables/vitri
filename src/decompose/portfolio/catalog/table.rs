@@ -64,14 +64,9 @@ pub(crate) fn catalog_with_knobs(skip: &[&'static str]) -> Vec<&'static CatalogE
 /// The fewest clauses per variable at which a build walks `flowcutter-primal`
 /// ahead of `flowcutter-incidence` ([`walk_order`]).
 ///
-/// Calibrated under `--mode compile` at a two-minute run, on the reductions
-/// of the 2020-2026 Model Counting Competition track-1 instances: the 36 whose
-/// portfolio build took ten seconds or more, and 125 whose build took three
-/// to ten. Six of those formulas have this many clauses per variable or more.
-/// On each the incidence decomposition took many times as long as the primal
-/// one, over ten seconds on the three densest, and walked primal first every
-/// one of the six kept its pick. Below it the gap between the views is a few
-/// seconds at most, and the order there was left alone.
+/// Above this ratio the incidence graph is much larger than the primal graph,
+/// so running the primal view first lets the later-FlowCutter cap bound the
+/// incidence build rather than the other way around.
 pub(crate) const PRIMAL_FIRST_MIN_CLAUSES_PER_VAR: f64 = 20.0;
 
 /// The catalog in the order this build walks it: catalog order, except that on
