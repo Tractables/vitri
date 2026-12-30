@@ -370,3 +370,30 @@ fn refuses_a_header_larger_than_the_file() {
     let r = Vtree::from_vtree_text("vtree 1000000000000000000\nL 0 1\n");
     assert!(r.is_err(), "a bad header must be refused");
 }
+
+#[test]
+fn refuses_a_sparse_vtree_whose_variable_id_dwarfs_its_node_count() {
+    // Checked small-enough first so even an unfixed parser rejects cleanly without OOMing.
+    for (var_id, text) in [
+        ("2000000", "vtree 1\nL 0 2000000\n"),
+        ("2147483647", "vtree 1\nL 0 2147483647\n"),
+    ] {
+        let err = Vtree::from_vtree_text(text)
+            .map(|_| ())
+            .expect_err("pathological sparse variable id must be refused");
+        assert!(
+            matches!(err, crate::error::VitriError::Input { .. }),
+            "expected Input error, got {err:?}",
+        );
+        assert!(
+            err.to_string().contains(var_id),
+            "message must name variable {var_id}, got: {err}",
+        );
+    }
+
+    // Legitimate sparse vtrees within the floor still parse.
+    let sparse = Vtree::from_vtree_text("vtree 3\nL 0 1\nL 1 50000\nI 2 0 1\n")
+        .expect("modest sparse vtree must still parse");
+    assert_eq!(sparse.num_leaves(), 2);
+    assert_eq!(sparse.num_vars(), 50_000);
+}

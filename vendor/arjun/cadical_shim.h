@@ -49,6 +49,8 @@ int cadical_shim_simplify (cadical_shim_solver *, int rounds);
 int cadical_shim_val (cadical_shim_solver *, int lit);
 int cadical_shim_fixed (cadical_shim_solver *, int lit);
 bool cadical_shim_flippable (cadical_shim_solver *, int lit);
+bool cadical_shim_is_satisfied (cadical_shim_solver *);
+bool cadical_shim_is_ready (cadical_shim_solver *);
 
 // Frozen variables are never eliminated by BVE/BCE. That is what makes this
 // preprocessing model-count preserving, so the Rust side freezes every
@@ -56,6 +58,8 @@ bool cadical_shim_flippable (cadical_shim_solver *, int lit);
 void cadical_shim_freeze (cadical_shim_solver *, int lit);
 // Undoes one `cadical_shim_freeze` of the variable.
 void cadical_shim_melt (cadical_shim_solver *, int lit);
+// Whether `lit`'s variable currently has a positive freeze count.
+bool cadical_shim_frozen (cadical_shim_solver *, int lit);
 
 // Forces the initial decision phase of a variable.
 void cadical_shim_phase (cadical_shim_solver *, int lit);

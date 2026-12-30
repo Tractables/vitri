@@ -498,3 +498,16 @@ fn maximum_matching_matches_augmenting_path_reference_on_random_graphs() {
         );
     }
 }
+
+#[test]
+fn context_width_from_high_lca_ignores_a_leaf_meeting_itself() {
+    let vtree = fixture_vtree();
+    let mut high_lca = vec![None; vtree.num_vars() as usize];
+    high_lca[0] = Some(vtree.leaf_of(VarId::from_dimacs(1)));
+    let ctx = super::per_node::context_width_from_high_lca(&vtree, &high_lca, None);
+    assert_eq!(
+        ctx,
+        vec![0u32; vtree.num_nodes()],
+        "a variable whose shallowest LCA is its own leaf crosses no cut",
+    );
+}

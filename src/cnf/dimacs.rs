@@ -26,8 +26,9 @@ pub(crate) fn rational_string(r: &BigRational) -> String {
 
 /// Parse a weight token into an exact rational — the spellings a DIMACS
 /// `c p weight` line uses: a fraction `a/b`, a decimal with an optional
-/// `e`/`E` exponent of at most 10000 either way, or a plain integer. A mantissa
-/// needs at least one digit. Surrounding whitespace is ignored.
+/// `e`/`E` exponent whose effective power of ten (`exp - fractional digits`)
+/// stays within 10000 either way, or a plain integer. A mantissa needs at least
+/// one digit. Surrounding whitespace is ignored.
 ///
 /// Exact throughout: a competition instance's weights are rationals, and
 /// rounding one through an `f64` changes the count it produces. A caller that
@@ -91,14 +92,23 @@ pub(crate) fn parse_weight(s: &str) -> Result<BigRational, String> {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("invalid weight value: {s}"));
     }
+    // value = num × 10^(exp − frac_len). Check the effective exponent before
+    // constructing big integers or powers of ten so long fractional strings
+    // cannot bypass `MAX_WEIGHT_EXPONENT`.
+    let frac_len =
+        i64::try_from(frac_part.len()).map_err(|_| format!("weight exponent out of range: {s}"))?;
+    let scale = exp
+        .checked_sub(frac_len)
+        .ok_or_else(|| format!("weight exponent out of range: {s}"))?;
+    if scale.unsigned_abs() > MAX_WEIGHT_EXPONENT {
+        return Err(format!("weight exponent out of range: {s}"));
+    }
     let mut num: BigInt = digits
         .parse()
         .map_err(|_| format!("invalid weight value: {s}"))?;
     if neg {
         num = -num;
     }
-    // value = num × 10^(exp − frac_len).
-    let scale = exp - frac_part.len() as i64;
     let ten = || BigInt::from(10);
     if scale >= 0 {
         num *= num_traits::pow(ten(), scale as usize);

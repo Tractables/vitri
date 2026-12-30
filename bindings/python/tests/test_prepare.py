@@ -202,8 +202,22 @@ def test_dimacs_that_does_not_parse_raises_input_error():
         ((123,), {}),
         ((EXAMPLE,), {"simplify": "yes"}),
         ((EXAMPLE,), {"budget_ms": "1000"}),
+        ((EXAMPLE,), {"budget_ms": True}),
+        ((EXAMPLE,), {"budget_ms": False}),
+        ((EXAMPLE,), {"candidates": True}),
+        ((EXAMPLE,), {"candidates": False}),
     ],
-    ids=["unknown-keyword", "positional-setting", "dimacs-int", "simplify-str", "budget-str"],
+    ids=[
+        "unknown-keyword",
+        "positional-setting",
+        "dimacs-int",
+        "simplify-str",
+        "budget-str",
+        "budget-bool-true",
+        "budget-bool-false",
+        "candidates-bool-true",
+        "candidates-bool-false",
+    ],
 )
 def test_an_unknown_keyword_or_a_wrong_type_raises_type_error(args, kwargs):
     with pytest.raises(TypeError):

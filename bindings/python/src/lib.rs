@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyInt, PyString};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyInt, PyString};
 use vitri::bundle::{REDUCED_CNF_NAME, VTREE_NAME};
 use vitri::error::ErrorKind;
 use vitri::request::{self, Prepared, Request};
@@ -57,11 +57,15 @@ fn py_error(error: vitri::VitriError) -> PyErr {
     }
 }
 
-/// `value` as an unsigned integer setting. A negative value, or one past 64
-/// bits, is refused in the library's words.
+/// `value` as an unsigned integer setting. A `bool` is refused as a wrong type
+/// (Python's `bool` subclasses `int`); a negative value, or one past 64 bits,
+/// is refused in the library's words.
 fn non_negative(key: &str, value: Option<&Bound<'_, PyInt>>) -> PyResult<Option<u64>> {
     value
         .map(|value| {
+            if value.is_instance_of::<PyBool>() {
+                return Err(PyTypeError::new_err(format!("{key} expects int, got bool")));
+            }
             value
                 .extract::<u64>()
                 .map_err(|_| py_error(request::refuse_integer(key, value)))

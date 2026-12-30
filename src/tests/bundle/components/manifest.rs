@@ -371,3 +371,35 @@ fn single_component_manifest_with_free_var_keeps_identity_and_preserves_counts()
         brute_force_pmc(&p_reduced_cnf, &reduced_show),
     );
 }
+
+#[test]
+fn write_components_refuses_a_mismatched_build_before_writing_anything() {
+    let original = two_chains_with_a_free_var();
+    let built = crate::component::build_vtree(
+        &original,
+        &crate::config::RunConfig::default(),
+        &crate::decompose::SelectionCtx::plain(),
+    )
+    .expect("the build succeeds");
+    assert!(built.components.is_some());
+
+    let wrong_formula = chain_components(&[3]);
+    let dir = Scratch::new("mismatched-write-components");
+    let target = dir.path().join("out");
+    let err = write_components(
+        &target,
+        &wrong_formula,
+        &built,
+        None,
+        ComponentWriteOptions::default(),
+    )
+    .expect_err("a build from a different formula must be refused");
+    assert!(
+        matches!(err, crate::error::VitriError::Mismatch { .. }),
+        "expected Mismatch, got {err:?}",
+    );
+    assert!(
+        !target.exists(),
+        "a mismatched write_components call must not create files or directories",
+    );
+}

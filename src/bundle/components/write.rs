@@ -55,6 +55,7 @@ pub fn write_components(
     show_reduced: Option<&ShowSet<Reduced>>,
     options: ComponentWriteOptions,
 ) -> Result<ComponentFiles, VitriError> {
+    crate::bundle::export::check_build_belongs(build, reduced)?;
     write_components_to(&mut Sink::at(dir), reduced, build, show_reduced, options)
 }
 

@@ -447,9 +447,9 @@ pub(super) fn clause_high_lca(
 /// is what lets `VtreeScores::compute` count both widths off ONE shared table.
 ///
 /// Accumulated via a tree difference array in one bottom-up pass: each variable
-/// with shallowest clause-LCA `l` adds `+1` at its leaf and `-1` at `l` (when
-/// `l != leaf`), then leaves are cleared to zero because a leaf has no strict
-/// descendants crossing out of it.
+/// with shallowest clause-LCA `l` strictly above its leaf adds `+1` at its leaf
+/// and `-1` at `l`, then leaves are cleared to zero because a leaf has no
+/// strict descendants crossing out of it.
 pub(super) fn context_width_from_high_lca(
     vtree: &Vtree,
     high_lca: &[Option<VtreeIdx>],
@@ -465,10 +465,11 @@ pub(super) fn context_width_from_high_lca(
         }
         if let Some(l) = lca {
             let leaf = vtree.leaf_of(VarId::from_idx(vi));
-            ctx[leaf.idx()] = ctx[leaf.idx()].wrapping_add(1);
-            if l != leaf {
-                ctx[l.idx()] = ctx[l.idx()].wrapping_sub(1);
+            if l == leaf {
+                continue;
             }
+            ctx[leaf.idx()] = ctx[leaf.idx()].wrapping_add(1);
+            ctx[l.idx()] = ctx[l.idx()].wrapping_sub(1);
             any = true;
         }
     }

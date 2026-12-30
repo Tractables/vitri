@@ -186,12 +186,24 @@ bool cadical_shim_flippable (cadical_shim_solver *s, int lit) {
   return unwrap (s)->solver.flippable (lit);
 }
 
+bool cadical_shim_is_satisfied (cadical_shim_solver *s) {
+  return unwrap (s)->solver.state () == CaDiCaL::SATISFIED;
+}
+
+bool cadical_shim_is_ready (cadical_shim_solver *s) {
+  return (unwrap (s)->solver.state () & CaDiCaL::READY) != 0;
+}
+
 void cadical_shim_freeze (cadical_shim_solver *s, int lit) {
   unwrap (s)->solver.freeze (lit);
 }
 
 void cadical_shim_melt (cadical_shim_solver *s, int lit) {
   unwrap (s)->solver.melt (lit);
+}
+
+bool cadical_shim_frozen (cadical_shim_solver *s, int lit) {
+  return unwrap (s)->solver.frozen (lit);
 }
 
 void cadical_shim_phase (cadical_shim_solver *s, int lit) {
