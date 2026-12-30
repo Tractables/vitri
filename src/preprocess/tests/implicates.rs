@@ -2,9 +2,8 @@ use std::time::{Duration, Instant};
 
 use crate::cnf::{Clause, CnfFormula, Literal};
 use crate::config::PreprocessClock;
-use crate::preprocess::allowance::Allowance;
 use crate::preprocess::implicates::{
-    Found, Keep, StoppedBy, candidate_cells, find, find_shared, selector_base,
+    Found, ImplicatesBudget, Keep, StoppedBy, candidate_cells, find, find_shared, selector_base,
 };
 use crate::preprocess::unit_propagation::ScopedUnits;
 use crate::tests::pmc_oracle::{
@@ -28,17 +27,17 @@ fn tree(text: &str) -> Vtree {
     Vtree::from_vtree_text(text).expect("valid vtree")
 }
 
-fn wall(ms: u64) -> Allowance {
+fn wall(ms: u64) -> ImplicatesBudget {
     let ms = Duration::from_millis(ms);
-    Allowance::of_run(PreprocessClock::WallClock, ms, ms, None)
+    ImplicatesBudget::of_run(PreprocessClock::WallClock, ms, ms, None)
 }
 
-fn charged(ms: u64) -> Allowance {
+fn charged(ms: u64) -> ImplicatesBudget {
     let ms = Duration::from_millis(ms);
     let clock = PreprocessClock::Deterministic {
         configured_wall_ms: None,
     };
-    Allowance::of_run(clock, ms, ms, None)
+    ImplicatesBudget::of_run(clock, ms, ms, None)
 }
 
 fn dimacs(found: &Found) -> Vec<Vec<i32>> {
@@ -490,14 +489,14 @@ fn a_drought_of_proofs_ends_the_pass_before_its_allowance() {
 #[test]
 fn the_drought_is_a_fifth_of_the_runs_allowance() {
     let clock = PreprocessClock::WallClock;
-    let a = Allowance::of_run(
+    let a = ImplicatesBudget::of_run(
         clock,
         Duration::from_millis(500),
         Duration::from_millis(2_000),
         None,
     );
     assert_eq!(a.drought, Duration::from_millis(400));
-    let a = Allowance::of_run(
+    let a = ImplicatesBudget::of_run(
         clock,
         Duration::from_secs(60),
         Duration::from_secs(60),
@@ -524,7 +523,7 @@ fn the_keep_caps_grow_with_the_runs_allowance() {
         }
     );
     let clock = PreprocessClock::WallClock;
-    let a = Allowance::of_run(
+    let a = ImplicatesBudget::of_run(
         clock,
         Duration::from_millis(500),
         Duration::from_secs(6),

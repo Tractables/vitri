@@ -17,7 +17,6 @@ fn candidate(
         formula,
         multiplier_exp,
         backbone: Vec::new(),
-        equiv: Vec::new(),
         learnt_clauses: Vec::new(),
         independent_support,
         input_to_reduced_lit: map,

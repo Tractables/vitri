@@ -186,11 +186,6 @@ size_t arjun_shim_cur_sampl(ArjunShim *s, uint32_t *buf, size_t cap);
 /* Backbone literals discovered at the minimize stage (literals forced in every
  * model), DIMACS-signed, in the INPUT variable space. Returns count required. */
 size_t arjun_shim_backbone(ArjunShim *s, int32_t *buf, size_t cap);
-/* Equivalence literals discovered at the minimize stage, as a FLAT list of
- * pairs: buf = [a0,b0, a1,b1, ...] where each (a,b) encodes a≡b in Arjun's
- * get_all_binary_xors() polarity (DIMACS-signed, INPUT var space). Returns the
- * total int count required (= 2 * number of pairs). */
-size_t arjun_shim_eq_lits(ArjunShim *s, int32_t *buf, size_t cap);
 /* Redundant/learnt clauses Arjun's internal (patched CaDiCaL / oracle) solver
  * derived during the heavy simplify stage, harvested off the current
  * SimplifiedCNF's `red_clauses` (SimplifiedCNF::get_red_clauses()). Flattened

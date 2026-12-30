@@ -60,14 +60,11 @@ struct ArjunShim {
     // = unset -> leave SimpConf's default (1.0), so the full path is unchanged.
     // Set via arjun_shim_set_oracle_mult; bounds the oracle's SAT work linearly.
     double oracle_mult = -1.0;
-    // Backbone + equivalence info harvested at the minimize stage, in the
-    // INPUT variable space (minimize runs with set_renumber(0) and filters to
-    // var() < nVars(), so these literals index the fed formula directly — no
-    // renumber translation needed). DIMACS-signed (1-based). `eq_dimacs` is a
-    // flat list of literal PAIRS (each consecutive 2 ints is one a≡b pair, in
-    // Arjun's get_all_binary_xors() polarity convention).
+    // Backbone info harvested at the minimize stage, in the INPUT variable
+    // space (minimize runs with set_renumber(0) and filters to var() < nVars(),
+    // so these literals index the fed formula directly — no renumber
+    // translation needed). DIMACS-signed (1-based).
     std::vector<int32_t> backbone_dimacs;
-    std::vector<int32_t> eq_dimacs;
     // Sampling variables the minimize stage left free (see
     // arjun_shim_stage_minimize_indep), not yet fixed in `cur`: the heavy stage
     // drops them itself, so they are fixed only when the minimize checkpoint is
@@ -206,9 +203,9 @@ int arjun_shim_stage_minimize_indep(ArjunShim *s, int all_indep) {
     try {
         // Use the *_info variant: it performs the identical in-place minimize
         // (run_minimize_indep_info calls run_minimize_indep) AND returns the
-        // backbone + equivalence literals the minimize round discovered. We
-        // harvest them here (input var space) so the caller can seed a sibling
-        // race lane's solver/diagram with constraints that lane never sees.
+        // backbone literals the minimize round discovered. We harvest them
+        // here (input var space) so the caller can record literals forced in
+        // every model.
         ArjunNS::Arjun::IndepInfo info =
             s->arjun->standalone_minimize_indep_info(*s->cur, all_indep != 0);
         // Minimize folds each sampling variable with no occurrence left (one
@@ -224,12 +221,6 @@ int arjun_shim_stage_minimize_indep(ArjunShim *s, int all_indep) {
         s->backbone_dimacs.clear();
         s->backbone_dimacs.reserve(info.backbone.size());
         for (const auto &l : info.backbone) s->backbone_dimacs.push_back(lit_to_dimacs(l));
-        s->eq_dimacs.clear();
-        s->eq_dimacs.reserve(info.eq_lits.size() * 2);
-        for (const auto &p : info.eq_lits) {
-            s->eq_dimacs.push_back(lit_to_dimacs(p.first));
-            s->eq_dimacs.push_back(lit_to_dimacs(p.second));
-        }
         return 0;
     } catch (const std::exception& e) {
         if (s->verb > 0) fprintf(stderr, "[arjun-shim] stage_minimize_indep: %s\n", e.what());
@@ -356,13 +347,6 @@ size_t arjun_shim_backbone(ArjunShim *s, int32_t *buf, size_t cap) {
     if (cap < bb.size() || buf == nullptr) return bb.size();
     std::memcpy(buf, bb.data(), bb.size() * sizeof(int32_t));
     return bb.size();
-}
-
-size_t arjun_shim_eq_lits(ArjunShim *s, int32_t *buf, size_t cap) {
-    const auto &eq = s->eq_dimacs;  // flat pairs: [a0,b0, a1,b1, ...]
-    if (cap < eq.size() || buf == nullptr) return eq.size();
-    std::memcpy(buf, eq.data(), eq.size() * sizeof(int32_t));
-    return eq.size();
 }
 
 // FFI-traffic caps for the redundant/learnt-clause harvest (single source of

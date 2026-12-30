@@ -45,7 +45,6 @@ use std::time::Duration;
 
 use super::clock::{WORK_KINDS, WorkClockReading};
 
-#[allow(non_camel_case_types)]
 mod ffi {
     use std::os::raw::{c_char, c_int};
 
@@ -115,7 +114,6 @@ mod ffi {
         -> usize;
         pub(super) fn arjun_shim_cur_sampl(s: *mut ArjunShim, buf: *mut u32, cap: usize) -> usize;
         pub(super) fn arjun_shim_backbone(s: *mut ArjunShim, buf: *mut i32, cap: usize) -> usize;
-        pub(super) fn arjun_shim_eq_lits(s: *mut ArjunShim, buf: *mut i32, cap: usize) -> usize;
         pub(super) fn arjun_shim_red_clauses(s: *mut ArjunShim, buf: *mut i32, cap: usize)
         -> usize;
         pub(super) fn arjun_shim_orig_to_new(s: *mut ArjunShim, buf: *mut i32, cap: usize)
@@ -480,7 +478,7 @@ impl ArjunLib {
     /// the same numbering as [`Self::cur_clauses_dimacs`] /
     /// [`Self::cur_formula`] — both read from the one `s->cur` SimplifiedCNF,
     /// rewritten in lock-step by the elim_to_file renumber. The projected
-    /// analogue of [`Self::backbone`]/[`Self::eq_lits`]. Arjun reports the set
+    /// analogue of [`Self::backbone`]. Arjun reports the set
     /// in its own 0-based numbering, shifted back here; see
     /// [`Self::set_sampl`].
     pub(in crate::preprocess) fn cur_sampl(&self) -> Vec<VarId> {
@@ -496,17 +494,6 @@ impl ArjunLib {
         self.read_list(ffi::arjun_shim_backbone)
             .into_iter()
             .map(Literal::from)
-            .collect()
-    }
-
-    /// Equivalence literal pairs discovered at the minimize stage, as `(a, b)`
-    /// [`Literal`]s in the INPUT var space encoding `a ≡ b`.
-    pub(in crate::preprocess) fn eq_lits(&self) -> Vec<(Literal, Literal)> {
-        let lits = self.read_list(ffi::arjun_shim_eq_lits);
-        lits.as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&[a, b]| (Literal::from(a), Literal::from(b)))
             .collect()
     }
 

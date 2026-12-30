@@ -54,7 +54,7 @@ pub(crate) fn challenge(
         incumbent,
         plan.draw,
         plan.repairs,
-        &Allowance::of_run(clock, plan.nominal, plan.nominal, config.deadline),
+        &Allowance::new(clock, plan.nominal, config.deadline),
     );
     config.model_order_spent.add(verdict.spent);
     if metered {

@@ -48,7 +48,7 @@
 //! [`ProjectedReduction::folds`] afterwards
 //! ([`Weights::fold_eliminated`](crate::cnf::Weights::fold_eliminated)).
 
-use crate::cnf::{CnfFormula, EquivFold, Reduced, ShowSet, VarId};
+use crate::cnf::{Clause, CnfFormula, EquivFold, Reduced, ShowMask, ShowSet, VarId};
 use crate::preprocess::bve_project::bve_project;
 
 /// What [`strengthen_and_bve`] produced.
@@ -153,6 +153,22 @@ const PROJECTED_DVE_ROUNDS: usize = 8;
 /// show var merged away as equivalent, an [`EquivFold`]. The survivor's
 /// variable is ALWAYS a counted (show) var — `ForceShowRep` forces the SCC
 /// representative to be a show var.
+/// Run unit propagation to fixpoint with variable ids preserved, re-pinning
+/// every forced show variable as a unit clause so downstream free-show
+/// accounting weights it at ×1 (or its forced polarity) rather than free (×2).
+/// Forced hidden variables stay removed (∃-absorbed); a show variable whose
+/// clauses were all satisfied rather than unit-forced stays genuinely free.
+pub(super) fn bcp_simplify(formula: &CnfFormula, show: &ShowMask) -> CnfFormula {
+    let (mut clauses, forced) =
+        super::unit_propagation::propagate(formula.clauses(), formula.num_vars());
+    if !crate::cnf::contains_empty_clause(&clauses) {
+        for &l in forced.iter().filter(|l| show.is_show(l.var)) {
+            clauses.push(Clause::new(vec![l]));
+        }
+    }
+    CnfFormula::from_parts(formula.num_vars(), clauses)
+}
+
 pub(super) fn strengthen_projected_hidden(
     formula: &CnfFormula,
     show_set: &ShowSet<Reduced>,
@@ -162,8 +178,8 @@ pub(super) fn strengthen_projected_hidden(
     // fixpoint, detects UNSAT, re-pins forced SHOW vars as units (so they stay ×1,
     // never mis-counted free), and ∃-absorbs forced hidden vars, leaving DVE a
     // unit-light formula like the one plain MC's pipeline produces.
-    let bcp = super::count_preserve::bcp_simplify(formula, &show_set.mask(formula.num_vars()));
-    if bcp.formula.is_refuted() {
+    let bcp = bcp_simplify(formula, &show_set.mask(formula.num_vars()));
+    if bcp.is_refuted() {
         // Single empty clause → the projected chain's degenerate-residual check reports
         // projected count 0 (UNSAT).
         return (CnfFormula::contradiction(formula.num_vars()), Vec::new());
@@ -173,7 +189,7 @@ pub(super) fn strengthen_projected_hidden(
     let frozen: rustc_hash::FxHashSet<VarId> = show_set.iter_vars().collect();
     let known_defined = rustc_hash::FxHashSet::default();
     let res = super::dve::preprocess_dve(
-        &bcp.formula,
+        &bcp,
         super::dve::DveConfig {
             max_rounds: PROJECTED_DVE_ROUNDS,
             time_limit_ms: budget_ms,
@@ -185,7 +201,7 @@ pub(super) fn strengthen_projected_hidden(
     );
 
     let Some(determined) = collect_show_equiv_folds(show_set, &frozen, &res.fates) else {
-        return (bcp.formula, Vec::new());
+        return (bcp, Vec::new());
     };
     (res.formula.into_owned(), determined)
 }

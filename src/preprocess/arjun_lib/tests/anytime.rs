@@ -171,7 +171,6 @@ fn far_deadline_reduction_is_deterministic() {
     );
     assert_eq!(a.multiplier_exp, b.multiplier_exp);
     assert_eq!(a.backbone, b.backbone);
-    assert_eq!(a.equiv, b.equiv);
     assert_eq!(a.independent_support, b.independent_support);
 }
 
@@ -222,7 +221,6 @@ fn a_far_budget_reduces_the_same_on_the_work_clock_and_the_wall_clock() {
     )
     .expect("reduce on the work clock");
     assert_eq!(wall.backbone, work.backbone);
-    assert_eq!(wall.equiv, work.equiv);
     assert_eq!(wall.independent_support, work.independent_support);
     assert_eq!(wall.multiplier_exp, work.multiplier_exp);
     assert_eq!(wall.formula, work.formula, "the reductions differ");
@@ -233,12 +231,12 @@ fn a_far_budget_reduces_the_same_on_the_work_clock_and_the_wall_clock() {
 /// seeded/deterministic by default, so with an ample deadline (neither run
 /// can hit the budget gates) every field must match except `budget`, which is
 /// a measured duration. This is the guard that the payload codec carries the
-/// WHOLE result — including the input-space backbone/equiv harvest the raw
-/// fallback lane is seeded from, which is easy to drop silently.
+/// WHOLE result — including the input-space backbone harvest, which is easy to
+/// drop silently.
 #[test]
 fn reduce_anytime_fork_matches_direct() {
-    // Forced unit + implication chain + an equivalence pair, so backbone and
-    // equiv are both non-empty and actually have to cross the pipe.
+    // Forced unit + implication chain, so backbone is non-empty and actually
+    // has to cross the pipe.
     let formula = CnfFormula::from_parts(
         6,
         vec![
@@ -283,10 +281,6 @@ fn assert_fork_payload_matches_direct(forked: &ArjunResult, direct: &ArjunResult
     assert_eq!(
         forked.backbone, direct.backbone,
         "backbone harvest lost/altered by the fork"
-    );
-    assert_eq!(
-        forked.equiv, direct.equiv,
-        "equiv harvest lost/altered by the fork"
     );
     assert_eq!(forked.learnt_clauses, direct.learnt_clauses);
     assert_eq!(

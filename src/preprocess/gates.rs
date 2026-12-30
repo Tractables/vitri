@@ -479,7 +479,7 @@ pub(super) fn and_or_definitions(
         .iter()
         .map(|d| d.as_ref().map(|d| d.inputs.clone()))
         .collect();
-    drop_cycles(&mut reads, &[]);
+    drop_cycles(&mut reads);
     for (d, r) in definitions.iter_mut().zip(&reads) {
         if r.is_none() {
             *d = None;
@@ -551,18 +551,16 @@ fn and_or_found(clauses: &[Clause], n: usize) -> Vec<Option<AndOrDefinition>> {
 }
 
 /// Drop definitions from `reads` until no defined variable reads itself,
-/// directly or through other definitions: depth first from the variables
-/// `first` and then from the rest in order, a definition with an edge back to
-/// a variable still on the stack is dropped. So a variable of `first` that
-/// no definition reads keeps its own.
-fn drop_cycles(reads: &mut [Option<Vec<VarId>>], first: &[VarId]) {
+/// directly or through other definitions: depth first in variable order, a
+/// definition with an edge back to a variable still on the stack is dropped.
+fn drop_cycles(reads: &mut [Option<Vec<VarId>>]) {
     let n = reads.len();
     const NEW: u8 = 0;
     const OPEN: u8 = 1;
     const DONE: u8 = 2;
     let mut state = vec![NEW; n];
     let mut stack: Vec<(usize, usize)> = Vec::new();
-    for root in first.iter().map(|v| v.idx()).chain(0..n) {
+    for root in 0..n {
         if reads[root].is_none() || state[root] != NEW {
             continue;
         }

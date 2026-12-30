@@ -32,7 +32,6 @@ pub(crate) mod bve_project;
 pub(crate) mod cadical;
 /// Safe bindings to the one CaDiCaL in the process.
 pub(crate) mod cadical_ffi;
-mod count_preserve;
 mod dve;
 pub(crate) mod enumerate;
 mod equivalence;

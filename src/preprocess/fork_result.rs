@@ -69,7 +69,6 @@ impl ForkPayload for ArjunResult {
             formula,
             multiplier_exp,
             backbone,
-            equiv,
             learnt_clauses,
             independent_support,
             input_to_reduced_lit,
@@ -79,11 +78,6 @@ impl ForkPayload for ArjunResult {
         put_len(out, backbone.len());
         for &l in backbone {
             put_literal(out, l);
-        }
-        put_len(out, equiv.len());
-        for &(a, b) in equiv {
-            put_literal(out, a);
-            put_literal(out, b);
         }
         put_len(out, learnt_clauses.len());
         for cl in learnt_clauses {
@@ -103,7 +97,6 @@ impl ForkPayload for ArjunResult {
         let formula = get_formula(d)?;
         let multiplier_exp = d.get_u32()?;
         let backbone = get_vec(d, |d| d.get_literal())?;
-        let equiv = get_vec(d, |d| Some((d.get_literal()?, d.get_literal()?)))?;
         let learnt_clauses = get_vec(d, |d| get_vec(d, |d| d.get_i32()))?;
         let independent_support =
             ShowSet::<Reduced>::from_vars(get_vec(d, |d| d.get_u32().and_then(VarId::new))?);
@@ -112,7 +105,6 @@ impl ForkPayload for ArjunResult {
             formula,
             multiplier_exp,
             backbone,
-            equiv,
             learnt_clauses,
             independent_support,
             input_to_reduced_lit,

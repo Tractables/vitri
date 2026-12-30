@@ -195,12 +195,7 @@ pub(crate) fn build_dual_cnf_with_indicators(
     solver.reserve(layout.total_vars());
 
     // Original clauses: every literal uses its native DIMACS var (1-indexed).
-    for clause in clauses {
-        for lit in &clause.literals {
-            solver.add(lit.to_dimacs());
-        }
-        solver.add(0);
-    }
+    solver.add_clauses(clauses);
 
     add_primed_clauses(&mut solver, clauses, candidates, &layout);
     add_indicator_clauses(&mut solver, candidates, &layout);

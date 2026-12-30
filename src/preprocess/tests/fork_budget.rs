@@ -30,7 +30,6 @@ fn sample_result() -> ArjunResult {
         ),
         multiplier_exp: 13,
         backbone: vec![lit(1, true), lit(4, false)],
-        equiv: vec![(lit(2, true), lit(3, false))],
         learnt_clauses: vec![vec![1, -2, 3], vec![-4]],
         independent_support: ShowSet::<Reduced>::from_vars([
             VarId::from_dimacs(1),

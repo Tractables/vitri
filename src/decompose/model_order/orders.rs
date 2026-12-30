@@ -7,7 +7,7 @@
 //! order, or a recursive seriation that orders the two halves of the Fiedler
 //! order again, each facing the side it is tied to.
 
-use super::spectral::{Solve, Weight, fiedler_order};
+use super::spectral::{Weight, fiedler_order};
 
 /// The recursive seriation keeps parts of at most this many variables as
 /// they are.
@@ -71,46 +71,37 @@ fn weight(pairs: Pairs, n: usize, sets: &[(Vec<u32>, f64)]) -> Weight {
 
 /// The leaf order of `candidate` over `n` variables from the weighted sets
 /// (each the centre first, for a repair set the flipped variable, then the
-/// others). `flip` takes the other
-/// orientation of the first Fiedler vector the order is built from. `first`,
-/// for a candidate that [refines](Candidate::refines) another, may give that
-/// one's order under the same `flip`, so that its Fiedler vector is not found
-/// again. Also returns the slowest Lanczos run.
+/// others). `first`, for a candidate that [refines](Candidate::refines)
+/// another, may give that one's order so that its Fiedler vector is not found
+/// again.
 pub(super) fn order(
     candidate: Candidate,
     n: usize,
     sets: &[(Vec<u32>, f64)],
-    flip: bool,
     first: Option<Vec<usize>>,
-) -> (Vec<usize>, Solve) {
+) -> Vec<usize> {
     let (pairs, recursive) = candidate.pairs();
     let w = weight(pairs, n, sets);
     if !recursive {
-        return fiedler_order(&w, flip);
+        return fiedler_order(&w);
     }
     let mut seriation = Seriation {
         w: &w,
         scale: 1.0 / w.max_entry().max(1e-300),
-        flip,
         first,
-        slowest: Solve::default(),
         tie: vec![0.0; n],
         inside: vec![0.0; n],
     };
     let idx: Vec<usize> = (0..n).collect();
-    let order = seriation.order(&idx, &vec![0.0; n], &vec![0.0; n]);
-    (order, seriation.slowest)
+    seriation.order(&idx, &vec![0.0; n], &vec![0.0; n])
 }
 
 struct Seriation<'a> {
     w: &'a Weight,
     /// One over the largest pair weight, for the ties to each side.
     scale: f64,
-    /// The orientation of the first Fiedler vector, cleared once used.
-    flip: bool,
     /// The first Fiedler order when it is given, taken once used.
     first: Option<Vec<usize>>,
-    slowest: Solve,
     tie: Vec<f64>,
     inside: Vec<f64>,
 }
@@ -122,16 +113,12 @@ impl Seriation<'_> {
         if idx.len() <= SERIATION_LEAF {
             return idx.to_vec();
         }
-        let flip = std::mem::take(&mut self.flip);
         let mut o = match self.first.take() {
             Some(first) => first,
-            None => {
-                let (local, solve) = fiedler_order(&self.w.restrict(idx), flip);
-                if solve.steps > self.slowest.steps {
-                    self.slowest = solve;
-                }
-                local.iter().map(|&l| idx[l]).collect()
-            }
+            None => fiedler_order(&self.w.restrict(idx))
+                .into_iter()
+                .map(|l| idx[l])
+                .collect(),
         };
         let mid = (o.len() - 1) as f64 / 2.0;
         let facing: f64 = o

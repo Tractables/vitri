@@ -22,7 +22,7 @@ use crate::vtree::{VarId, Vtree, VtreeArena, VtreeIdx};
 mod geometry;
 mod layout;
 mod tree;
-pub(crate) use geometry::*;
+use geometry::*;
 use layout::*;
 use tree::*;
 

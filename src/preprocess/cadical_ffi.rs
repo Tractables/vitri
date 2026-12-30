@@ -317,6 +317,21 @@ impl CaDiCal {
         unsafe { ffi::cadical_shim_add(self.handle, lit) }
     }
 
+    /// Add every clause of `clauses` to the solver.
+    pub(crate) fn add_clauses(&mut self, clauses: &[crate::cnf::Clause]) {
+        for clause in clauses {
+            for lit in &clause.literals {
+                self.add(lit.to_dimacs());
+            }
+            self.add(0);
+        }
+    }
+
+    /// Add every clause of `formula` to the solver.
+    pub(crate) fn add_formula(&mut self, formula: &crate::cnf::CnfFormula) {
+        self.add_clauses(formula.clauses());
+    }
+
     /// Assume `lit` true for the next [`solve`](Self::solve) only.
     pub fn assume(&mut self, lit: i32) {
         // SAFETY: live handle (§ Safety); the assumption is stored by value.

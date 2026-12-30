@@ -49,14 +49,14 @@ impl Rng {
 /// member count. Per-variable weight sums are derived in the layout, since they
 /// depend on the clause-weighting rule. Empty clauses and duplicate variables within
 /// a clause are dropped.
-pub(crate) struct Incidence {
+pub(super) struct Incidence {
     pub(super) var_of: Vec<u32>,
     pub(super) clause_of: Vec<u32>,
     pub(super) sizes: Vec<f64>,
     pub(super) nc: usize,
 }
 
-pub(crate) fn build_incidence(formula: &CnfFormula) -> Incidence {
+pub(super) fn build_incidence(formula: &CnfFormula) -> Incidence {
     let mut var_of = Vec::new();
     let mut clause_of = Vec::new();
     let mut sizes = Vec::new();
