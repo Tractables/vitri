@@ -29,7 +29,9 @@ readme = "README.md"
 # would make a published crate unable to build.
 include = [
     "src/**/*.rs",
-    "examples/**/*.rs",
+    # Top-level examples only; `examples/rsdd-count/` is a separate crate with
+    # its own `Cargo.toml` and `Cargo.lock`.
+    "examples/*.rs",
     # The ranker the portfolio selects on by default.
     "src/score/agg/pair_boost.json",
     # The build script.

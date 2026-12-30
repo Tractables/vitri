@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::CXX_OPT_LEVEL;
-use crate::run::{run, run_with_stdin};
-use crate::toolchain::{Libs, Toolchain};
+use super::CXX_OPT_LEVEL;
+use super::run::{run, run_with_stdin};
+use super::toolchain::{Libs, Toolchain};
 
 /// The preprocessor definitions the vendored CaDiCaL library is built with.
 ///
@@ -19,7 +19,7 @@ use crate::toolchain::{Libs, Toolchain};
 ///
 /// `NDEBUG` is not in the checked set: CMake supplies it through the
 /// `Release` build type, which `build_vendored` selects, rather than
-/// through `target_compile_definitions`.
+/// through an unconditional define.
 const CADICAL_DEFINES: [&str; 5] = [
     "NCONTRACTS",
     "NTRACING",
@@ -27,6 +27,55 @@ const CADICAL_DEFINES: [&str; 5] = [
     "NCLOSEFROM",
     "NUNLOCKED",
 ];
+
+/// Extract the non-`NDEBUG` defines from `target_compile_definitions(cadical ...)`
+/// in CaDiCaL's `CMakeLists.txt` (ignoring `#` comments) and confirm the set
+/// matches [`CADICAL_DEFINES`] in both directions.
+pub(crate) fn verify_cadical_defines(cmake: &str) -> Result<(), String> {
+    let stripped: String = cmake
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut actual = Vec::new();
+    let mut found = false;
+    let mut rest = stripped.as_str();
+    while let Some(pos) = rest.find("target_compile_definitions(") {
+        let after = &rest[pos + "target_compile_definitions(".len()..];
+        let Some(end) = after.find(')') else {
+            return Err("unclosed target_compile_definitions(...) block".into());
+        };
+        let mut tokens = after[..end].split_whitespace();
+        if tokens.next() == Some("cadical") {
+            found = true;
+            for tok in tokens {
+                if matches!(tok, "PRIVATE" | "PUBLIC" | "INTERFACE") {
+                    continue;
+                }
+                if tok.starts_with("$<") && tok.ends_with(":NDEBUG>") {
+                    continue;
+                }
+                actual.push(tok);
+            }
+        }
+        rest = &after[end + 1..];
+    }
+    if !found {
+        return Err("no target_compile_definitions(cadical ...) block found".into());
+    }
+    for def in CADICAL_DEFINES {
+        if !actual.contains(&def) {
+            return Err(format!("CMakeLists.txt no longer defines {def}"));
+        }
+    }
+    for def in actual {
+        if !CADICAL_DEFINES.contains(&def) {
+            return Err(format!("CMakeLists.txt defines unexpected {def}"));
+        }
+    }
+    Ok(())
+}
 
 /// Compile the one translation unit that reaches into CaDiCaL's internals.
 ///
@@ -37,12 +86,10 @@ fn compile_internal_stats(out_dir: &Path, toolchain: &Toolchain, libs: &Libs) ->
     let cmake_lists = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("vendor/arjun/upstream/cadical/CMakeLists.txt");
     let cmake = std::fs::read_to_string(&cmake_lists).expect("read CaDiCaL CMakeLists.txt");
-    for def in CADICAL_DEFINES {
-        assert!(
-            cmake.contains(def),
-            "{} no longer defines {def}, which `cadical_internal_stats.cpp` is \
-             compiled with — the two must agree or the stats accessor reads the \
-             wrong struct offsets",
+    if let Err(reason) = verify_cadical_defines(&cmake) {
+        panic!(
+            "{} and `CADICAL_DEFINES` disagree ({reason}) — the two must agree \
+             or `cadical_internal_stats.cpp` reads the wrong struct offsets",
             cmake_lists.display(),
         );
     }

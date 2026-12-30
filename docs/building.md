@@ -12,10 +12,11 @@ source or writes outside Cargo's build directory.
 - **Rust**, no older than the `rust-version` in `Cargo.toml`.
 - **A C++20 compiler.** GCC 12 or newer — Arjun uses `constexpr std::vector`
   copies, which GCC 11 (still the default on Ubuntu 22.04) cannot compile. The
-  build script tries `g++-14`, `g++-13`, `g++-12`, then `g++`. `VITRI_CXX`
-  overrides the choice; the C compiler is the same name with `g++` replaced by
-  `gcc`, or `clang++` by `clang`. The goatd dependency compiles its FlowCutter
-  backend with the same search and its own override,
+  build script tries `g++-15`, `g++-14`, `g++-13`, `g++-12`, then `g++`.
+  `VITRI_CXX` overrides the choice; the C compiler is the same path with `g++`
+  replaced by `gcc`, `clang++` by `clang`, or `c++` by `cc` in the file name.
+  The goatd dependency compiles its FlowCutter backend with the same search and
+  its own override,
   [`GOATD_CXX`](https://github.com/Tractables/goatd/blob/main/docs/building.md),
   so set both.
 - **CMake**, to build the Arjun stack.
