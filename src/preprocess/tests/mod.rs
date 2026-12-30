@@ -105,6 +105,7 @@ mod implicates;
 mod inline;
 mod meter;
 mod models;
+mod parity;
 mod pipelines;
 mod probe_engine;
 mod projected;

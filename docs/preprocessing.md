@@ -64,7 +64,9 @@ embedded caller configures them through `RunConfig::simplify`.
 
 1. **Equivalence detection** — strongly connected components over the binary
    clauses. Rewrites onto a class representative but keeps every variable, so
-   this step alone changes no ids.
+   this step alone changes no ids. If every clause of the formula is a unit or
+   part of an XOR, elimination over GF(2) first adds the forced literals and
+   equivalences the XORs imply together.
 2. **Backbone and equivalence probing** — one SAT session that finds forced
    literals, propagates them, re-runs step 1 over the clauses that propagation
    created, then probes for whatever equivalences remain. Time-budgeted

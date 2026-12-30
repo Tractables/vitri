@@ -51,6 +51,8 @@ pub(crate) mod marks;
 mod meter;
 /// Models drawn with CaDiCaL, and minimal repairs of them.
 pub(crate) mod models;
+/// The forced literals and equivalences of a formula made of XORs.
+mod parity;
 mod pipelines;
 /// Unified probing engine: one CaDiCaL session shared between backbone and
 /// equivalence detection, and the only such path there is.
