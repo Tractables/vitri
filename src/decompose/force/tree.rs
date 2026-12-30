@@ -12,41 +12,106 @@ use super::*;
 
 /// Exact Euclidean MST via Prim, O(d·n²) time and O(n) memory. Edges are
 /// `(length, a, b)`.
-pub(super) fn emst_prim(pts: &[Vec<f64>]) -> Vec<(f64, u32, u32)> {
-    let n = pts.len();
+pub(super) fn emst_prim(pts: &[f64], d: usize) -> Vec<(f64, u32, u32)> {
+    let n = pts.len() / d;
     // Each of the n rounds scans every point twice: once for the nearest one
     // outside the tree, once to update the distances to it.
     charge_steps(2 * (n as u64) * (n as u64));
-    let mut in_tree = vec![false; n];
-    let mut dist_to = vec![f64::INFINITY; n];
-    let mut parent = vec![u32::MAX; n];
-    dist_to[0] = 0.0;
-    let mut edges = Vec::with_capacity(n.saturating_sub(1));
-    for _ in 0..n {
-        let mut u = usize::MAX;
-        let mut best = f64::INFINITY;
-        for (i, &done) in in_tree.iter().enumerate() {
-            if !done && dist_to[i] < best {
-                best = dist_to[i];
-                u = i;
-            }
+    if n <= 1 {
+        return Vec::new();
+    }
+    let mut edges = Vec::with_capacity(n - 1);
+    if d == 2 {
+        struct Node2 {
+            idx: u32,
+            parent: u32,
+            dist: f64,
+            x: f64,
+            y: f64,
         }
-        if u == usize::MAX {
-            break; // no reachable frontier (only on non-finite coordinates)
-        }
-        in_tree[u] = true;
-        if parent[u] != u32::MAX {
-            edges.push((dist_to[u], parent[u], u as u32));
-        }
-        for i in 0..n {
-            if !in_tree[i] {
-                let dd = dist(&pts[i], &pts[u]);
-                if dd < dist_to[i] {
-                    dist_to[i] = dd;
-                    parent[i] = u as u32;
+        let mut rem: Vec<Node2> = (1..n)
+            .map(|i| Node2 {
+                idx: i as u32,
+                parent: u32::MAX,
+                dist: f64::INFINITY,
+                x: pts[2 * i],
+                y: pts[2 * i + 1],
+            })
+            .collect();
+        let mut u: u32 = 0;
+        let mut ux = pts[0];
+        let mut uy = pts[1];
+        while !rem.is_empty() {
+            let mut best = f64::INFINITY;
+            let mut next_u = usize::MAX;
+            let mut next_pos = 0usize;
+            for (pos, node) in rem.iter_mut().enumerate() {
+                let dx = node.x - ux;
+                let dy = node.y - uy;
+                let dd = (dx * dx + dy * dy).sqrt();
+                if dd < node.dist {
+                    node.dist = dd;
+                    node.parent = u;
+                }
+                let d_i = node.dist;
+                if d_i < best
+                    || (d_i == best && next_u != usize::MAX && (node.idx as usize) < next_u)
+                {
+                    best = d_i;
+                    next_u = node.idx as usize;
+                    next_pos = pos;
                 }
             }
+            if next_u == usize::MAX {
+                break; // no reachable frontier (only on non-finite coordinates)
+            }
+            let chosen = rem.swap_remove(next_pos);
+            edges.push((chosen.dist, chosen.parent, chosen.idx));
+            u = chosen.idx;
+            ux = chosen.x;
+            uy = chosen.y;
         }
+        return edges;
+    }
+
+    struct Node {
+        idx: u32,
+        parent: u32,
+        dist: f64,
+    }
+    let mut rem: Vec<Node> = (1..n)
+        .map(|i| Node {
+            idx: i as u32,
+            parent: u32::MAX,
+            dist: f64::INFINITY,
+        })
+        .collect();
+    let mut u: u32 = 0;
+    while !rem.is_empty() {
+        let pu = &pts[u as usize * d..(u as usize + 1) * d];
+        let mut best = f64::INFINITY;
+        let mut next_u = usize::MAX;
+        let mut next_pos = 0usize;
+        for (pos, node) in rem.iter_mut().enumerate() {
+            let i = node.idx as usize;
+            let dd = dist(&pts[i * d..(i + 1) * d], pu);
+            if dd < node.dist {
+                node.dist = dd;
+                node.parent = u;
+            }
+            let d_i = node.dist;
+            if d_i < best || (d_i == best && next_u != usize::MAX && i < next_u) {
+                best = d_i;
+                next_u = i;
+                next_pos = pos;
+            }
+        }
+        if next_u == usize::MAX {
+            break; // no reachable frontier (only on non-finite coordinates)
+        }
+        let chosen = rem.swap_remove(next_pos);
+        edges.push((chosen.dist, chosen.parent, chosen.idx));
+        u = chosen.idx;
     }
     edges
 }
@@ -60,18 +125,18 @@ pub(super) fn emst_prim(pts: &[Vec<f64>]) -> Vec<(f64, u32, u32)> {
 /// Above `d = 2` the spatial buckets use the FIRST TWO whitened axes, which carry
 /// the most variance, while candidate edge lengths use the full `d`-dimensional
 /// distance. That keeps the complexity class sub-quadratic at any dimension.
-pub(super) fn emst_grid_candidates(pts: &[Vec<f64>]) -> Vec<(f64, u32, u32)> {
-    let n = pts.len();
-    let grid = SpatialGrid::new(pts);
+pub(super) fn emst_grid_candidates(pts: &[f64], d: usize) -> Vec<(f64, u32, u32)> {
+    let n = pts.len() / d;
+    let grid = SpatialGrid::new(pts, d);
     let mut edges = Vec::with_capacity(n * KNN_K);
     let mut cand: Vec<(f64, u32)> = Vec::new();
-    for (i, pi) in pts.iter().enumerate() {
+    for (i, pi) in pts.chunks_exact(d).enumerate() {
         cand.clear();
         let (cx, cy) = grid.cell_coords(pi[0], pi[1]);
         let mut ring: i64 = 0;
         let mut rings_after_hit = 0;
         loop {
-            grid.visit_ring(pts, i, cx, cy, ring, &mut cand);
+            grid.visit_ring(pts, d, i, cx, cy, ring, &mut cand);
             if cand.len() >= KNN_K {
                 // One extra ring after first reaching k, for better edges.
                 rings_after_hit += 1;
@@ -103,11 +168,11 @@ struct SpatialGrid {
 }
 
 impl SpatialGrid {
-    fn new(pts: &[Vec<f64>]) -> Self {
-        let n = pts.len();
+    fn new(pts: &[f64], d: usize) -> Self {
+        let n = pts.len() / d;
         let (mut minx, mut miny) = (f64::INFINITY, f64::INFINITY);
         let (mut maxx, mut maxy) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for q in pts {
+        for q in pts.chunks_exact(d) {
             minx = minx.min(q[0]);
             miny = miny.min(q[1]);
             maxx = maxx.max(q[0]);
@@ -124,7 +189,7 @@ impl SpatialGrid {
         let celly = |y: f64| ((y - miny) / cell).floor() as i64;
 
         let mut buckets: FxHashMap<(i64, i64), Vec<u32>> = FxHashMap::default();
-        for (i, q) in pts.iter().enumerate() {
+        for (i, q) in pts.chunks_exact(d).enumerate() {
             buckets
                 .entry((cellx(q[0]), celly(q[1])))
                 .or_default()
@@ -149,21 +214,24 @@ impl SpatialGrid {
     }
 
     /// Cells at Chebyshev distance exactly `ring` from `(cx, cy)`.
+    #[allow(clippy::too_many_arguments)]
     fn visit_ring(
         &self,
-        pts: &[Vec<f64>],
+        pts: &[f64],
+        d: usize,
         i: usize,
         cx: i64,
         cy: i64,
         ring: i64,
         cand: &mut Vec<(f64, u32)>,
     ) {
-        let pi = &pts[i];
+        let pi = &pts[i * d..(i + 1) * d];
         let mut visit = |gx: i64, gy: i64| {
             if let Some(bucket) = self.buckets.get(&(gx, gy)) {
                 for &j in bucket {
                     if j as usize != i {
-                        cand.push((dist(&pts[j as usize], pi), j));
+                        let pj = &pts[j as usize * d..(j as usize + 1) * d];
+                        cand.push((dist(pj, pi), j));
                     }
                 }
             }
@@ -189,7 +257,11 @@ impl SpatialGrid {
 /// both`. Member lists are reconstructed from the clause-contiguous incidence
 /// layout. Memory is O(incidence + candidate pairs) — no quadratic hash probing
 /// inside Prim.
-pub(super) fn cooccurrence_candidates(pts: &[Vec<f64>], inc: &Incidence) -> Vec<(f64, u32, u32)> {
+pub(super) fn cooccurrence_candidates(
+    pts: &[f64],
+    d: usize,
+    inc: &Incidence,
+) -> Vec<(f64, u32, u32)> {
     let mut cooc: FxHashMap<(u32, u32), u32> = FxHashMap::default();
     let mut start = 0usize;
     for &size in &inc.sizes {
@@ -204,9 +276,11 @@ pub(super) fn cooccurrence_candidates(pts: &[Vec<f64>], inc: &Incidence) -> Vec<
             });
         }
     }
-    let mut edges = emst_grid_candidates(pts);
+    let mut edges = emst_grid_candidates(pts, d);
     for &(u, v) in cooc.keys() {
-        edges.push((dist(&pts[u as usize], &pts[v as usize]), u, v));
+        let pu = &pts[u as usize * d..(u as usize + 1) * d];
+        let pv = &pts[v as usize * d..(v as usize + 1) * d];
+        edges.push((dist(pu, pv), u, v));
     }
     for e in edges.iter_mut() {
         let key = if e.1 < e.2 { (e.1, e.2) } else { (e.2, e.1) };
@@ -251,12 +325,12 @@ pub(super) fn side_cmp(orient: OrientRule, a: &SideStat, b: &SideStat) -> std::c
     }
 }
 
-pub(super) fn side_stat(pts: &[Vec<f64>], verts: &[u32]) -> SideStat {
+pub(super) fn side_stat(pts: &[f64], d: usize, verts: &[u32]) -> SideStat {
     let mut min_var = u32::MAX;
     let mut sum_x = 0.0;
     for &v in verts {
         min_var = min_var.min(v);
-        sum_x += pts[v as usize][0];
+        sum_x += pts[v as usize * d];
     }
     SideStat {
         count: verts.len() as u32,
@@ -302,23 +376,24 @@ pub(super) struct SpanTree {
 /// grid-kNN and co-occurrence candidate sets need not span — is folded with the
 /// same rule.
 pub(super) fn mst_tree(
-    pts: &[Vec<f64>],
+    pts: &[f64],
     cfg: &ForceConfig,
     inc: &Incidence,
     nodes: &mut VtreeArena,
 ) -> VtreeIdx {
-    let n = pts.len();
+    let d = cfg.dim;
+    let n = pts.len() / d;
 
     // 1. Candidate edges. `w=co` routes through the candidate graph at all sizes.
     let mut edges = match cfg.weight {
         WeightRule::Euclid => {
             if n <= PRIM_LIMIT {
-                emst_prim(pts)
+                emst_prim(pts, d)
             } else {
-                emst_grid_candidates(pts)
+                emst_grid_candidates(pts, d)
             }
         }
-        WeightRule::Co => cooccurrence_candidates(pts, inc),
+        WeightRule::Co => cooccurrence_candidates(pts, d, inc),
     };
     edges.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
 
@@ -384,13 +459,14 @@ pub(super) fn find(uf: &mut [u32], mut x: u32) -> u32 {
 /// stack — safe for the O(depth) recursion a merge-order chain can reach. Returns
 /// its root [`VtreeIdx`] and aggregate.
 pub(super) fn build_component(
-    pts: &[Vec<f64>],
+    pts: &[f64],
     cfg: &ForceConfig,
     span: &SpanTree,
     verts0: Vec<u32>,
     nodes: &mut VtreeArena,
     scratch: &mut SplitScratch,
 ) -> (VtreeIdx, SideStat) {
+    let d = cfg.dim;
     enum Task {
         Enter(Vec<u32>),
         Combine,
@@ -408,7 +484,7 @@ pub(super) fn build_component(
                         SideStat {
                             count: 1,
                             min_var: v,
-                            sum_x: pts[v as usize][0],
+                            sum_x: pts[v as usize * d],
                         },
                     ));
                 } else {
@@ -442,7 +518,7 @@ pub(super) fn build_component(
 /// Pick a split edge for `verts` per [`RootRule`], partition the subtree into its two
 /// sides, and return them oriented (LEFT, RIGHT) per [`OrientRule`]. O(subset).
 pub(super) fn split_subset(
-    pts: &[Vec<f64>],
+    pts: &[f64],
     cfg: &ForceConfig,
     span: &SpanTree,
     verts: &[u32],
@@ -488,8 +564,8 @@ pub(super) fn split_subset(
         &mut scratch.in_subset,
     );
 
-    let stat_a = side_stat(pts, &side_a);
-    let stat_b = side_stat(pts, &side_b);
+    let stat_a = side_stat(pts, cfg.dim, &side_a);
+    let stat_b = side_stat(pts, cfg.dim, &side_b);
     if side_is_left(cfg.orient, &stat_a, &stat_b) {
         (side_a, side_b)
     } else {
@@ -609,28 +685,22 @@ fn partition_at_edge(
 /// projection onto the top principal axis; LEFT is the smaller-projection half, ties
 /// broken by (projection, variable index). A median split halves the subset, which
 /// bounds recursion depth at O(log n) even on all-coincident points.
-pub(super) fn cut_tree(
-    pts: &[Vec<f64>],
-    d: usize,
-    subset: &[u32],
-    nodes: &mut VtreeArena,
-) -> VtreeIdx {
+pub(super) fn cut_tree(pts: &[f64], d: usize, subset: &[u32], nodes: &mut VtreeArena) -> VtreeIdx {
     if subset.len() == 1 {
         return nodes.leaf(VarId::from_idx(subset[0] as usize));
     }
     let (mean, axis) = subset_top_axis(pts, d, subset);
     // Stable order by (projection, variable index).
-    let mut centered = vec![0.0f64; d];
+    let mut centered = [0.0f64; MAX_DIM];
+    let centered = &mut centered[..d];
     let mut keyed: Vec<(f64, u32)> = subset
         .iter()
         .map(|&v| {
-            for (c, (q, m)) in centered
-                .iter_mut()
-                .zip(pts[v as usize].iter().zip(mean.iter()))
-            {
+            let pv = &pts[v as usize * d..(v as usize + 1) * d];
+            for (c, (&q, &m)) in centered.iter_mut().zip(pv.iter().zip(mean.iter())) {
                 *c = q - m;
             }
-            (dot(&centered, &axis), v)
+            (dot(centered, &axis), v)
         })
         .collect();
     keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -642,11 +712,12 @@ pub(super) fn cut_tree(
     nodes.internal(left, right)
 }
 
-fn subset_top_axis(pts: &[Vec<f64>], d: usize, subset: &[u32]) -> (Vec<f64>, Vec<f64>) {
+fn subset_top_axis(pts: &[f64], d: usize, subset: &[u32]) -> (Vec<f64>, Vec<f64>) {
     let mf = subset.len() as f64;
     let mut mean = vec![0.0f64; d];
     for &v in subset {
-        for (x, q) in mean.iter_mut().zip(pts[v as usize].iter()) {
+        let pv = &pts[v as usize * d..(v as usize + 1) * d];
+        for (x, &q) in mean.iter_mut().zip(pv.iter()) {
             *x += q;
         }
     }
@@ -656,7 +727,7 @@ fn subset_top_axis(pts: &[Vec<f64>], d: usize, subset: &[u32]) -> (Vec<f64>, Vec
     let denom = (mf - 1.0).max(1.0);
     let mut covn = vec![vec![0.0f64; d]; d];
     for &v in subset {
-        let q = &pts[v as usize];
+        let q = &pts[v as usize * d..(v as usize + 1) * d];
         for (i, row) in covn.iter_mut().enumerate() {
             let qi = q[i] - mean[i];
             for (j, x) in row.iter_mut().enumerate() {

@@ -210,3 +210,31 @@ fn naming_the_leaf_rooting_still_searches_the_leaf_bags() {
         "rooting at a leaf bag built what rooting at the first bag builds",
     );
 }
+
+#[test]
+fn td_to_vtree_reading_refuses_a_formula_naming_a_variable_above_num_vars() {
+    let (td, formula) = star_td();
+    let err = td_to_vtree_reading(&td, 3, Reading::default(), Some(&formula), None)
+        .expect_err("formula mentions variables 4 and 5 past num_vars = 3");
+    assert!(
+        matches!(err, crate::error::VitriError::Mismatch { .. }),
+        "expected Mismatch, got {err:?}",
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains('3') && (msg.contains('4') || msg.contains('5')),
+        "message must name the offending variable and num_vars=3, got: {msg}",
+    );
+
+    // Declaring a wider variable space is still accepted when every clause literal fits.
+    let quiet_tail = crate::cnf::CnfFormula::from_parts(
+        10,
+        vec![crate::cnf::Clause::new(vec![
+            crate::cnf::Literal::new(crate::vtree::VarId::from_dimacs(1), true),
+            crate::cnf::Literal::new(crate::vtree::VarId::from_dimacs(2), false),
+        ])],
+    );
+    let vtree = td_to_vtree_reading(&td, 3, Reading::default(), Some(&quiet_tail), None)
+        .expect("unused tail variables above num_vars do not mismatch");
+    assert_eq!(vtree.num_leaves(), 3);
+}

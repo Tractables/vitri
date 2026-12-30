@@ -26,6 +26,10 @@ export class Runner {
     return this.#running;
   }
 
+  get ready() {
+    return this.#ready;
+  }
+
   // Runs `request` over `dimacs`, ending a run in progress first. The run
   // starts now, or when the module is ready.
   run(dimacs, request) {
@@ -38,20 +42,28 @@ export class Runner {
     }
   }
 
-  // Ends the run in progress, if there is one, and says whether there was.
+  // Ends the run in progress or cancels a queued run, and says whether there was one.
   cancel() {
-    if (!this.#running) return false;
-    this.#running = false;
-    this.#queued = null;
-    this.#restart();
-    return true;
+    if (this.#running) {
+      this.#running = false;
+      this.#queued = null;
+      this.#restart();
+      return true;
+    }
+    if (this.#queued !== null) {
+      this.#queued = null;
+      return true;
+    }
+    return false;
   }
 
   #start() {
     this.#ready = false;
     this.#on.loading();
-    this.#worker = new Worker(this.#url);
-    this.#worker.onmessage = (event) => {
+    const worker = new Worker(this.#url);
+    this.#worker = worker;
+    worker.onmessage = (event) => {
+      if (worker !== this.#worker) return;
       const message = event.data;
       if (message.ready === true) {
         this.#ready = true;
@@ -62,6 +74,7 @@ export class Runner {
           this.#running = false;
           this.#on.failed(message.error);
         } else {
+          this.#queued = null;
           this.#on.notLoaded(message.error.message);
         }
       } else if (message.result !== undefined && this.#running) {
@@ -69,7 +82,8 @@ export class Runner {
         this.#on.done(message.result, message.elapsed);
       }
     };
-    this.#worker.onerror = (event) => {
+    worker.onerror = (event) => {
+      if (worker !== this.#worker) return;
       event.preventDefault();
       const text = event.message || "the worker stopped";
       if (this.#running) {
@@ -77,13 +91,18 @@ export class Runner {
         this.#on.failed({ kind: "worker", message: text });
         this.#restart();
       } else {
+        this.#queued = null;
         this.#on.notLoaded(text);
       }
     };
   }
 
   #restart() {
-    this.#worker.terminate();
+    if (this.#worker !== null) {
+      this.#worker.onmessage = null;
+      this.#worker.onerror = null;
+      this.#worker.terminate();
+    }
     this.#start();
   }
 

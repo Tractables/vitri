@@ -395,3 +395,51 @@ fn an_out_dir_that_already_exists_is_written_into() {
         "an existing directory is used as-is, so unrelated files survive",
     );
 }
+
+/// Regression: on a single-component run that writes root `implied.cnf`,
+/// `print_written` must list `out_dir/implied.cnf` directly instead of printing
+/// `components/ (1 files)` when `components/` does not exist.
+#[test]
+fn single_component_implied_cnf_is_listed_directly_without_components_dir() {
+    use vitri::bundle::components::IMPLIED_CNF_NAME;
+
+    let t = Scratch::new("single-implied");
+    // Connected 6-var CNF over linear vtree `1-(2-(3-(4-(5-6))))`:
+    // vars 4 and 5 are both open at their LCA `{4,5,6}` (via `(1 4)` and
+    // `(2 5)`), and `(4 6) ∧ (-6 5)` implies the missing binary clause `(4 5)`.
+    let input = t.file(
+        "in.cnf",
+        "p cnf 6 7\n1 4 0\n2 5 0\n1 -2 3 0\n4 6 0\n-6 5 0\n-4 -5 6 0\n2 3 -6 0\n",
+    );
+    let out = t.out("bundle");
+    let r = run_with_env(
+        &[
+            s(&input),
+            "-o",
+            s(&out),
+            "--no-simplify",
+            "--no-arjun",
+            "--vtree",
+            "linear",
+        ],
+        &[("VITRI_IMPLICATES_MS", "1000")],
+    )
+    .exit(0);
+
+    let implied = out.join(IMPLIED_CNF_NAME);
+    assert!(
+        implied.exists(),
+        "fixture must emit root {IMPLIED_CNF_NAME}",
+    );
+    assert!(
+        !out.join(COMPONENTS_DIR).exists(),
+        "single-component run must not create {COMPONENTS_DIR}/",
+    );
+    r.assert_stdout(s(&implied));
+    let bogus_dir = format!("{}/", out.join(COMPONENTS_DIR).display());
+    assert!(
+        !r.stdout.contains(&bogus_dir),
+        "stdout must not list nonexistent {bogus_dir}:\n{}",
+        r.stdout,
+    );
+}

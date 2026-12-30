@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyInt, PyString};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyInt, PyString};
 use vitri::bundle::{REDUCED_CNF_NAME, VTREE_NAME};
 use vitri::error::ErrorKind;
 use vitri::request::{self, Prepared, Request};
@@ -57,11 +57,15 @@ fn py_error(error: vitri::VitriError) -> PyErr {
     }
 }
 
-/// `value` as an unsigned integer setting. A negative value, or one past 64
-/// bits, is refused in the library's words.
+/// `value` as an unsigned integer setting. A `bool` is refused as a wrong type
+/// (Python's `bool` subclasses `int`); a negative value, or one past 64 bits,
+/// is refused in the library's words.
 fn non_negative(key: &str, value: Option<&Bound<'_, PyInt>>) -> PyResult<Option<u64>> {
     value
         .map(|value| {
+            if value.is_instance_of::<PyBool>() {
+                return Err(PyTypeError::new_err(format!("{key} expects int, got bool")));
+            }
             value
                 .extract::<u64>()
                 .map_err(|_| py_error(request::refuse_integer(key, value)))
@@ -334,4 +338,72 @@ fn python_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
             "prepare",
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn py_error_maps_every_error_kind_to_its_own_vitri_error_subclass() {
+        let errors = [
+            vitri::VitriError::config("bad setting"),
+            vitri::VitriError::spec("bad-spec", "unknown base"),
+            vitri::VitriError::env("VITRI_EXAMPLE", "invalid value"),
+            vitri::VitriError::input("malformed dimacs"),
+            vitri::VitriError::mismatch("different formulas"),
+            vitri::VitriError::construction("goatd-primal", "no candidate"),
+            vitri::VitriError::io("missing.cnf", "open", &std::io::Error::other("denied")),
+        ];
+        assert_eq!(
+            errors
+                .iter()
+                .map(vitri::VitriError::kind)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            ErrorKind::ALL.len(),
+            "the sample must cover every error kind"
+        );
+
+        Python::initialize();
+        Python::attach(|py| {
+            let mut seen_types: BTreeSet<String> = BTreeSet::new();
+            for error in errors {
+                let expected_message = error.to_string();
+                let kind = error.kind();
+                let py_err = py_error(error);
+                assert!(
+                    py_err.is_instance_of::<VitriError>(py),
+                    "{kind:?} did not map to a VitriError subclass"
+                );
+                let matches_expected = match kind {
+                    ErrorKind::Config => py_err.is_instance_of::<ConfigError>(py),
+                    ErrorKind::Spec => py_err.is_instance_of::<SpecError>(py),
+                    ErrorKind::Env => py_err.is_instance_of::<EnvError>(py),
+                    ErrorKind::Input => py_err.is_instance_of::<InputError>(py),
+                    ErrorKind::Mismatch => py_err.is_instance_of::<MismatchError>(py),
+                    ErrorKind::Construction => py_err.is_instance_of::<ConstructionError>(py),
+                    ErrorKind::Io => py_err.is_instance_of::<IoError>(py),
+                };
+                assert!(
+                    matches_expected,
+                    "{kind:?} mapped to unexpected exception type {}",
+                    py_err.get_type(py)
+                );
+                assert_eq!(py_err.value(py).to_string(), expected_message);
+                let name = py_err
+                    .get_type(py)
+                    .name()
+                    .expect("exception class has a name")
+                    .to_string();
+                assert!(
+                    seen_types.insert(name.clone()),
+                    "two error kinds share exception class {name}"
+                );
+            }
+            assert_eq!(seen_types.len(), ErrorKind::ALL.len());
+        });
+    }
 }

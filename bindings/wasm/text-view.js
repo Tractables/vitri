@@ -51,7 +51,7 @@ export class TextView {
       starts[line++] = begin;
       widest = Math.max(widest, content.length - begin);
     }
-    starts[lines] = content.length + 1;
+    starts[lines] = content.endsWith("\n") ? content.length : content.length + 1;
     this.#content = content;
     this.#starts = starts;
     this.#lines = lines;

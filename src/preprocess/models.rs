@@ -93,13 +93,6 @@ impl ModelMatrix {
         self.rows += 1;
     }
 
-    /// Each model as one value per variable.
-    pub(crate) fn to_rows(&self) -> Vec<Vec<bool>> {
-        (0..self.rows)
-            .map(|r| (0..self.vars).map(|v| self.get(r, v)).collect())
-            .collect()
-    }
-
     fn push_solver_model(&mut self, solver: &mut CaDiCal) {
         let vars = self.vars as i32;
         self.push((1..=vars).map(|v| solver.val(v) > 0));

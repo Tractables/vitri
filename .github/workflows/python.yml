@@ -19,6 +19,7 @@ on:
       - ".github/actions/**"
       - ".github/scripts/check-versions.py"
       - ".github/scripts/gmp.sh"
+      - ".github/scripts/gnu-fetch.sh"
       - ".github/scripts/same-build-id.sh"
       - ".github/scripts/collect-notices.sh"
       - ".github/scripts/no-gmp-inside.sh"
@@ -27,6 +28,10 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "vendor/**"
+      - "docs/building.md"
+      - "docs/example.cnf"
+      - "docs/THIRD-PARTY.md"
+      - "LICENSE"
   workflow_dispatch:
     inputs:
       publish:
@@ -34,6 +39,13 @@ on:
         required: false
         type: boolean
         default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -94,7 +106,7 @@ jobs:
       # wheel, so it compiles against the GMP build-gmp set the search paths to.
       - name: Lint
         working-directory: bindings/python
-        run: PYO3_PYTHON=$(command -v python) cargo clippy --release --locked -- -D warnings
+        run: PYO3_PYTHON=$(command -v python) cargo clippy --release --all-targets --locked -- -D warnings
 
       # maturin's own audit would refuse the GMP dependency, so the wheel is
       # built with a plain linux tag and auditwheel repairs it.
@@ -172,6 +184,44 @@ jobs:
           name: wheel-x86_64-linux
           path: bindings/python/dist/*.whl
 
+  # The wheel is built once against CPython 3.10's stable ABI (abi3-py310);
+  # confirm that the same wheel installs, loads its bundled GMP and passes the
+  # test suite on newer Python versions without rebuilding.
+  wheel-abi3:
+    needs: wheel-linux
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-x86_64-linux
+          path: bindings/python/dist
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Test the abi3 wheel on Python ${{ matrix.python-version }}
+        run: |
+          python --version
+          python -m venv "$RUNNER_TEMP/venv"
+          . "$RUNNER_TEMP/venv/bin/activate"
+          python -m pip install --disable-pip-version-check pytest
+          python -m pip install --disable-pip-version-check --no-index bindings/python/dist/*.whl
+          cd "$RUNNER_TEMP"
+          extension=$(python -c 'import pathlib, vitri; print(next(pathlib.Path(vitri.__file__).parent.glob("vitri*.so")))')
+          ldd "$extension" | tee ldd.txt
+          grep -q '\.libs/libgmp-' ldd.txt || { echo "GMP is not loaded from the wheel"; exit 1; }
+          if grep -E 'libgmp|libmpfr' ldd.txt | grep -v '\.libs/'; then
+            echo "GMP or MPFR resolves outside the wheel"; exit 1
+          fi
+          python -m pytest "$GITHUB_WORKSPACE/bindings/python/tests" -q -rs -p no:cacheprovider
+
   # The source distribution is what pip builds anywhere a wheel does not
   # cover, so it has to carry every source the build reads, the vendored C++
   # stack included, and has to build on its own.
@@ -236,7 +286,7 @@ jobs:
   # the PYPI_API_TOKEN secret, or trusted publishing when that secret is not
   # set.
   publish:
-    needs: [wheel-linux, sdist]
+    needs: [wheel-linux, wheel-abi3, sdist]
     if: github.event_name == 'release' || inputs.publish
     runs-on: ubuntu-latest
     permissions:

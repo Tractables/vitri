@@ -45,18 +45,22 @@ impl ForkPayload for Payload {
 #[cfg(unix)]
 mod cases;
 
-#[cfg(unix)]
 fn main() {
+    // This binary has `harness = false` and holds no `#[ignore]` cases, so
+    // `cargo test -- --ignored` has nothing to run here.
+    if std::env::args().any(|arg| arg == "--ignored") {
+        return;
+    }
+    #[cfg(unix)]
     cases::run();
-}
+    #[cfg(not(unix))]
+    {
+        use fork_budget::{ForkOutcome, run_forked_with_deadline};
+        use std::time::Instant;
 
-#[cfg(not(unix))]
-fn main() {
-    use fork_budget::{ForkOutcome, run_forked_with_deadline};
-    use std::time::Instant;
-
-    assert_eq!(
-        run_forked_with_deadline(Some(Instant::now()), || Some(Payload::new(8))),
-        ForkOutcome::Completed(Some(Payload::new(8)))
-    );
+        assert_eq!(
+            run_forked_with_deadline(Some(Instant::now()), || Some(Payload::new(8))),
+            ForkOutcome::Completed(Some(Payload::new(8)))
+        );
+    }
 }

@@ -513,7 +513,16 @@ fn print_written(paths: &bundle::RunPaths, out_dir: &std::path::Path) {
         }
         let comp_paths = &vtree.components.paths;
         println!("              {}", comp_paths.manifest.display());
-        dir_line(bundle::components::COMPONENTS_DIR, comp_paths.files.len());
+        let comp_dir = out_dir.join(bundle::components::COMPONENTS_DIR);
+        let mut comp_dir_count = 0usize;
+        for p in &comp_paths.files {
+            if p.starts_with(&comp_dir) {
+                comp_dir_count += 1;
+            } else {
+                println!("              {}", p.display());
+            }
+        }
+        dir_line(bundle::components::COMPONENTS_DIR, comp_dir_count);
         dir_line(
             bundle::components::CANDIDATES_DIR,
             comp_paths.candidates.len(),

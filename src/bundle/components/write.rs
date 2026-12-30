@@ -55,6 +55,7 @@ pub fn write_components(
     show_reduced: Option<&ShowSet<Reduced>>,
     options: ComponentWriteOptions,
 ) -> Result<ComponentFiles, VitriError> {
+    crate::bundle::export::check_build_belongs(build, reduced)?;
     write_components_to(&mut Sink::at(dir), reduced, build, show_reduced, options)
 }
 
@@ -224,17 +225,13 @@ fn write_single_component_manifest(
     mut cand_files: Vec<PathBuf>,
 ) -> Result<ComponentFiles, VitriError> {
     let dot = DotFor::when(options.dot, reduced, reduced_mask);
-    let all_clauses: Vec<usize> = (0..reduced.clauses().len()).collect();
-    let LocalView {
-        show: show_local,
-        local_to_outer: local_to_reduced,
-        ..
-    } = local_view(reduced, &all_clauses, reduced_mask);
-    let mut claimed = vec![false; reduced.num_vars() as usize];
-    for v in &local_to_reduced {
-        claimed[v.idx()] = true;
-    }
-    let free = unclaimed_vars(reduced.num_vars(), &claimed);
+    // The single entry points straight at `reduced.cnf` and `vtree.vtree`
+    // without renumbering, so its variable map is the full identity over
+    // `1..=reduced.num_vars()`, its show set keeps reduced ids, and no variable
+    // is listed as free (every variable is already counted inside `reduced.cnf`).
+    let local_to_reduced: Vec<VarId> = VarId::all(reduced.num_vars()).collect();
+    let show_local = reduced_mask.map(|m| m.restrict(&local_to_reduced));
+    let free = Vec::new();
     let vtree_candidates = write_candidate_set(
         sink,
         0,

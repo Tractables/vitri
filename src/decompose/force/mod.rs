@@ -267,6 +267,18 @@ pub(crate) fn vtree_from_force(
     );
     let inc = build_incidence(formula);
 
+    // Single seed with no metric feedback needs no clause-LCA load pass.
+    if cfg.fb == 0 && cfg.seeds <= 1 {
+        let layout0 = force_layout(n, &inc, SEED, &cfg, None, None);
+        return Ok(build_force_tree(
+            &layout0,
+            n,
+            formula.num_vars(),
+            &cfg,
+            &inc,
+        ));
+    }
+
     // Build the best vtree for ONE seed: round 0 plus the `fb` metric-feedback
     // rounds, keeping the lowest-max-internal-load vtree. Returns that vtree and its
     // max clause-LCA load, which is the `seeds` restart objective. Round 0 is always
@@ -313,7 +325,7 @@ pub(crate) fn vtree_from_force(
 
 /// Tree-ify one layout into a Vtree per the configured mode.
 fn build_force_tree(
-    layout: &[Vec<f64>],
+    layout: &[f64],
     n: usize,
     num_vars: u32,
     cfg: &ForceConfig,
@@ -456,7 +468,7 @@ pub fn embed(
     let layout = force_layout(n, &build_incidence(formula), SEED, &cfg, None, None);
     Ok(Embedding {
         dim: options.dim,
-        coords: layout.into_iter().flatten().collect(),
+        coords: layout,
     })
 }
 

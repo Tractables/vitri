@@ -226,20 +226,19 @@ pub(super) fn strengthen_projected_hidden(
 /// to resolve to a live show var (cannot happen under ForceShowRep; guard for
 /// soundness), discard the whole DVE reduction — `res.formula` dropped a show
 /// var we cannot account for — and return the BCP'd input unchanged.
-fn collect_show_equiv_folds(
+pub(super) fn collect_show_equiv_folds(
     show_set: &ShowSet<Reduced>,
     frozen: &rustc_hash::FxHashSet<VarId>,
     fates: &[super::dve::types::DveFate],
 ) -> Option<Vec<EquivFold>> {
+    use super::dve::types::DveFate;
+
     let mut determined: Vec<EquivFold> = Vec::new();
     for v in show_set.iter_vars().map(|v| v.idx()) {
-        if fates
-            .get(v)
-            .copied()
-            .and_then(super::dve::types::DveFate::as_equiv)
-            .is_none()
-        {
-            continue;
+        match fates.get(v).copied() {
+            Some(DveFate::Kept | DveFate::Free) => continue,
+            Some(DveFate::Equiv { .. }) => {}
+            Some(DveFate::Defined) | None => return None,
         }
         let survivor = super::weighted_lift::dve_equiv_survivor(fates, v);
         // A survivor that is not FROZEN is not a show variable, so it cannot

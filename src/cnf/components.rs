@@ -71,7 +71,8 @@ impl CnfFormula {
 /// The independent components of `clauses` over a universe of `num_vars`
 /// variables, as groups of indices into `clauses`, smallest group first.
 /// `None` when the clauses form a single component — the common case, and the
-/// answer that lets a caller skip a partition it would not use.
+/// answer that lets a caller skip a partition it would not use — or when any
+/// clause is empty (the formula is already refuted).
 ///
 /// The clause-slice form of [`CnfFormula::detect_components`], for a caller
 /// holding clauses it has not wrapped in a formula: a residual part-way through
@@ -83,7 +84,7 @@ impl CnfFormula {
 /// composes its per-component results in this order gets the same composition
 /// every run.
 pub fn detect_components_in(clauses: &[Clause], num_vars: u32) -> Option<Vec<Vec<usize>>> {
-    if clauses.len() <= 1 {
+    if clauses.len() <= 1 || clauses.iter().any(|c| c.literals.is_empty()) {
         return None;
     }
 
@@ -99,14 +100,11 @@ pub fn detect_components_in(clauses: &[Clause], num_vars: u32) -> Option<Vec<Vec
         }
     }
 
-    // Bucket each clause by its first variable's representative. Empty clauses
-    // (no variables to consult) all collapse into a single bucket of their own.
+    // Bucket each clause by its first variable's representative. Every clause
+    // is non-empty after the early check above.
     let mut by_rep: FxHashMap<usize, Vec<usize>> = FxHashMap::default();
     for (i, clause) in clauses.iter().enumerate() {
-        let rep = clause
-            .literals
-            .first()
-            .map_or(usize::MAX, |lit| uf.find(lit.var.idx()));
+        let rep = uf.find(clause.literals[0].var.idx());
         by_rep.entry(rep).or_default().push(i);
     }
 

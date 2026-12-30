@@ -23,12 +23,24 @@ on:
       - .github/workflows/release.yml
       - .github/actions/**
       - .github/scripts/**
+      - bindings/c/**
+      - Cargo.toml
+      - Cargo.lock
+      - build/**
+      - docs/building.md
+      - docs/example.cnf
+      - docs/THIRD-PARTY.md
+      - LICENSE
   workflow_dispatch:
     inputs:
       tag:
         description: Existing release tag to build and attach archives to (empty builds the selected branch without attaching)
         required: false
         type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always

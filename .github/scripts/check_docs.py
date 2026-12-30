@@ -4,7 +4,7 @@
 Usage: python3 .github/scripts/check_docs.py [--self-test]
 
 Each `sh` block of `README.md` and `docs/*.md` that is followed by an
-`Output:` or a `Stderr:` block runs with `sh`, and the lines of that text
+`Output:` or a `Stderr:` block runs with `sh -eu`, and the lines of that text
 block must occur, consecutively and as whole lines, in what the command wrote
 to stdout or to stderr. A command with an `Output:` block must also exit with
 status 0. A number of milliseconds is a measurement, so `60 ms` on the page
@@ -117,7 +117,7 @@ def check_page(name, markdown, env, failures):
         for line, stream, language, command, expected in output_blocks(markdown):
             if language != "sh":
                 continue
-            run = subprocess.run(["sh", "-c", command], cwd=scratch, env=env,
+            run = subprocess.run(["sh", "-eu", "-c", command], cwd=scratch, env=env,
                                  stdin=subprocess.DEVNULL, capture_output=True, text=True)
             actual = run.stdout if stream == "stdout" else run.stderr
             if stream == "stdout" and run.returncode != 0:
@@ -153,9 +153,11 @@ def self_test():
         assert check_page("pages.md", pages, env, failures) == 4 and not failures, failures
         failures = []
         wrong = ("```sh\necho 8 vars\n```\n\nOutput:\n\n```text\n9 vars\n```\n"
-                 "\n```sh\necho 9 vars; false\n```\n\nOutput:\n\n```text\n9 vars\n```\n")
-        assert check_page("wrong.md", wrong, env, failures) == 2
-        assert [failure.split(":")[1] for failure in failures] == ["1", "11"], failures
+                 "\n```sh\necho 9 vars; false\n```\n\nOutput:\n\n```text\n9 vars\n```\n"
+                 "\n```sh\nfalse\necho 9 vars\n```\n\nOutput:\n\n```text\n9 vars\n```\n")
+        assert check_page("wrong.md", wrong, env, failures) == 3
+        assert [failure.split(":")[1] for failure in failures] == ["1", "11", "21"], failures
+        assert "9 vars" not in failures[2].split("stdout:\n", 1)[1].split("stderr:\n", 1)[0], failures[2]
     print("self-test: ok")
 
 

@@ -251,8 +251,8 @@ pub(super) fn principal_axes(covn: &[Vec<f64>]) -> Vec<Vec<f64>> {
 /// cloud collapses onto one point every few rounds; whitening projects that mode
 /// back out each round. A degenerate axis (std below [`EPS`]) gets seeded
 /// Gaussian jitter and is then unit-normalized.
-pub(super) fn whiten(p: &mut [Vec<f64>], d: usize, rng: &mut Rng) {
-    let n = p.len();
+pub(super) fn whiten(p: &mut [f64], d: usize, rng: &mut Rng) {
+    let n = p.len() / d;
     if n < 2 {
         return;
     }
@@ -260,23 +260,24 @@ pub(super) fn whiten(p: &mut [Vec<f64>], d: usize, rng: &mut Rng) {
     let covn = recentre_and_covariance(p, d, nf);
     // Rotate into principal axes: axis j ← axes[j] (ascending eigenvalue order).
     let axes = principal_axes(&covn);
-    let mut old = vec![0.0f64; d];
-    for q in p.iter_mut() {
-        old.copy_from_slice(q);
+    let mut old = [0.0f64; MAX_DIM];
+    let old_slice = &mut old[..d];
+    for q in p.chunks_exact_mut(d) {
+        old_slice.copy_from_slice(q);
         for (x, ax) in q.iter_mut().zip(axes.iter()) {
-            *x = dot(&old, ax);
+            *x = dot(old_slice, ax);
         }
     }
     // Rescale each axis to unit population standard deviation.
     for axis in 0..d {
-        let mut std = axis_std(p, axis, nf);
+        let mut std = axis_std(p, d, axis, nf);
         if std < EPS {
-            for q in p.iter_mut() {
+            for q in p.chunks_exact_mut(d) {
                 q[axis] += rng.normal() * 1e-3;
             }
-            std = axis_std(p, axis, nf).max(EPS);
+            std = axis_std(p, d, axis, nf).max(EPS);
         }
-        for q in p.iter_mut() {
+        for q in p.chunks_exact_mut(d) {
             q[axis] /= std;
         }
     }
@@ -284,27 +285,28 @@ pub(super) fn whiten(p: &mut [Vec<f64>], d: usize, rng: &mut Rng) {
 
 /// Recentre (per-coordinate mean, accumulated in point order) and compute
 /// sample covariance (points already centred, divided by `n - 1`).
-fn recentre_and_covariance(p: &mut [Vec<f64>], d: usize, nf: f64) -> Vec<Vec<f64>> {
-    let mut mean = vec![0.0f64; d];
-    for q in p.iter() {
-        for (m, x) in mean.iter_mut().zip(q.iter()) {
+fn recentre_and_covariance(p: &mut [f64], d: usize, nf: f64) -> Vec<Vec<f64>> {
+    let mut mean = [0.0f64; MAX_DIM];
+    let mean = &mut mean[..d];
+    for q in p.chunks_exact(d) {
+        for (m, &x) in mean.iter_mut().zip(q.iter()) {
             *m += x;
         }
     }
     for m in mean.iter_mut() {
         *m /= nf;
     }
-    for q in p.iter_mut() {
-        for (x, m) in q.iter_mut().zip(mean.iter()) {
+    for q in p.chunks_exact_mut(d) {
+        for (x, &m) in q.iter_mut().zip(mean.iter()) {
             *x -= m;
         }
     }
     let denom = (nf - 1.0).max(1.0);
     let mut covn = vec![vec![0.0f64; d]; d];
-    for q in p.iter() {
+    for q in p.chunks_exact(d) {
         for (i, row) in covn.iter_mut().enumerate() {
             let qi = q[i];
-            for (x, qj) in row.iter_mut().zip(q.iter()) {
+            for (x, &qj) in row.iter_mut().zip(q.iter()) {
                 *x += qi * qj;
             }
         }
@@ -317,16 +319,16 @@ fn recentre_and_covariance(p: &mut [Vec<f64>], d: usize, nf: f64) -> Vec<Vec<f64
     covn
 }
 
-pub(super) fn axis_std(p: &[Vec<f64>], axis: usize, nf: f64) -> f64 {
+pub(super) fn axis_std(p: &[f64], d: usize, axis: usize, nf: f64) -> f64 {
     let mut mean = 0.0;
-    for q in p {
+    for q in p.chunks_exact(d) {
         mean += q[axis];
     }
     mean /= nf;
     let mut var = 0.0;
-    for q in p {
-        let d = q[axis] - mean;
-        var += d * d;
+    for q in p.chunks_exact(d) {
+        let diff = q[axis] - mean;
+        var += diff * diff;
     }
     (var / nf).sqrt()
 }

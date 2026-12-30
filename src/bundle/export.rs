@@ -296,7 +296,10 @@ impl PreprocessBundle {
 ///
 /// Every check is here and none in the writers, so nothing is written before
 /// the whole pairing has been accepted.
-fn check_build_belongs(build: &VtreeBuild, reduced: &CnfFormula) -> Result<(), VitriError> {
+pub(in crate::bundle) fn check_build_belongs(
+    build: &VtreeBuild,
+    reduced: &CnfFormula,
+) -> Result<(), VitriError> {
     if build.vtree.num_leaves() != reduced.num_vars() {
         return Err(VitriError::mismatch(format!(
             "vtree has {} leaves but the formula has {} variables; \

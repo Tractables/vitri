@@ -350,3 +350,41 @@ fn a_memo_of_costs_gives_every_tree_the_cost_scoring_gives_it() {
         }
     }
 }
+
+#[test]
+fn a_sparse_vtree_missing_an_occurring_variable_is_refused_as_a_mismatch() {
+    let sparse = crate::vtree::Vtree::from_vtree_text("vtree 3\nL 0 1\nL 1 3\nI 2 0 1\n")
+        .expect("valid sparse vtree");
+    let covered = CnfFormula::from_parts(3, vec![Clause::new(vec![lit(1, true), lit(3, true)])]);
+    vtree_cost(&sparse, &covered).expect("every occurring variable has a leaf");
+    VtreeScores::compute(&sparse, &covered, None).expect("every occurring variable has a leaf");
+
+    let uncovered = CnfFormula::from_parts(3, vec![Clause::new(vec![lit(1, true), lit(2, true)])]);
+    for (name, res) in [
+        ("vtree_cost", vtree_cost(&sparse, &uncovered).map(|_| ())),
+        (
+            "vtree_cost_terms",
+            vtree_cost_terms(&sparse, &uncovered).map(|_| ()),
+        ),
+        (
+            "VtreeScores::compute",
+            VtreeScores::compute(&sparse, &uncovered, None).map(|_| ()),
+        ),
+        (
+            "CostMemo::cost",
+            CostMemo::new(&uncovered)
+                .cost(&sparse, &uncovered)
+                .map(|_| ()),
+        ),
+    ] {
+        let err = res.expect_err(&format!("{name} must refuse missing sparse leaf 2"));
+        assert!(
+            matches!(err, crate::error::VitriError::Mismatch { .. }),
+            "{name} must return Mismatch, got {err:?}",
+        );
+        assert!(
+            err.to_string().contains('2'),
+            "{name} message must name DIMACS variable 2, got: {err}",
+        );
+    }
+}

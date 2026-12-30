@@ -94,13 +94,15 @@ linkage: $(OUT)/prepare-c-shared $(OUT)/prepare-c-static
 	for file in $(SHARED) $(OUT)/prepare-c-static; do \
 	  needed=$$(readelf -d $$file | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); \
 	  echo "$$file needs:" $$needed; \
-	  for lib in libgmp.so libstdc++.so; do \
+	  for lib in libgmp.so libgmpxx.so libstdc++.so; do \
 	    grep -q "^$$lib" <<< "$$needed" || { echo "$$file does not load $$lib"; exit 1; }; \
 	  done; \
 	  if nm -D --undefined-only $$file | grep -q ' mpfr_'; then \
 	    grep -q '^libmpfr.so' <<< "$$needed" || { echo "$$file calls MPFR without loading it"; exit 1; }; \
 	  fi; \
-	  ../../.github/scripts/no-gmp-inside.sh $$file || exit 1; \
+	  deps=$$(ldd "$$file") || exit 1; \
+	  mapfile -t gmp_libs < <(awk '$$1 ~ /^lib(gmp|gmpxx|mpfr)\.so/ && $$2 == "=>" && $$3 != "not" { print $$3 }' <<< "$$deps"); \
+	  ../../.github/scripts/no-gmp-inside.sh "$$file" "$${gmp_libs[@]}" || exit 1; \
 	done
 	readelf -d $(OUT)/prepare-c-shared | grep -q '(NEEDED).*\[libvitri_c.so\]' \
 	  || { echo "$(OUT)/prepare-c-shared does not load libvitri_c.so"; exit 1; }

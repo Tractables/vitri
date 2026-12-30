@@ -216,3 +216,121 @@ fn strengthening_under_a_generous_stage_wall_matches_the_unbounded_round() {
         "a wall it cannot reach changed the reduction"
     );
 }
+
+/// Regression: when `merge_equivalences` under `FrozenEquiv::Ignore` merges a
+/// frozen variable onto a lower-indexed unfrozen representative, freeze must
+/// propagate onto that representative so subsequent DVE steps do not eliminate
+/// it as `Defined`.
+#[test]
+fn dve_merge_equivalences_propagates_freeze_to_scc_representative() {
+    // v1 <-> (v3 & v4) is a clean AND gate, and v1 ≡ v2 with v2 frozen.
+    let f = make_formula(
+        4,
+        vec![
+            vec![-1, 3],
+            vec![-1, 4],
+            vec![1, -3, -4],
+            vec![-1, 2],
+            vec![1, -2],
+            vec![3, 4],
+        ],
+    );
+    let mut frozen = rustc_hash::FxHashSet::default();
+    frozen.insert(VarId::from_dimacs(2));
+    let known = crate::preprocess::gates::detect_gates(f.clauses(), f.num_vars()).eliminated;
+    let res = preprocess_dve(
+        &f,
+        DveConfig {
+            max_rounds: 5,
+            time_limit_ms: 2_000,
+            keep_original_vars: false,
+            known_defined: &known,
+            frozen: &frozen,
+            frozen_equiv: FrozenEquiv::Ignore,
+        },
+    );
+    assert!(
+        crate::preprocess::weighted_lift::dve_equiv_survivor(&res.fates, 1).is_some(),
+        "frozen v2's representative v1 must survive DVE rather than being eliminated as Defined: {:?}",
+        res.fates,
+    );
+}
+
+/// Regression: `post_dve_strengthen_with_meter` must propagate freeze along
+/// pass-1 `DveFate::Equiv` chains into `inner_frozen` so a survivor that
+/// absorbed a frozen partner is not eliminated in pass 2.
+#[test]
+fn post_dve_strengthen_propagates_freeze_across_pass1_equivalences() {
+    use crate::preprocess::dve::types::DveFate;
+
+    let mut dve = make_strengthen_scenario();
+    // Original var 1 was frozen and merged onto original var 5 (= local 3, the
+    // AND gate output) in pass 1. Original var 5 itself is not in `frozen`.
+    dve.fates[0] = DveFate::Equiv {
+        rep: crate::cnf::Literal::pos(VarId::from_dimacs(5)),
+    };
+    let mut frozen = rustc_hash::FxHashSet::default();
+    frozen.insert(VarId::from_dimacs(1));
+    crate::preprocess::dve::post_dve_strengthen_with_meter(
+        &mut dve,
+        &frozen,
+        None,
+        &mut wall_meter(),
+    );
+    assert!(
+        !dve.fates[4].eliminated(),
+        "pass-1 representative (original var 5) absorbed frozen var 1 and must stay frozen in pass 2: {:?}",
+        dve.fates,
+    );
+}
+
+/// Regression: a binary-equivalence contradiction (`x1 ≡ x2 ≡ ¬x2`) discovered
+/// in DVE must return a refuted formula rather than being discarded by
+/// `total_eliminated == 0`.
+#[test]
+fn preprocess_dve_preserves_equivalence_contradiction_as_refuted() {
+    let f = make_formula(2, vec![vec![-1, 2], vec![1, -2], vec![-1, -2], vec![1, 2]]);
+    let res = preprocess_dve(
+        &f,
+        DveConfig {
+            max_rounds: 3,
+            time_limit_ms: 2_000,
+            keep_original_vars: false,
+            known_defined: &Default::default(),
+            frozen: &Default::default(),
+            frozen_equiv: FrozenEquiv::Ignore,
+        },
+    );
+    assert!(
+        res.formula.is_refuted(),
+        "DVE must preserve a proved equivalence contradiction as refuted, got {:?}",
+        res.formula,
+    );
+}
+
+/// Regression: `post_dve_strengthen_with_meter` must preserve an equivalence
+/// contradiction proved by its inner pass even though `total_eliminated == 0`.
+#[test]
+fn post_dve_strengthen_preserves_equivalence_contradiction_as_refuted() {
+    use crate::preprocess::dve::types::{DveFate, DveResult};
+
+    let formula = make_formula(2, vec![vec![-1, 2], vec![1, -2], vec![-1, -2], vec![1, 2]]);
+    let mut dve = DveResult {
+        formula: std::borrow::Cow::Owned(formula),
+        renumbering: None,
+        fates: vec![DveFate::Kept; 2],
+        elapsed_ms: 0,
+        equivalence_free: false,
+    };
+    crate::preprocess::dve::post_dve_strengthen_with_meter(
+        &mut dve,
+        &Default::default(),
+        None,
+        &mut wall_meter(),
+    );
+    assert!(
+        dve.formula.is_refuted(),
+        "post-DVE strengthen must preserve an inner equivalence contradiction, got {:?}",
+        dve.formula,
+    );
+}

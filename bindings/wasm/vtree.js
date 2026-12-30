@@ -15,8 +15,14 @@ const isCount = (token) => /^\+?\d+$/.test(token);
 // is not a vtree.
 export function parseVtree(text) {
   const lines = text.split("\n");
-  const header = (lines[0] ?? "").replace(/\r$/, "");
-  if (header.trim() === "") return { error: "the vtree file is empty" };
+  let start = 0;
+  while (start < lines.length) {
+    const trimmed = lines[start].trim();
+    if (trimmed !== "" && !trimmed.startsWith("c")) break;
+    start += 1;
+  }
+  if (start >= lines.length) return { error: "the vtree file is empty" };
+  const header = lines[start].trim();
   const match = /^vtree (\s*\+?\d+\s*)$/.exec(header);
   if (match === null) return { error: "the first line is not 'vtree N'" };
   const count = Number(match[1].trim());
@@ -39,14 +45,15 @@ export function parseVtree(text) {
     return value;
   };
 
-  for (let i = 1; i < lines.length; i++) {
+  for (let i = start + 1; i < lines.length; i++) {
     const line = lines[i].trim();
-    if (line === "") continue;
+    if (line === "" || line.startsWith("c")) continue;
     const fields = line.split(/\s+/);
     if (fields[0] === "L") {
       if (fields.length !== 3) return { error: `line ${i + 1} is not a leaf line` };
       const id = inRange("node id", fields[1], i + 1);
       if (typeof id === "string") return { error: id };
+      if (listed[id] === 1) return { error: `line ${i + 1}: node ${id} is given twice` };
       if (!isCount(fields[2])) return { error: `line ${i + 1}: variable ${fields[2]} is not a number` };
       const v = Number(fields[2]);
       if (v === 0) return { error: `line ${i + 1}: leaf ${id} names variable 0; vtree variables are 1-based` };
@@ -65,6 +72,7 @@ export function parseVtree(text) {
       if (fields.length !== 4) return { error: `line ${i + 1} is not an internal line` };
       const id = inRange("node id", fields[1], i + 1);
       if (typeof id === "string") return { error: id };
+      if (listed[id] === 1) return { error: `line ${i + 1}: node ${id} is given twice` };
       const l = inRange("left child", fields[2], i + 1);
       if (typeof l === "string") return { error: l };
       const r = inRange("right child", fields[3], i + 1);
@@ -167,18 +175,28 @@ export function occurrences(text, variables) {
   while (at < text.length) {
     let end = text.indexOf("\n", at);
     if (end === -1) end = text.length;
-    const first = text.charCodeAt(at);
-    // Comment, problem and weight lines, and the SATLIB end marker.
-    if (first !== 99 && first !== 112 && first !== 119 && first !== 37) {
-      const tokens = text.slice(at, end).trim().split(/\s+/);
-      for (const token of tokens) {
-        if (token === "") continue;
-        const literal = Math.abs(Number(token));
-        if (literal === 0) {
-          clause += 1;
-        } else if (literal <= variables && inClause[literal] !== clause) {
-          inClause[literal] = clause;
-          counts[literal] += 1;
+    let start = at;
+    while (start < end) {
+      const ch = text.charCodeAt(start);
+      if (ch !== 32 && (ch < 9 || ch > 13)) break;
+      start += 1;
+    }
+    if (start < end) {
+      const first = text.charCodeAt(start);
+      // SATLIB end-of-file marker stops clause reading.
+      if (first === 37) break;
+      // Comment, problem and weight lines.
+      if (first !== 99 && first !== 112 && first !== 119) {
+        const tokens = text.slice(start, end).trim().split(/\s+/);
+        for (const token of tokens) {
+          if (token === "") continue;
+          const literal = Math.abs(Number(token));
+          if (literal === 0) {
+            clause += 1;
+          } else if (literal <= variables && inClause[literal] !== clause) {
+            inClause[literal] = clause;
+            counts[literal] += 1;
+          }
         }
       }
     }

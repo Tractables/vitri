@@ -46,13 +46,14 @@ pub(crate) use per_node::{
 /// Check that `vtree` has a leaf for every variable `formula` names, which is
 /// what every scan below indexes on.
 ///
-/// The declared variable space is the fast answer: a formula that fits inside
-/// the vtree's cannot name a variable outside it. A wider declared space is not
-/// yet a mismatch — the formula may never use the ids the vtree is missing — so
-/// only then do the clauses decide.
+/// When the vtree is dense (`num_leaves == num_vars`), the declared variable
+/// space is the fast answer: a formula that fits inside it cannot name a
+/// variable outside it. A sparse vtree or a wider formula checks every
+/// occurring literal directly so missing leaves never alias onto leaf 0.
 fn covered_by(vtree: &Vtree, formula: &CnfFormula) -> Result<(), VitriError> {
     let indexed = vtree.num_vars() as usize;
-    if formula.num_vars() as usize <= indexed {
+    let dense = vtree.num_leaves() == vtree.num_vars();
+    if dense && formula.num_vars() as usize <= indexed {
         return Ok(());
     }
     for clause in formula.clauses() {
@@ -61,6 +62,14 @@ fn covered_by(vtree: &Vtree, formula: &CnfFormula) -> Result<(), VitriError> {
                 return Err(VitriError::mismatch(format!(
                     "vtree indexes {indexed} variables but the formula names DIMACS variable {}; \
                      the vtree does not belong to this formula",
+                    lit.var.to_dimacs(),
+                )));
+            }
+            if !dense && vtree.leaf_var(vtree.leaf_of(lit.var)) != lit.var {
+                return Err(VitriError::mismatch(format!(
+                    "vtree has {} leaves over {indexed} variable ids and has no leaf for \
+                     DIMACS variable {}; the vtree does not belong to this formula",
+                    vtree.num_leaves(),
                     lit.var.to_dimacs(),
                 )));
             }
@@ -969,8 +978,19 @@ impl VtreeScores {
         formula: &CnfFormula,
         show_mask: Option<&crate::cnf::ShowMask>,
     ) -> Result<Self, VitriError> {
+        Self::compute_with_index(vtree, formula, show_mask, None)
+    }
+
+    /// [`Self::compute`] reusing precomputed formula-side indices when scoring
+    /// several candidate trees against the same formula.
+    pub(crate) fn compute_with_index(
+        vtree: &Vtree,
+        formula: &CnfFormula,
+        show_mask: Option<&crate::cnf::ShowMask>,
+        index: Option<&FormulaIndex>,
+    ) -> Result<Self, VitriError> {
         covered_by(vtree, formula)?;
-        let tables = tables::Tables::build(vtree, formula, false, false);
+        let tables = tables::Tables::build_with_index(vtree, formula, false, false, index);
         let peak_show = show_mask.map(|m| {
             context_width_from_high_lca(vtree, tables.high_lca(), Some(m))
                 .into_iter()

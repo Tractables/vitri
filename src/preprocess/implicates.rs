@@ -60,13 +60,13 @@
 //! leaves the formula's models, and every count over them, unchanged.
 
 use std::cell::Cell as Shared;
-use std::collections::HashSet;
 use std::fmt;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use rand::SeedableRng;
 use rand::rngs::SmallRng;
+use rustc_hash::FxHashSet;
 
 use super::allowance::{Allowance, Spend};
 use super::backbone::read_model;
@@ -223,9 +223,49 @@ impl fmt::Display for StoppedBy {
 
 /// What a proof round does with each model an answer gives, beyond refuting
 /// its own cells.
-type OnModel<'a> = dyn FnMut(&[i32], &mut StepSpend) + 'a;
+enum AlsoRefute<'a> {
+    None,
+    Queue {
+        batches: &'a mut Vec<ModelBatch>,
+        vars: &'a [u32],
+        n: usize,
+    },
+    Cells(&'a mut Cells),
+}
 
-/// [`find`] over each of `parts` in turn, `total` divided among them, each
+/// Precomputed tree tables shared between candidate counting and search.
+pub(super) struct TreePrep {
+    layout: Layout,
+    reach: Reach,
+    open: OpenCounts,
+}
+
+impl TreePrep {
+    pub(super) fn new(formula: &CnfFormula, vtree: &Vtree) -> Self {
+        let layout = Layout::new(vtree);
+        let reach = Reach::new(formula, &layout);
+        let open = OpenCounts::new(vtree, &layout, &reach);
+        TreePrep {
+            layout,
+            reach,
+            open,
+        }
+    }
+
+    /// Static count of the pair step's candidates of this tree, at most
+    /// `keep.node` per node and `keep.component` in all: what the run's
+    /// allowance is divided by.
+    pub(super) fn candidate_cells(&self, keep: Keep) -> u64 {
+        let cells: u64 = (0..self.layout.nodes.len())
+            .map(|i| {
+                (4 * self.open.left[i] as u64 * self.open.right[i] as u64).min(keep.node as u64)
+            })
+            .sum();
+        cells.min(keep.component as u64)
+    }
+}
+
+/// [`find_prepared`] over each of `parts` in turn, `total` divided among them, each
 /// set then kept or dropped whole by [`drop_if_mostly_at_empty_nodes`]. Each
 /// gets the share of what is left that its candidate count, as the caps bound
 /// it, is of the candidates left, so what one leaves unspent goes to the later
@@ -237,14 +277,12 @@ pub(crate) fn find_shared(
     deadline: Option<Instant>,
 ) -> Vec<Option<Found>> {
     let keep = Keep::of_run(total);
-    let cells: Vec<u64> = parts
-        .iter()
-        .map(|(f, t)| candidate_cells(f, t, keep))
-        .collect();
+    let preps: Vec<TreePrep> = parts.iter().map(|(f, t)| TreePrep::new(f, t)).collect();
+    let cells: Vec<u64> = preps.iter().map(|p| p.candidate_cells(keep)).collect();
     let mut cells_left: u64 = cells.iter().sum();
     let mut spent = Duration::ZERO;
     let mut out = Vec::with_capacity(parts.len());
-    for ((f, t), c) in parts.iter().zip(cells) {
+    for (((f, t), prep), c) in parts.iter().zip(preps).zip(cells) {
         if c == 0 {
             out.push(None);
             continue;
@@ -252,9 +290,10 @@ pub(crate) fn find_shared(
         let left = total.saturating_sub(spent);
         let share = left.mul_f64(c as f64 / cells_left as f64);
         cells_left -= c;
-        let found = find(
+        let found = find_prepared(
             f,
             t,
+            &prep,
             &ImplicatesBudget::of_run(clock, share, total, deadline),
         );
         // A part that ran past the run's deadline reports `Duration::MAX`.
@@ -262,19 +301,6 @@ pub(crate) fn find_shared(
         out.push(Some(drop_if_mostly_at_empty_nodes(found)));
     }
     out
-}
-
-/// Static count of the pair step's candidates of `formula` over `vtree`, at
-/// most `keep.node` per node and `keep.component` in all: what the run's
-/// allowance is divided by.
-pub(crate) fn candidate_cells(formula: &CnfFormula, vtree: &Vtree, keep: Keep) -> u64 {
-    let layout = Layout::new(vtree);
-    let reach = Reach::new(formula, &layout);
-    let open = OpenCounts::new(vtree, &layout, &reach);
-    let cells: u64 = (0..layout.nodes.len())
-        .map(|i| (4 * open.left[i] as u64 * open.right[i] as u64).min(keep.node as u64))
-        .sum();
-    cells.min(keep.component as u64)
 }
 
 /// `found` with no clauses when more than [`MAX_EMPTY_SHARE`] of them have a
@@ -290,10 +316,17 @@ fn drop_if_mostly_at_empty_nodes(mut found: Found) -> Found {
 /// Binary clauses `formula` implies whose two variables are open at their
 /// lowest common ancestor in `vtree`, and ternary clauses it implies over
 /// three variables open at one node, found within `budget`.
-pub(crate) fn find(formula: &CnfFormula, vtree: &Vtree, budget: &ImplicatesBudget) -> Found {
-    let layout = Layout::new(vtree);
-    let reach = Reach::new(formula, &layout);
-    let open = OpenCounts::new(vtree, &layout, &reach);
+pub(super) fn find_prepared(
+    formula: &CnfFormula,
+    vtree: &Vtree,
+    prep: &TreePrep,
+    budget: &ImplicatesBudget,
+) -> Found {
+    let TreePrep {
+        layout,
+        reach,
+        open,
+    } = prep;
 
     let allowance = &budget.allowance;
     let meter = PreprocessMeter::new(allowance.clock).with_backstop(allowance.deadline);
@@ -317,9 +350,9 @@ pub(crate) fn find(formula: &CnfFormula, vtree: &Vtree, budget: &ImplicatesBudge
     let tree = Tree {
         formula,
         vtree,
-        layout: &layout,
-        reach: &reach,
-        open: &open,
+        layout,
+        reach,
+        open,
         keep: budget.keep,
     };
     let (mut clauses, ran_out) = if open.any() {
@@ -339,7 +372,7 @@ pub(crate) fn find(formula: &CnfFormula, vtree: &Vtree, budget: &ImplicatesBudge
     Found {
         binary: clauses.iter().filter(|c| c.len() == 2).count(),
         ternary: clauses.iter().filter(|c| c.len() == 3).count(),
-        at_empty_nodes: at_empty_nodes(formula, vtree, &layout, &clauses),
+        at_empty_nodes: at_empty_nodes(formula, vtree, layout, &clauses),
         clauses: clauses
             .into_iter()
             .map(|c| Clause::new(c.into_iter().map(Literal::from).collect()))
@@ -397,7 +430,7 @@ fn run_steps(tree: &Tree<'_>, spend: &mut StepSpend, allowed: Duration) -> (Vec<
         return (kept_pairs, ran_out);
     }
     let nodes = triple_nodes(tree, spend);
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
     let mut small_pairs = set_cells(tree, &nodes, 2, &mut seen, &batch, &mut rank, spend);
     let mut triples = set_cells(tree, &nodes, 3, &mut seen, &batch, &mut rank, spend);
     if triples.len() == 0 {
@@ -475,11 +508,10 @@ struct Layout {
     ids: Vec<VtreeIdx>,
 }
 
-/// An internal node's leaves `lo..hi`, its right child's from `mid`.
+/// An internal node's leaves `lo..hi`.
 #[derive(Clone, Copy)]
 struct Span {
     lo: u32,
-    mid: u32,
     hi: u32,
 }
 
@@ -519,10 +551,9 @@ impl Layout {
         let mut nodes = Vec::new();
         let mut ids = Vec::new();
         for t in vtree.bottomup() {
-            if let VtreeNode::Internal { right, .. } = *vtree.node(t) {
+            if let VtreeNode::Internal { .. } = *vtree.node(t) {
                 nodes.push(Span {
                     lo: lo[t.idx()],
-                    mid: lo[right.idx()],
                     hi: hi[t.idx()],
                 });
                 ids.push(t);
@@ -576,12 +607,6 @@ impl Reach {
             }
         }
         Reach { lo, hi }
-    }
-
-    /// The variable at leaf position `p`, when it is open at node `s`.
-    fn open_at(&self, layout: &Layout, s: Span, p: u32) -> Option<u32> {
-        let v = layout.order[p as usize] as usize;
-        (self.lo[v] < s.lo || self.hi[v] >= s.hi).then_some(v as u32)
     }
 }
 
@@ -642,15 +667,30 @@ impl OpenCounts {
     }
 }
 
-/// The open variables of node `node`'s two children, in leaf order.
-fn open_children(tree: &Tree<'_>, node: usize) -> (Vec<u32>, Vec<u32>) {
-    let s = tree.layout.nodes[node];
-    let open = |range: std::ops::Range<u32>| -> Vec<u32> {
-        range
-            .filter_map(|p| tree.reach.open_at(tree.layout, s, p))
-            .collect()
-    };
-    (open(s.lo..s.mid), open(s.mid..s.hi))
+/// Variables of `child` that remain open at its parent `s`, in leaf order,
+/// consuming `active[child]` for an internal child.
+fn take_open_child(
+    vtree: &Vtree,
+    reach: &Reach,
+    active: &mut [Vec<u32>],
+    child: VtreeIdx,
+    s: Span,
+) -> Vec<u32> {
+    match *vtree.node(child) {
+        VtreeNode::Leaf { var, .. } => {
+            let v = var.idx();
+            if reach.lo[v] < s.lo || reach.hi[v] >= s.hi {
+                vec![v as u32]
+            } else {
+                Vec::new()
+            }
+        }
+        VtreeNode::Internal { .. } => {
+            let mut vars = std::mem::take(&mut active[child.idx()]);
+            vars.retain(|&v| reach.lo[v as usize] < s.lo || reach.hi[v as usize] >= s.hi);
+            vars
+        }
+    }
 }
 
 /// The triple step's nodes, fewest leaves first, each with its open variables
@@ -662,17 +702,54 @@ fn triple_nodes(tree: &Tree<'_>, spend: &mut StepSpend) -> Vec<(usize, Vec<u32>)
             occurs[lit.var.idx()] += 1;
         }
     }
+    let mut active: Vec<Vec<u32>> = vec![Vec::new(); tree.vtree.num_nodes()];
     let mut out = Vec::new();
     for node in 0..tree.layout.nodes.len() {
-        if tree.open.left[node] + tree.open.right[node] < 2 {
+        let t = tree.layout.ids[node];
+        let VtreeNode::Internal {
+            left: l_child,
+            right: r_child,
+            ..
+        } = *tree.vtree.node(t)
+        else {
+            unreachable!("layout.ids holds internal nodes");
+        };
+        let l = tree.open.left[node];
+        let r = tree.open.right[node];
+        if l + r == 0 {
+            let _ = std::mem::take(&mut active[l_child.idx()]);
+            let _ = std::mem::take(&mut active[r_child.idx()]);
             continue;
         }
-        if spend.out() {
+        if l + r >= 2 && spend.out() {
             break;
         }
-        spend.scan(tree.layout.nodes[node].leaves() as u64);
-        let (mut open, right) = open_children(tree, node);
-        open.extend(right);
+        let s = tree.layout.nodes[node];
+        let mut merged = if l > 0 {
+            take_open_child(tree.vtree, tree.reach, &mut active, l_child, s)
+        } else {
+            let _ = std::mem::take(&mut active[l_child.idx()]);
+            Vec::new()
+        };
+        let right = if r > 0 {
+            take_open_child(tree.vtree, tree.reach, &mut active, r_child, s)
+        } else {
+            let _ = std::mem::take(&mut active[r_child.idx()]);
+            Vec::new()
+        };
+        if merged.is_empty() {
+            merged = right;
+        } else {
+            merged.extend_from_slice(&right);
+        }
+        debug_assert_eq!(merged.len(), (l + r) as usize);
+        if l + r < 2 {
+            active[t.idx()] = merged;
+            continue;
+        }
+        spend.scan(s.leaves() as u64);
+        let mut open = merged.clone();
+        active[t.idx()] = merged;
         if open.len() > TRIPLE_VARS {
             open.sort_unstable_by_key(|&v| (std::cmp::Reverse(occurs[v as usize]), v));
             open.truncate(TRIPLE_VARS);
@@ -724,6 +801,9 @@ struct Cells {
     /// The home node, an index into [`Layout::nodes`].
     node: Vec<u32>,
     status: Vec<Cell>,
+    /// Compact indices of cells that may still be `Cell::open()`, pruned on
+    /// refutation and unit-drop passes.
+    active: Vec<u32>,
     /// Whether a proof here could be emitted, and so ends a drought.
     emits: bool,
 }
@@ -737,14 +817,19 @@ impl Cells {
             span: Vec::new(),
             node: Vec::new(),
             status: Vec::new(),
+            active: Vec::new(),
         }
     }
 
-    fn push(&mut self, lits: &[i32], layout: &Layout, node: usize) {
+    fn push_with_status(&mut self, lits: &[i32], layout: &Layout, node: usize, status: Cell) {
+        let idx = self.status.len() as u32;
         self.lits.extend_from_slice(lits);
         self.span.push(layout.nodes[node]);
         self.node.push(node as u32);
-        self.status.push(Cell::Open);
+        self.status.push(status);
+        if status.open() {
+            self.active.push(idx);
+        }
     }
 
     fn len(&self) -> usize {
@@ -770,16 +855,54 @@ impl Cells {
         if batch.count == 0 {
             return 0;
         }
+        let r = self.r;
+        let lits = &self.lits;
+        let status = &mut self.status;
         let mut read = 0u64;
-        for i in 0..self.len() {
-            if !self.status[i].open() {
-                continue;
+        self.active.retain(|&idx| {
+            let i = idx as usize;
+            if !status[i].open() {
+                return false;
             }
-            read += self.r as u64;
-            if batch.refutes(self.lits(i)) {
-                self.status[i] = Cell::Refuted;
+            read += r as u64;
+            if batch.refutes(&lits[i * r..(i + 1) * r]) {
+                status[i] = Cell::Refuted;
+                return false;
             }
-        }
+            true
+        });
+        read
+    }
+
+    /// Mark `Refuted` every open cell falsified by the solver's current model,
+    /// reading only the variables referenced by open cells via `cache`. Returns
+    /// the literals read.
+    fn refute_from_solver(&mut self, solver: &mut CaDiCal, cache: &mut ModelCache) -> u64 {
+        let r = self.r;
+        let lits = &self.lits;
+        let status = &mut self.status;
+        let mut read = 0u64;
+        self.active.retain(|&idx| {
+            let i = idx as usize;
+            if !status[i].open() {
+                return false;
+            }
+            read += r as u64;
+            let cell_lits = &lits[i * r..(i + 1) * r];
+            let mut refuted = true;
+            for &l in cell_lits {
+                let v = l.unsigned_abs() as usize - 1;
+                if cache.is_true(solver, v) == (l > 0) {
+                    refuted = false;
+                    break;
+                }
+            }
+            if refuted {
+                status[i] = Cell::Refuted;
+                return false;
+            }
+            true
+        });
         read
     }
 
@@ -788,13 +911,40 @@ impl Cells {
         if units.is_empty() {
             return;
         }
-        for i in 0..self.len() {
-            if self.status[i] == Cell::Open
-                && self.lits(i).iter().any(|l| units.binary_search(l).is_ok())
+        let r = self.r;
+        let lits = &self.lits;
+        let status = &mut self.status;
+        self.active.retain(|&idx| {
+            let i = idx as usize;
+            if !status[i].open() {
+                return false;
+            }
+            if status[i] == Cell::Open
+                && lits[i * r..(i + 1) * r]
+                    .iter()
+                    .any(|l| units.binary_search(l).is_ok())
             {
-                self.status[i] = Cell::Unit;
+                status[i] = Cell::Unit;
+                return false;
+            }
+            true
+        });
+    }
+
+    /// Sorted distinct 0-based variables occurring in currently open cells.
+    fn open_vars(&self) -> Vec<u32> {
+        let mut vars = Vec::new();
+        for &idx in &self.active {
+            let i = idx as usize;
+            if self.status[i].open() {
+                for &l in self.lits(i) {
+                    vars.push(l.unsigned_abs() - 1);
+                }
             }
         }
+        vars.sort_unstable();
+        vars.dedup();
+        vars
     }
 
     /// Open cells, bottom-up by the size of their node.
@@ -939,7 +1089,7 @@ struct Gather {
     keep: Keep,
     emits: bool,
     /// The formula's clauses of length `r`, sorted.
-    in_formula: HashSet<[i32; 3]>,
+    in_formula: FxHashSet<[i32; 3]>,
     /// Whether candidates in the formula are kept, as known (uncapped).
     keep_known: bool,
     node: Vec<Ranked>,
@@ -1035,8 +1185,7 @@ impl Gather {
         items.sort_by_key(|(it, _)| it.seq);
         let mut cells = Cells::empty(self.r, self.emits);
         for (it, status) in items {
-            cells.push(&it.lits[..self.r], layout, it.node as usize);
-            *cells.status.last_mut().expect("just pushed") = status;
+            cells.push_with_status(&it.lits[..self.r], layout, it.node as usize, status);
         }
         cells
     }
@@ -1055,13 +1204,43 @@ fn pair_cells(
     let mut gather = Gather::new(tree.formula, 2, true, tree.keep);
     let until = spend.gather_until();
     let mut seq = 0u64;
+    let mut active: Vec<Vec<u32>> = vec![Vec::new(); tree.vtree.num_nodes()];
     'nodes: for node in 0..tree.layout.nodes.len() {
+        let t = tree.layout.ids[node];
+        let VtreeNode::Internal {
+            left: l_child,
+            right: r_child,
+            ..
+        } = *tree.vtree.node(t)
+        else {
+            unreachable!("layout.ids holds internal nodes");
+        };
         let (l, r) = (tree.open.left[node] as u64, tree.open.right[node] as u64);
-        if l * r == 0 {
+        if l + r == 0 {
+            let _ = std::mem::take(&mut active[l_child.idx()]);
+            let _ = std::mem::take(&mut active[r_child.idx()]);
             continue;
         }
-        spend.scan(tree.layout.nodes[node].leaves() as u64);
-        let (left, right) = open_children(tree, node);
+        let s = tree.layout.nodes[node];
+        let mut left = if l > 0 {
+            take_open_child(tree.vtree, tree.reach, &mut active, l_child, s)
+        } else {
+            let _ = std::mem::take(&mut active[l_child.idx()]);
+            Vec::new()
+        };
+        let right = if r > 0 {
+            take_open_child(tree.vtree, tree.reach, &mut active, r_child, s)
+        } else {
+            let _ = std::mem::take(&mut active[r_child.idx()]);
+            Vec::new()
+        };
+        debug_assert_eq!(left.len(), l as usize);
+        debug_assert_eq!(right.len(), r as usize);
+        if l * r == 0 {
+            active[t.idx()] = if left.is_empty() { right } else { left };
+            continue;
+        }
+        spend.scan(s.leaves() as u64);
         for (ia, &a) in left.iter().enumerate() {
             gather.read += r;
             gather.charge(spend);
@@ -1078,6 +1257,8 @@ fn pair_cells(
         }
         gather.end_node(rank, spend);
         seq += 4 * l * r;
+        left.extend_from_slice(&right);
+        active[t.idx()] = left;
     }
     gather.finish(tree.layout, rank, spend)
 }
@@ -1089,7 +1270,7 @@ fn set_cells(
     tree: &Tree<'_>,
     nodes: &[(usize, Vec<u32>)],
     r: usize,
-    seen: &mut HashSet<[u32; 3]>,
+    seen: &mut FxHashSet<[u32; 3]>,
     batch: &ModelBatch,
     rank: &mut Rank,
     spend: &mut StepSpend,
@@ -1153,7 +1334,7 @@ fn for_each_subset(k: usize, r: usize, mut f: impl FnMut(&[usize])) {
 /// Mark `NotPrime` every ternary cell in a state `which` accepts that holds a
 /// binary clause the pair cells know to be implied.
 fn drop_not_prime(pairs: &Cells, triples: &mut Cells, which: impl Fn(Cell) -> bool) {
-    let implied: HashSet<(i32, i32)> = pairs
+    let implied: FxHashSet<(i32, i32)> = pairs
         .with(Cell::implied)
         .map(|i| {
             let l = pairs.lits(i);
@@ -1215,6 +1396,41 @@ impl ModelBatch {
             f &= if l > 0 { !w } else { w };
         }
         f != 0
+    }
+}
+
+/// Stamped per-variable model cache so single-model refutation reads each
+/// referenced variable from CaDiCaL at most once per SAT answer.
+struct ModelCache {
+    stamp: Vec<u32>,
+    val: Vec<bool>,
+    generation: u32,
+}
+
+impl ModelCache {
+    fn new(vars: usize) -> Self {
+        ModelCache {
+            stamp: vec![0; vars],
+            val: vec![false; vars],
+            generation: 0,
+        }
+    }
+
+    fn next_model(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.stamp.fill(0);
+            self.generation = 1;
+        }
+    }
+
+    #[inline]
+    fn is_true(&mut self, solver: &mut CaDiCal, var_idx: usize) -> bool {
+        if self.stamp[var_idx] != self.generation {
+            self.stamp[var_idx] = self.generation;
+            self.val[var_idx] = solver.val(var_idx as i32 + 1) > 0;
+        }
+        self.val[var_idx]
     }
 }
 
@@ -1457,13 +1673,15 @@ fn screen(solver: &mut CaDiCal, cells: &mut [&mut Cells], spend: &mut StepSpend)
 /// Literals the formula implies on its own among those of the open cells,
 /// within the stage's limit whatever the drought. Returns them sorted.
 fn find_units(solver: &mut CaDiCal, cells: &[&mut Cells], spend: &mut StepSpend) -> Vec<i32> {
-    let mut lits: Vec<i32> = cells
-        .iter()
-        .flat_map(|c| {
-            c.with(|s| s == Cell::Open)
-                .flat_map(move |i| c.lits(i).to_vec())
-        })
-        .collect();
+    let mut lits = Vec::new();
+    for c in cells {
+        for &idx in &c.active {
+            let i = idx as usize;
+            if c.status[i] == Cell::Open {
+                lits.extend_from_slice(c.lits(i));
+            }
+        }
+    }
     lits.sort_unstable();
     lits.dedup();
     let mut units = Vec::new();
@@ -1491,12 +1709,21 @@ fn prove_pairs(
 ) -> bool {
     let n = formula.num_vars() as usize;
     screen(solver, &mut [&mut *cells], spend);
-    propagation_tries(formula, solver, cells, rank, spend);
+    let mut cache = ModelCache::new(n);
+    propagation_tries(formula, solver, cells, rank, &mut cache, spend);
     spend.restart_drought();
     let order = cells.order();
-    let finished = PAIR_CAPS
-        .iter()
-        .all(|&cap| proof_round(solver, cells, &order, cap, n, spend, &mut |_, _| {}));
+    let finished = PAIR_CAPS.iter().all(|&cap| {
+        proof_round(
+            solver,
+            cells,
+            &order,
+            cap,
+            &mut cache,
+            spend,
+            &mut AlsoRefute::None,
+        )
+    });
     spend.out() || (!finished && cells.count(Cell::Deferred) > 0)
 }
 
@@ -1514,21 +1741,29 @@ fn prove_triples(
     screen(solver, &mut [&mut *pairs, &mut *triples], spend);
     let porder = pairs.order();
     let torder = triples.order();
+    let triple_vars = triples.open_vars();
+    let mut cache = ModelCache::new(n);
     // Models the binary calls return reach the ternary cells 64 at a time,
     // before each ternary round.
-    let mut queued: Vec<Vec<i32>> = Vec::new();
+    let mut queued: Vec<ModelBatch> = Vec::new();
     let mut finished = true;
     for &cap in &TRIPLE_CAPS {
-        let pairs_done = proof_round(solver, pairs, &porder, cap, n, spend, &mut |model, _| {
-            queued.push(model.to_vec())
-        });
+        let pairs_done = proof_round(
+            solver,
+            pairs,
+            &porder,
+            cap,
+            &mut cache,
+            spend,
+            &mut AlsoRefute::Queue {
+                batches: &mut queued,
+                vars: &triple_vars,
+                n,
+            },
+        );
         drop_not_prime(pairs, triples, Cell::open);
-        for chunk in queued.chunks(64) {
-            let mut b = ModelBatch::new(n);
-            for m in chunk {
-                b.push(m);
-            }
-            let read = triples.refute(&b);
+        for b in &queued {
+            let read = triples.refute(b);
             spend.scan(read);
         }
         queued.clear();
@@ -1538,14 +1773,9 @@ fn prove_triples(
                 triples,
                 &torder,
                 cap,
-                n,
+                &mut cache,
                 spend,
-                &mut |model, spend| {
-                    let mut one = ModelBatch::new(n);
-                    one.push(model);
-                    let read = pairs.refute(&one);
-                    spend.scan(read);
-                },
+                &mut AlsoRefute::Cells(pairs),
             );
         if !finished {
             break;
@@ -1565,12 +1795,12 @@ fn proof_round(
     cells: &mut Cells,
     order: &[usize],
     cap: i32,
-    n: usize,
+    cache: &mut ModelCache,
     spend: &mut StepSpend,
-    also: &mut OnModel<'_>,
+    also: &mut AlsoRefute<'_>,
 ) -> bool {
     let before = cells.count(Cell::BySearch);
-    search_round(solver, cells, order, cap, n, spend, also)
+    search_round(solver, cells, order, cap, cache, spend, also)
         && (cells.count(Cell::BySearch) == before || propagation_pass(solver, cells, order, spend))
 }
 
@@ -1586,6 +1816,7 @@ fn propagation_tries(
     solver: &mut CaDiCal,
     cells: &mut Cells,
     rank: &mut Rank,
+    cache: &mut ModelCache,
     spend: &mut StepSpend,
 ) {
     let mut tries: Vec<(f64, usize)> = cells.with(|s| s == Cell::Open).map(|i| (0.0, i)).collect();
@@ -1616,7 +1847,6 @@ fn propagation_tries(
             .map(|c| c.literals.len() as u64)
             .sum(),
     );
-    let n = formula.num_vars() as usize;
     for (_, i) in tries {
         if spend.past_limit() {
             break;
@@ -1629,7 +1859,9 @@ fn propagation_tries(
                 mark_proven(&mut own, cells, i, Cell::ByPropagation, spend);
                 add_clause(solver, cells.lits(i));
             }
-            Status::Satisfiable => refute_by_answer(&mut own, cells, n, spend, &mut |_, _| {}),
+            Status::Satisfiable => {
+                refute_by_answer(&mut own, cells, cache, spend, &mut AlsoRefute::None);
+            }
             Status::Unknown => {}
         }
     }
@@ -1669,9 +1901,9 @@ fn search_round(
     cells: &mut Cells,
     order: &[usize],
     cap: i32,
-    n: usize,
+    cache: &mut ModelCache,
     spend: &mut StepSpend,
-    also: &mut OnModel<'_>,
+    also: &mut AlsoRefute<'_>,
 ) -> bool {
     for &i in order {
         if !cells.status[i].open() {
@@ -1686,7 +1918,7 @@ fn search_round(
                 continue;
             }
             Status::Satisfiable => {
-                refute_by_answer(solver, cells, n, spend, also);
+                refute_by_answer(solver, cells, cache, spend, also);
                 continue;
             }
             Status::Unknown => {}
@@ -1697,7 +1929,7 @@ fn search_round(
         solver.limit(c"conflicts", cap);
         match spend.call(solver, SolverCall::Solve) {
             Status::Unsatisfiable => mark_proven(solver, cells, i, Cell::BySearch, spend),
-            Status::Satisfiable => refute_by_answer(solver, cells, n, spend, also),
+            Status::Satisfiable => refute_by_answer(solver, cells, cache, spend, also),
             Status::Unknown if spend.out() => return false,
             Status::Unknown => cells.status[i] = Cell::Deferred,
         }
@@ -1708,16 +1940,33 @@ fn search_round(
 fn refute_by_answer(
     solver: &mut CaDiCal,
     cells: &mut Cells,
-    n: usize,
+    cache: &mut ModelCache,
     spend: &mut StepSpend,
-    also: &mut OnModel<'_>,
+    also: &mut AlsoRefute<'_>,
 ) {
-    let model = read_model(solver, n);
-    let mut one = ModelBatch::new(n);
-    one.push(&model);
-    let read = cells.refute(&one);
+    cache.next_model();
+    let read = cells.refute_from_solver(solver, cache);
     spend.scan(read);
-    also(&model, spend);
+    match also {
+        AlsoRefute::None => {}
+        AlsoRefute::Queue { batches, vars, n } => {
+            if batches.last().is_none_or(|b| b.count == 64) {
+                batches.push(ModelBatch::new(*n));
+            }
+            let batch = batches.last_mut().expect("just pushed or non-empty");
+            let bit = 1u64 << batch.count;
+            for &v in *vars {
+                if cache.is_true(solver, v as usize) {
+                    batch.words[v as usize] |= bit;
+                }
+            }
+            batch.count += 1;
+        }
+        AlsoRefute::Cells(other) => {
+            let read = other.refute_from_solver(solver, cache);
+            spend.scan(read);
+        }
+    }
 }
 
 /// One pass of propagation alone over the open cells of `order`. Returns

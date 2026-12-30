@@ -320,6 +320,22 @@ fn validate_conversion_input(input: ConversionInput<'_>) -> Result<(), VitriErro
             "a formula with no variables has no vtree to convert a tree decomposition to",
         ));
     }
+    if let Some(formula) = input.formula
+        && formula.num_vars() > input.num_vars
+    {
+        for clause in formula.clauses() {
+            for lit in &clause.literals {
+                if lit.var.get() > input.num_vars {
+                    return Err(VitriError::mismatch(format!(
+                        "formula names DIMACS variable {} outside the {} variables \
+                         requested for tree-decomposition conversion",
+                        lit.var.to_dimacs(),
+                        input.num_vars,
+                    )));
+                }
+            }
+        }
+    }
     Ok(())
 }
 

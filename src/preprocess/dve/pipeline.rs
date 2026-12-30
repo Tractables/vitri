@@ -101,7 +101,9 @@ pub(super) fn preprocess_dve_equivalence_free<'f>(
     run.input_equivalence_free = equivalence_free;
     if !formula.clauses().is_empty() && num_vars > 0 {
         run.rounds(max_rounds, known_defined, frozen_equiv);
-        run.aggressive_cascade();
+        if !crate::cnf::contains_empty_clause(&run.clauses) {
+            run.aggressive_cascade();
+        }
     }
     run.finish(formula, keep_original_vars)
 }
@@ -118,7 +120,9 @@ struct DveRun<'a> {
     total_dve_eliminated: usize,
     total_equiv_eliminated: usize,
     /// The variables no phase may eliminate, whatever the caller froze them for.
-    frozen: &'a rustc_hash::FxHashSet<VarId>,
+    /// Owned so equivalence merging can propagate freeze onto a chosen SCC
+    /// representative when an SCC absorbs a frozen variable.
+    frozen: rustc_hash::FxHashSet<VarId>,
     /// The one clock both loops stop on.
     start: std::time::Instant,
     time_limit_ms: u64,
@@ -149,7 +153,7 @@ impl<'a> DveRun<'a> {
             fates: vec![DveFate::Kept; num_vars],
             total_dve_eliminated: 0,
             total_equiv_eliminated: 0,
-            frozen,
+            frozen: frozen.clone(),
             start: std::time::Instant::now(),
             time_limit_ms,
             mark,
@@ -264,7 +268,7 @@ impl<'a> DveRun<'a> {
                 &mut self.clauses,
                 self.num_vars,
                 &mut self.fates,
-                self.frozen,
+                &mut self.frozen,
                 frozen_equiv,
             );
             if round == 0 {
@@ -272,6 +276,9 @@ impl<'a> DveRun<'a> {
             }
             merged.unwrap_or(0)
         };
+        if crate::cnf::contains_empty_clause(&self.clauses) {
+            return ControlFlow::Break(());
+        }
         self.total_equiv_eliminated += equiv_elim;
         if equiv_elim > 0 {
             *current_known_defined =
@@ -286,7 +293,7 @@ impl<'a> DveRun<'a> {
             &mut self.fates,
             round_limit,
             current_known_defined,
-            self.frozen,
+            &self.frozen,
             self.probe_beside_gates,
             self.meter,
         );
@@ -308,7 +315,7 @@ impl<'a> DveRun<'a> {
                 &mut self.fates,
                 beside_limit,
                 current_known_defined,
-                self.frozen,
+                &self.frozen,
                 true,
                 self.meter,
             );
@@ -328,6 +335,9 @@ impl<'a> DveRun<'a> {
             }
         }
         self.total_dve_eliminated += dve_elim;
+        if crate::cnf::contains_empty_clause(&self.clauses) {
+            return ControlFlow::Break(());
+        }
 
         // --- Step 3: Clause strengthening (GPMC: Strengthen / vivification) ---
         // Skip when nothing was eliminated this round or the formula is too
@@ -343,6 +353,9 @@ impl<'a> DveRun<'a> {
         } else {
             false
         };
+        if crate::cnf::contains_empty_clause(&self.clauses) {
+            return ControlFlow::Break(());
+        }
 
         if equiv_elim > 0 || dve_elim > 0 {
             diag!(
@@ -452,7 +465,7 @@ impl<'a> DveRun<'a> {
             &defined,
             &mut self.fates,
             max_clauses,
-            self.frozen,
+            &self.frozen,
         );
         self.total_dve_eliminated += elim_count;
         diag!(
@@ -503,6 +516,19 @@ impl<'a> DveRun<'a> {
         let total_eliminated = total_dve_eliminated + total_equiv_eliminated;
         decisions.defined_eliminated = total_dve_eliminated;
         decisions.equivalence_eliminated = total_equiv_eliminated;
+        if crate::cnf::contains_empty_clause(&clauses) {
+            let result = DveResult {
+                formula: Cow::Owned(CnfFormula::contradiction(num_vars as u32)),
+                renumbering: None,
+                fates: vec![DveFate::Kept; num_vars],
+                elapsed_ms: start.elapsed().as_millis() as u64,
+                equivalence_free: false,
+            };
+            result.debug_validate();
+            meter.record_dve(decisions);
+            meter.finish_phase(mark);
+            return result;
+        }
         if total_eliminated == 0 {
             let mut result =
                 DveResult::unchanged(formula, fates, start.elapsed().as_millis() as u64);

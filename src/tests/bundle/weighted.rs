@@ -304,3 +304,80 @@ fn zero_weight_variable_does_not_make_a_satisfiable_instance_unsat() {
         rt.assert_models_lift_back();
     }
 }
+
+/// Regression: when weighted DVE discovers an equivalence over surviving
+/// variables (`v1 ≡ v2`, folding `w(v2)` into `w(v1)`) AND also triggers a DVE
+/// revert (here `v3 ≡ v4` becomes tautological after merging so `v3` turns
+/// `DveFate::Free`, stranding `v4`), `count_stage1` must recompute `folded`
+/// after `settle_dve(true)`. Carrying the pre-revert `folded` onto the restored
+/// pre-DVE formula multiplies `w(v2)` twice in every model.
+#[test]
+fn wmc_dve_revert_after_equivalence_preserves_exact_weighted_count() {
+    let mut clauses: Vec<Vec<i32>> = Vec::new();
+    // Helper: 3-input XOR `g <-> (x ^ a ^ b)` (8 length-4 clauses; no binary
+    // or ternary clauses for CaDiCaL's pre-DVE simplify pass to collapse).
+    let add_xor3 = |out: &mut Vec<Vec<i32>>, g: i32, x: i32, a: i32, b: i32| {
+        for mask in 0..8u8 {
+            let sx = if mask & 1 != 0 { -x } else { x };
+            let sa = if mask & 2 != 0 { -a } else { a };
+            let sb = if mask & 4 != 0 { -b } else { b };
+            let parity = (mask.count_ones() % 2) == 1;
+            let sg = if parity { g } else { -g };
+            out.push(vec![sg, sx, sa, sb]);
+        }
+    };
+    // Pair A (vars 1..=5): g5 = v1 ^ a3 ^ b4 = v2 ^ a3 ^ b4  =>  v1 ≡ v2.
+    // v1 also appears in a surviving clause with padding var 11 so v1 stays Kept.
+    add_xor3(&mut clauses, 5, 1, 3, 4);
+    add_xor3(&mut clauses, 5, 2, 3, 4);
+    clauses.push(vec![1, 11]);
+    // Pair B (vars 6..=10): g10 = v6 ^ a8 ^ b9 = v7 ^ a8 ^ b9  =>  v6 ≡ v7.
+    // Neither v6 nor v7 occurs elsewhere, so once DVE merges v7 onto v6 the
+    // binary clauses vanish and v6 becomes DveFate::Free, forcing DVE revert.
+    add_xor3(&mut clauses, 10, 6, 8, 9);
+    add_xor3(&mut clauses, 10, 7, 8, 9);
+    // Padding over vars 11..=14 (32 clauses, >= 50 total) so DVE runs
+    // `strengthen_clauses_with_meter` after eliminating g5 and g10 and turns
+    // the resolvents into binary equivalences before round 2's merge.
+    for mask in 0..16u8 {
+        let mut c = Vec::with_capacity(4);
+        for bit in 0..4u8 {
+            let v = 11 + i32::from(bit);
+            c.push(if (mask >> bit) & 1 != 0 { -v } else { v });
+        }
+        // Keep the padding satisfiable by omitting the all-negative and one
+        // neighboring clause.
+        if mask != 0 && mask != 1 {
+            clauses.push(c);
+        }
+    }
+    let mut dimacs = format!("c t wmc\np cnf 14 {}\n", clauses.len());
+    // Unequal weights on v2 (folded into v1 before revert) and v6, v7.
+    dimacs.push_str(
+        "c p weight 1 2/3 0\nc p weight -1 1/3 0\n\
+         c p weight 2 3/5 0\nc p weight -2 7/5 0\n\
+         c p weight 6 5/7 0\nc p weight -6 2/7 0\n\
+         c p weight 7 3/11 0\nc p weight -7 8/11 0\n",
+    );
+    for c in &clauses {
+        for lit in c {
+            dimacs.push_str(&format!("{lit} "));
+        }
+        dimacs.push_str("0\n");
+    }
+    let config = RunConfig {
+        mode: Some(Mode::Wmc),
+        stages: crate::config::PreprocessStages {
+            simplify: true,
+            arjun: false,
+        },
+        simplify: crate::config::SimplifyPolicy {
+            backbone_budget_ms: None,
+            equivalence_budget_ms: None,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let rt = round_trip_with("wmc-dve-revert", &dimacs, &config);
+    rt.assert_sound();
+}

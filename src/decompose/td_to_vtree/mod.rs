@@ -66,7 +66,8 @@ pub fn td_to_vtree(td: &TreeDecomposition, num_vars: u32) -> Result<Vtree, Vitri
 /// # Errors
 ///
 /// A decomposition with no bags, and a formula with no variables, are both
-/// [`VitriError::Input`]: neither names a vtree. A decomposition over some
+/// [`VitriError::Input`]: neither names a vtree. [`VitriError::Mismatch`] if
+/// `formula` names a clause literal above `num_vars`. A decomposition over some
 /// other variable set still converts: bag vertices at or above `num_vars` are
 /// dropped, and a variable no bag holds becomes a leaf of its own.
 pub fn td_to_vtree_reading(

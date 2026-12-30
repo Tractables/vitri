@@ -338,24 +338,19 @@ impl Vtree {
         old_nodes: Vec<VtreeNode>,
         mut var_to_leaf: Vec<VtreeIdx>,
     ) -> Self {
-        use std::collections::VecDeque;
-
         let n = old_nodes.len();
-        let mut levels: Vec<Vec<VtreeIdx>> = Vec::new();
-        let mut queue = VecDeque::new();
-        queue.push_back(root);
-        while !queue.is_empty() {
-            let level_size = queue.len();
-            let mut level = Vec::with_capacity(level_size);
-            for _ in 0..level_size {
-                let idx = queue.pop_front().unwrap();
-                level.push(idx);
-                if let VtreeNode::Internal { left, right, .. } = &old_nodes[idx.idx()] {
-                    queue.push_back(*left);
-                    queue.push_back(*right);
-                }
+        // Flat right-before-left BFS: reversing visits deepest level first,
+        // left-to-right within every level, matching bottom-up level order.
+        let mut bfs = Vec::with_capacity(n);
+        bfs.push(root);
+        let mut head = 0usize;
+        while head < bfs.len() {
+            let idx = bfs[head];
+            head += 1;
+            if let VtreeNode::Internal { left, right, .. } = &old_nodes[idx.idx()] {
+                bfs.push(*right);
+                bfs.push(*left);
             }
-            levels.push(level);
         }
 
         let mut old_to_new = vec![VtreeIdx(0); n];
@@ -365,37 +360,33 @@ impl Vtree {
         let mut new_nodes = Vec::with_capacity(n);
 
         // Pass 1: leaves in bottom-up level order
-        for level in levels.iter().rev() {
-            for &old_idx in level {
-                if let VtreeNode::Leaf { var, .. } = &old_nodes[old_idx.idx()] {
-                    let new_idx = VtreeIdx(new_nodes.len() as u32);
-                    old_to_new[old_idx.idx()] = new_idx;
-                    new_nodes.push(VtreeNode::Leaf {
-                        var: *var,
-                        parent: None,
-                    });
-                    var_to_leaf[var.idx()] = new_idx;
-                }
+        for &old_idx in bfs.iter().rev() {
+            if let VtreeNode::Leaf { var, .. } = &old_nodes[old_idx.idx()] {
+                let new_idx = VtreeIdx(new_nodes.len() as u32);
+                old_to_new[old_idx.idx()] = new_idx;
+                new_nodes.push(VtreeNode::Leaf {
+                    var: *var,
+                    parent: None,
+                });
+                var_to_leaf[var.idx()] = new_idx;
             }
         }
         let actual_leaf_count = new_nodes.len() as u32;
 
         // Pass 2: internal nodes in bottom-up level order
-        for level in levels.iter().rev() {
-            for &old_idx in level {
-                if let VtreeNode::Internal { left, right, .. } = &old_nodes[old_idx.idx()] {
-                    let new_left = old_to_new[left.idx()];
-                    let new_right = old_to_new[right.idx()];
-                    let new_idx = VtreeIdx(new_nodes.len() as u32);
-                    old_to_new[old_idx.idx()] = new_idx;
-                    new_nodes.push(VtreeNode::Internal {
-                        left: new_left,
-                        right: new_right,
-                        parent: None,
-                    });
-                    Self::set_parent(&mut new_nodes, new_left, new_idx);
-                    Self::set_parent(&mut new_nodes, new_right, new_idx);
-                }
+        for &old_idx in bfs.iter().rev() {
+            if let VtreeNode::Internal { left, right, .. } = &old_nodes[old_idx.idx()] {
+                let new_left = old_to_new[left.idx()];
+                let new_right = old_to_new[right.idx()];
+                let new_idx = VtreeIdx(new_nodes.len() as u32);
+                old_to_new[old_idx.idx()] = new_idx;
+                new_nodes.push(VtreeNode::Internal {
+                    left: new_left,
+                    right: new_right,
+                    parent: None,
+                });
+                Self::set_parent(&mut new_nodes, new_left, new_idx);
+                Self::set_parent(&mut new_nodes, new_right, new_idx);
             }
         }
 
@@ -447,30 +438,38 @@ impl Vtree {
         let m_end = self.topo_pos[misplaced_root.idx()] as usize;
 
         // Nothing to move when the misplaced subtree already lies before w.
-        if m_end >= w_pos {
-            debug_assert!(
-                m_end > w_pos,
-                "misplaced_root and w cannot share a topo position"
-            );
+        if m_end < w_pos {
+            return;
+        }
+        debug_assert!(
+            m_end > w_pos,
+            "misplaced_root and w cannot share a topo position"
+        );
 
-            // Slice [w_pos ..= m_end] currently starts with w (at w_pos) and
-            // ends with the misplaced subtree's root (at m_end). After
-            // rotate_left(1), w sits at m_end (one past every element of the
-            // misplaced subtree that lay in the slice), and elements in
-            // (w_pos..=m_end] shift one position to the left. This is a single
-            // contiguous memmove.
-            //
-            // Subtree contiguity is NOT required: even if non-misplaced
-            // elements lie in (w_pos..m_end), the slice rotation preserves
-            // children-before-parents for every edge in the post-rotation tree.
-            // The full proof is in the `vtree::rotate` module doc.
-            self.topo[w_pos..=m_end].rotate_left(1);
+        // Slice [w_pos ..= m_end] currently starts with w (at w_pos) and
+        // ends with the misplaced subtree's root (at m_end). After
+        // rotate_left(1), w sits at m_end (one past every element of the
+        // misplaced subtree that lay in the slice), and elements in
+        // (w_pos..=m_end] shift one position to the left. This is a single
+        // contiguous memmove.
+        //
+        // Subtree contiguity is NOT required: even if non-misplaced
+        // elements lie in (w_pos..m_end), the slice rotation preserves
+        // children-before-parents for every edge in the post-rotation tree.
+        // The full proof is in the `vtree::rotate` module doc.
+        self.topo[w_pos..=m_end].rotate_left(1);
 
-            for (offset, &node) in self.topo[w_pos..=m_end].iter().enumerate() {
-                self.topo_pos[node.idx()] = (w_pos + offset) as u32;
+        for (offset, &node) in self.topo[w_pos..=m_end].iter().enumerate() {
+            self.topo_pos[node.idx()] = (w_pos + offset) as u32;
+        }
+        // Only internal node `w` moved in `topo`, so leaf order in `leaf_topo`
+        // is invariant and only `internal_topo` needs updating.
+        self.internal_topo.clear();
+        for &t in &self.topo {
+            if !self.nodes[t.idx()].is_leaf() {
+                self.internal_topo.push(t);
             }
         }
-        self.refresh_filtered_topo();
     }
 
     /// Refilter `internal_topo` and `leaf_topo` from the current `topo`.

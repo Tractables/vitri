@@ -139,6 +139,15 @@ def live_processes_carrying(entry_bytes):
     return found
 
 
+def _exit_without_answering():
+    os._exit(7)
+
+
+def test_a_crashing_child_reports_its_exit_code():
+    with pytest.raises(RuntimeError, match="exit code 7"):
+        hard_timeout.call_with_timeout(_exit_without_answering, 30)
+
+
 def block_after_signalling(ready):
     """Create the file `ready`, then sleep for longer than any test waits."""
     with open(ready, "w"):

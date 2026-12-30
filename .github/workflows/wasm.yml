@@ -19,12 +19,28 @@ on:
       - .github/workflows/wasm.yml
       - .github/actions/**
       - .github/scripts/gmp.sh
+      - .github/scripts/gnu-fetch.sh
       - .github/scripts/collect-notices.sh
       - src/**
       - build/**
       - Cargo.toml
       - Cargo.lock
       - vendor/**
+      - docs/building.md
+      - docs/example.cnf
+      - docs/logo.svg
+      - docs/showcase/mc2023_track1_008.reduced.cnf
+      - docs/THIRD-PARTY.md
+      - LICENSE
+
+# Prefixed so calling this workflow from docs.yml never shares a concurrency
+# group with its caller (where github.workflow resolves to the caller's name).
+concurrency:
+  group: wasm-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -38,9 +54,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # Reads the page alone, so it reports before the long build starts.
+      # Reads the page and JS helpers alone, so it reports before the long build starts.
       - name: Check the page's markup against its stylesheet
         run: node bindings/wasm/page-check.mjs
+
+      - name: Run browser app JS unit tests
+        run: node bindings/wasm/unit-check.mjs
 
       - uses: ./.github/actions/install-prereqs
 

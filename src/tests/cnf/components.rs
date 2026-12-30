@@ -126,3 +126,11 @@ fn a_universe_wider_than_the_clauses_splits_the_same_way() {
         formula.detect_components(),
     );
 }
+
+#[test]
+fn a_formula_with_an_empty_clause_does_not_split_into_components() {
+    let formula = CnfFormula::from_dimacs(&b"p cnf 2 2\n0\n1 2 0\n"[..])
+        .unwrap()
+        .0;
+    assert_eq!(formula.detect_components(), None);
+}

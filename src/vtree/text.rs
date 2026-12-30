@@ -11,6 +11,11 @@ use crate::error::VitriError;
 
 use super::{VarId, Vtree, VtreeIdx, VtreeNode};
 
+/// Minimum variable-id ceiling [`Vtree::from_vtree_text`] allows in a sparse
+/// file; larger files scale linearly with their declared node count.
+const SPARSE_VAR_LIMIT_FLOOR: u64 = 1_000_000;
+const SPARSE_VAR_NODE_FACTOR: u64 = 64;
+
 impl Vtree {
     /// Parse the `.vtree` text format — the one the SDD library reads.
     ///
@@ -24,7 +29,9 @@ impl Vtree {
     /// invalid header, a malformed node line, an unparseable id, a node id
     /// outside the range the header declares, fewer node lines than the header
     /// declares, a node id given twice, a leaf naming variable `0`, a variable
-    /// carried by two leaves, or node lines that do not describe a single tree.
+    /// carried by two leaves, a sparse leaf variable id past
+    /// `max(1_000_000, 64 * N)`, or node lines that do not describe a single
+    /// tree.
     pub fn from_vtree_text(s: &str) -> Result<Self, VitriError> {
         Self::parse_vtree_text(s).map_err(VitriError::input)
     }
@@ -57,6 +64,10 @@ impl Vtree {
                 lines.len()
             ));
         }
+        let max_var_allowed = (n as u64)
+            .saturating_mul(SPARSE_VAR_NODE_FACTOR)
+            .max(SPARSE_VAR_LIMIT_FLOOR)
+            .min(u64::from(VarId::MAX));
         let mut nodes = vec![None; n];
         let mut num_vars: u32 = 0;
         let mut last_id = 0usize;
@@ -104,6 +115,12 @@ impl Vtree {
                             VarId::MAX
                         ));
                     };
+                    if u64::from(var_number) > max_var_allowed {
+                        return Err(format!(
+                            "leaf {id} names variable {var_number}, which exceeds the limit \
+                             {max_var_allowed} for a {n}-node vtree file"
+                        ));
+                    }
                     super::record_leaf(&mut leaf_of_var, var, id)?;
                     num_vars = num_vars.max(var_number);
                     nodes[id] = Some(VtreeNode::Leaf { var, parent: None });

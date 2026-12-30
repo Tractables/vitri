@@ -144,3 +144,72 @@ fn the_free_variable_exponent_counts_each_dead_and_eliminated_free_variable_once
         "a caller's own exponent is added to this one, not merged with it",
     );
 }
+
+/// Regression: `held_fates` must follow a `DveFate::Equiv` chain ending at
+/// `DveFate::Free` to `HeldFate::DveFree` (preserving composed polarity) rather
+/// than returning `Err` and making `finish_marked` panic.
+#[test]
+fn held_fates_follows_dve_equiv_chain_ending_at_free() {
+    use crate::preprocess::simplify::HeldFate;
+
+    let record = SimplifiedFormula {
+        original_num_vars: 2,
+        reduced: CnfFormula::from_parts(0, Vec::new()),
+        equiv_reduced: None,
+        dve_reduced: Some(DveReduction {
+            pre_dve: None,
+            renumbering: Renumber::of_kept(2, []),
+            fates: vec![
+                DveFate::Free,
+                DveFate::Equiv {
+                    rep: Literal::neg(VarId::from_dimacs(1)),
+                },
+            ],
+        }),
+        stripped: None,
+        telemetry: SimplifyTelemetry::default(),
+        decision_trace: None,
+    };
+    let fates = record
+        .held_fates(&[VarId::from_dimacs(1), VarId::from_dimacs(2)])
+        .expect("Equiv -> Free held var must resolve to DveFree, not Err");
+    assert_eq!(fates.len(), 2);
+    assert!(matches!(
+        fates[0],
+        HeldFate::DveFree(l) if l == Literal::pos(VarId::from_dimacs(1))
+    ));
+    assert!(matches!(
+        fates[1],
+        HeldFate::DveFree(l) if l == Literal::neg(VarId::from_dimacs(1))
+    ));
+}
+
+/// Regression: `simplify` must preserve a DVE-proved equivalence contradiction
+/// as refuted even when `total_eliminated == 0` (below `DVE_KEEP_MIN_VARS`).
+#[test]
+fn simplify_preserves_dve_equivalence_contradiction() {
+    use crate::preprocess::simplify::{
+        DveBudget, SimplifyConfig, SimplifyPrefix, SimplifyPurpose, simplify,
+    };
+
+    let formula = CnfFormula::from_parts(
+        2,
+        vec![
+            Clause::new(vec![Literal::from(-1), Literal::from(2)]),
+            Clause::new(vec![Literal::from(1), Literal::from(-2)]),
+            Clause::new(vec![Literal::from(-1), Literal::from(-2)]),
+            Clause::new(vec![Literal::from(1), Literal::from(2)]),
+        ],
+    );
+    let mut cfg = SimplifyConfig::for_purpose(SimplifyPurpose::Count, false);
+    cfg.prefix = SimplifyPrefix::Disabled;
+    cfg.stages.dve = Some(DveBudget {
+        rounds: 3,
+        budget_ms: 2_000,
+    });
+    let simplified = simplify(&formula, &cfg);
+    assert!(
+        simplified.reduced_formula().is_refuted(),
+        "simplify must keep a DVE refutation instead of discarding it via !meaningful",
+    );
+}

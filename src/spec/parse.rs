@@ -554,52 +554,76 @@ pub fn is_structural_spec(spec: &str) -> Result<bool, VitriError> {
 fn parse_fc_budget(params: &mut KeyedParams<'_>, spec: &str) -> Result<SpecParam, VitriError> {
     let written = params.take("budget");
     let iters_key = "iters";
-    match written {
-        Some(v) if v.ends_with("steps") => {
-            let steps: i64 = v
-                .trim_end_matches("steps")
-                .parse()
-                .map_err(|_| invalid_token(spec, "budget", v, "<N>steps"))?;
-            let iters = params
-                .number(iters_key, "an integer")?
-                .unwrap_or(FC_DEFAULT_STEPS_ITERS);
-            // Patience bounds a wall-clock search; the step budget has no clock
-            // to bound, so naming it here would set nothing.
-            if params.wrote("patience") {
-                return Err(VitriError::spec(
-                    spec,
-                    "\"patience=\" bounds the timed search and has nothing to bound in the \
-                     step-budgeted \"budget=<N>steps\" mode",
-                ));
-            }
-            Ok(SpecParam::FcSteps { steps, iters })
+    let parse_iters = |params: &mut KeyedParams<'_>, default: i32| -> Result<i32, VitriError> {
+        let iters = params
+            .number::<i32>(iters_key, "a positive integer")?
+            .unwrap_or(default);
+        if iters <= 0 {
+            return Err(invalid_token(
+                spec,
+                iters_key,
+                &iters.to_string(),
+                "a positive integer",
+            ));
         }
+        Ok(iters)
+    };
+    let parse_patience = |params: &mut KeyedParams<'_>, default: i64| -> Result<i64, VitriError> {
+        let patience_ms = params
+            .number::<i64>("patience", "non-negative milliseconds")?
+            .unwrap_or(default);
+        if patience_ms < 0 {
+            return Err(invalid_token(
+                spec,
+                "patience",
+                &patience_ms.to_string(),
+                "non-negative milliseconds",
+            ));
+        }
+        Ok(patience_ms)
+    };
+
+    match written {
         Some(v) => {
-            let timeout_ms: i64 = v
-                .trim_end_matches("ms")
-                .parse()
-                .map_err(|_| invalid_token(spec, "budget", v, "<N>ms or <N>steps"))?;
-            if !v.ends_with("ms") {
-                return Err(invalid_token(spec, "budget", v, "<N>ms or <N>steps"));
+            if let Some(raw) = v.strip_suffix("steps") {
+                let steps: i64 = raw
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| invalid_token(spec, "budget", v, "a positive <N>steps"))?;
+                let iters = parse_iters(params, FC_DEFAULT_STEPS_ITERS)?;
+                // Patience bounds a wall-clock search; the step budget has no clock
+                // to bound, so naming it here would set nothing.
+                if params.wrote("patience") {
+                    return Err(VitriError::spec(
+                        spec,
+                        "\"patience=\" bounds the timed search and has nothing to bound in the \
+                         step-budgeted \"budget=<N>steps\" mode",
+                    ));
+                }
+                Ok(SpecParam::FcSteps { steps, iters })
+            } else if let Some(raw) = v.strip_suffix("ms") {
+                let timeout_ms: i64 = raw.parse().ok().filter(|&n| n > 0).ok_or_else(|| {
+                    invalid_token(spec, "budget", v, "a positive <N>ms or <N>steps")
+                })?;
+                Ok(SpecParam::FcTimed {
+                    timeout_ms,
+                    iters: parse_iters(params, FC_DEFAULT_ITERS)?,
+                    patience_ms: parse_patience(params, FC_PATIENCE_MS_PARAMETRIZED)?,
+                })
+            } else {
+                Err(invalid_token(
+                    spec,
+                    "budget",
+                    v,
+                    "a positive <N>ms or <N>steps",
+                ))
             }
-            Ok(SpecParam::FcTimed {
-                timeout_ms,
-                iters: params
-                    .number(iters_key, "an integer")?
-                    .unwrap_or(FC_DEFAULT_ITERS),
-                patience_ms: params
-                    .number("patience", "milliseconds")?
-                    .unwrap_or(FC_PATIENCE_MS_PARAMETRIZED),
-            })
         }
         None => Ok(SpecParam::FcTimed {
             timeout_ms: FC_BARE_TIMEOUT_MS,
-            iters: params
-                .number(iters_key, "an integer")?
-                .unwrap_or(FC_DEFAULT_ITERS),
-            patience_ms: params
-                .number("patience", "milliseconds")?
-                .unwrap_or(FC_PATIENCE_MS_BARE),
+            iters: parse_iters(params, FC_DEFAULT_ITERS)?,
+            patience_ms: parse_patience(params, FC_PATIENCE_MS_BARE)?,
         }),
     }
 }

@@ -30,9 +30,12 @@ pub(super) fn force1d_ranks(n: usize, inc: &Incidence, rng: &mut Rng) -> Vec<f64
         deg[v as usize] += 1.0;
     }
     let mut prev_order = perm; // current rank order (perm is order-by-rank)
+    let mut cog = vec![0.0f64; inc.nc];
+    let mut npos = vec![0.0f64; n];
+    let mut order: Vec<u32> = Vec::with_capacity(n);
     for _ in 0..FORCE1D_ROUNDS {
         // Clause centre of gravity (mean member position).
-        let mut cog = vec![0.0f64; inc.nc];
+        cog.fill(0.0);
         for (&v, &c) in inc.var_of.iter().zip(inc.clause_of.iter()) {
             cog[c as usize] += pos[v as usize];
         }
@@ -41,7 +44,7 @@ pub(super) fn force1d_ranks(n: usize, inc: &Incidence, rng: &mut Rng) -> Vec<f64
         }
         // New variable position = mean centre of gravity over its clauses; a
         // clause-free variable keeps its position.
-        let mut npos = vec![0.0f64; n];
+        npos.fill(0.0);
         for (&v, &c) in inc.var_of.iter().zip(inc.clause_of.iter()) {
             npos[v as usize] += cog[c as usize];
         }
@@ -51,7 +54,8 @@ pub(super) fn force1d_ranks(n: usize, inc: &Incidence, rng: &mut Rng) -> Vec<f64
             }
         }
         // Re-rank to integer positions 0..n-1 (stable tie-break on variable index).
-        let mut order: Vec<u32> = (0..n as u32).collect();
+        order.clear();
+        order.extend(0..n as u32);
         order.sort_by(|&a, &b| pos[a as usize].total_cmp(&pos[b as usize]).then(a.cmp(&b)));
         for (rank, &v) in order.iter().enumerate() {
             pos[v as usize] = rank as f64;
@@ -59,7 +63,7 @@ pub(super) fn force1d_ranks(n: usize, inc: &Incidence, rng: &mut Rng) -> Vec<f64
         if order == prev_order {
             break; // ranking converged
         }
-        prev_order = order;
+        std::mem::swap(&mut prev_order, &mut order);
     }
     pos
 }
@@ -69,7 +73,7 @@ pub(super) fn force1d_ranks(n: usize, inc: &Incidence, rng: &mut Rng) -> Vec<f64
 // ---------------------------------------------------------------------------
 
 /// `d`-dimensional FORCE embedding with per-round whitening. Returns the best-cost
-/// layout (`n` points, each with `cfg.dim` coordinates).
+/// layout as flat row-major coordinates (`n * cfg.dim`).
 ///
 /// `extra_w` is an optional per-clause multiplier folded into the layout weight (the
 /// `fb` metric feedback); `None` leaves the weights at the base [`ClauseWeight`]
@@ -82,8 +86,8 @@ pub(super) fn force_layout(
     seed: u64,
     cfg: &ForceConfig,
     extra_w: Option<&[f64]>,
-    warm: Option<&[Vec<f64>]>,
-) -> Vec<Vec<f64>> {
+    warm: Option<&[f64]>,
+) -> Vec<f64> {
     let d = cfg.dim;
     let mut rng = Rng::new(seed);
     let mut p = init_points(n, d, inc, cfg.init, warm, &mut rng);
@@ -99,21 +103,28 @@ pub(super) fn force_layout(
     let mut best_p = p.clone();
     let mut best_cost = f64::INFINITY;
     let mut no_improve = 0;
-    // Scratch reused across rounds (kept O(d·nc)): the clause COG per axis.
-    let mut g = vec![vec![0.0f64; nc]; d];
+    // Scratch reused across rounds: flat row-major clause COGs (`nc * d`),
+    // weighted variable accumulators (`n * d`), and per-clause distances (`nc`).
+    let mut g = vec![0.0f64; nc * d];
+    let mut npos = vec![0.0f64; n * d];
+    let mut per_clause = vec![0.0f64; nc];
     // A round reads every incidence three times and every variable and clause
     // twice, once per axis.
     let round_steps = ((3 * inc.var_of.len() + 2 * (n + nc)) * d) as u64;
 
+    // Seed `g` from the initial positions once; each round below recomputes
+    // `g` for the updated `p` to measure cost and carries it straight into the
+    // next round's step without recomputing it on identical `p`.
+    clause_cogs(&p, d, inc, &mut g);
     for _ in 0..200 {
         charge_steps(round_steps);
-        clause_cogs(&p, inc, &mut g);
-        p = step_variable_positions(&p, inc, &g, &eff_w, &wsum, d, &mut rng);
+        step_variable_positions(&mut p, d, inc, &g, &eff_w, &wsum, &mut npos, &mut rng);
 
-        let c = layout_cost(&p, inc, &mut g);
+        clause_cogs(&p, d, inc, &mut g);
+        let c = layout_cost_from_cogs(&p, d, inc, &g, &mut per_clause);
         if c < best_cost - 1e-12 {
             best_cost = c;
-            best_p.clone_from(&p);
+            best_p.copy_from_slice(&p);
             no_improve = 0;
         } else {
             no_improve += 1;
@@ -126,35 +137,36 @@ pub(super) fn force_layout(
 }
 
 /// New variable position = clause-weighted mean COG over its clauses; a
-/// variable of weight 0 keeps its position.
+/// variable of weight 0 keeps its position. Updates `p` in place.
+#[allow(clippy::too_many_arguments)]
 fn step_variable_positions(
-    p: &[Vec<f64>],
+    p: &mut [f64],
+    d: usize,
     inc: &Incidence,
-    g: &[Vec<f64>],
+    g: &[f64],
     eff_w: &[f64],
     wsum: &[f64],
-    d: usize,
+    npos: &mut [f64],
     rng: &mut Rng,
-) -> Vec<Vec<f64>> {
-    let n = p.len();
-    let mut npos = vec![vec![0.0f64; n]; d];
+) {
+    npos.fill(0.0);
     for (&v, &c) in inc.var_of.iter().zip(inc.clause_of.iter()) {
         let (v, c) = (v as usize, c as usize);
         let w = eff_w[c];
-        for (row, gr) in npos.iter_mut().zip(g.iter()) {
-            row[v] += w * gr[c];
+        let dst = &mut npos[v * d..(v + 1) * d];
+        let gc = &g[c * d..(c + 1) * d];
+        for (nx, &gx) in dst.iter_mut().zip(gc) {
+            *nx += w * gx;
         }
     }
-    let mut next = p.to_vec();
-    for (v, nv) in next.iter_mut().enumerate() {
+    for (v, (pv, nv)) in p.chunks_exact_mut(d).zip(npos.chunks_exact(d)).enumerate() {
         if wsum[v] > 0.0 {
-            for (x, row) in nv.iter_mut().zip(npos.iter()) {
-                *x = row[v] / wsum[v];
+            for (x, &nx) in pv.iter_mut().zip(nv) {
+                *x = nx / wsum[v];
             }
         }
     }
-    whiten(&mut next, d, rng);
-    next
+    whiten(p, d, rng);
 }
 
 fn effective_clause_weights(
@@ -183,21 +195,19 @@ fn effective_clause_weights(
     (eff_w, wsum)
 }
 
-/// Fresh init (`d` coordinates per point, in rng order) unless warm-started.
+/// Fresh init (`n * d` row-major coordinates, in rng order) unless warm-started.
 fn init_points(
     n: usize,
     d: usize,
     inc: &Incidence,
     init: InitMode,
-    warm: Option<&[Vec<f64>]>,
+    warm: Option<&[f64]>,
     rng: &mut Rng,
-) -> Vec<Vec<f64>> {
+) -> Vec<f64> {
     match warm {
         Some(prev) => prev.to_vec(),
         None => match init {
-            InitMode::Rand => (0..n)
-                .map(|_| (0..d).map(|_| rng.next_f64()).collect())
-                .collect(),
+            InitMode::Rand => (0..n * d).map(|_| rng.next_f64()).collect(),
             InitMode::Force1d => {
                 // The 1D FORCE pre-pass consumes rng first (the permutation), then
                 // dimensions 1.. draw uniform random. Dimension 0 is the rank scaled
@@ -207,50 +217,54 @@ fn init_points(
                 let mean = ranks.iter().sum::<f64>() / nf;
                 let var = ranks.iter().map(|r| (r - mean) * (r - mean)).sum::<f64>() / nf;
                 let std = var.sqrt().max(EPS);
-                (0..n)
-                    .map(|v| {
-                        let mut coords = vec![0.0f64; d];
-                        coords[0] = (ranks[v] - mean) / std;
-                        for coord in coords.iter_mut().skip(1) {
-                            *coord = rng.next_f64();
-                        }
-                        coords
-                    })
-                    .collect()
+                let mut coords = Vec::with_capacity(n * d);
+                for &rank in &ranks {
+                    coords.push((rank - mean) / std);
+                    for _ in 1..d {
+                        coords.push(rng.next_f64());
+                    }
+                }
+                coords
             }
         },
     }
 }
 
-/// Fill `g[axis][c]` with clause `c`'s centre of gravity along `axis`. `g` is the
-/// caller's reused `[d][nc]` scratch buffer.
-pub(super) fn clause_cogs(p: &[Vec<f64>], inc: &Incidence, g: &mut [Vec<f64>]) {
-    for row in g.iter_mut() {
-        row.iter_mut().for_each(|x| *x = 0.0);
-    }
+/// Fill `g[c * d + axis]` with clause `c`'s centre of gravity along `axis`. `g`
+/// is the caller's reused flat `[nc * d]` scratch buffer.
+pub(super) fn clause_cogs(p: &[f64], d: usize, inc: &Incidence, g: &mut [f64]) {
+    g.fill(0.0);
     for (&v, &c) in inc.var_of.iter().zip(inc.clause_of.iter()) {
         let (v, c) = (v as usize, c as usize);
-        for (row, x) in g.iter_mut().zip(p[v].iter()) {
-            row[c] += x;
+        let pv = &p[v * d..(v + 1) * d];
+        let gc = &mut g[c * d..(c + 1) * d];
+        for (gx, &px) in gc.iter_mut().zip(pv) {
+            *gx += px;
         }
     }
-    for row in g.iter_mut() {
-        for (x, &sz) in row.iter_mut().zip(inc.sizes.iter()) {
-            *x /= sz;
+    for (gc, &sz) in g.chunks_exact_mut(d).zip(inc.sizes.iter()) {
+        for gx in gc {
+            *gx /= sz;
         }
     }
 }
 
-/// Sum over clauses of the mean member-to-COG distance. `g` is a reused scratch
-/// buffer of shape `[d][nc]`.
-pub(super) fn layout_cost(p: &[Vec<f64>], inc: &Incidence, g: &mut [Vec<f64>]) -> f64 {
-    clause_cogs(p, inc, g);
-    let mut per_clause = vec![0.0f64; inc.nc];
+/// Sum over clauses of the mean member-to-COG distance from precomputed `g`.
+fn layout_cost_from_cogs(
+    p: &[f64],
+    d: usize,
+    inc: &Incidence,
+    g: &[f64],
+    per_clause: &mut [f64],
+) -> f64 {
+    per_clause.fill(0.0);
     for (&v, &c) in inc.var_of.iter().zip(inc.clause_of.iter()) {
         let (v, c) = (v as usize, c as usize);
+        let pv = &p[v * d..(v + 1) * d];
+        let gc = &g[c * d..(c + 1) * d];
         let mut dd = 0.0;
-        for (row, x) in g.iter().zip(p[v].iter()) {
-            let e = x - row[c];
+        for (&px, &gx) in pv.iter().zip(gc) {
+            let e = px - gx;
             dd += e * e;
         }
         per_clause[c] += dd.sqrt();

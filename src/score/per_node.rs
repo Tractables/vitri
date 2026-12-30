@@ -447,9 +447,9 @@ pub(super) fn clause_high_lca(
 /// is what lets `VtreeScores::compute` count both widths off ONE shared table.
 ///
 /// Accumulated via a tree difference array in one bottom-up pass: each variable
-/// with shallowest clause-LCA `l` adds `+1` at its leaf and `-1` at `l` (when
-/// `l != leaf`), then leaves are cleared to zero because a leaf has no strict
-/// descendants crossing out of it.
+/// with shallowest clause-LCA `l` strictly above its leaf adds `+1` at its leaf
+/// and `-1` at `l`, then leaves are cleared to zero because a leaf has no
+/// strict descendants crossing out of it.
 pub(super) fn context_width_from_high_lca(
     vtree: &Vtree,
     high_lca: &[Option<VtreeIdx>],
@@ -465,10 +465,11 @@ pub(super) fn context_width_from_high_lca(
         }
         if let Some(l) = lca {
             let leaf = vtree.leaf_of(VarId::from_idx(vi));
-            ctx[leaf.idx()] = ctx[leaf.idx()].wrapping_add(1);
-            if l != leaf {
-                ctx[l.idx()] = ctx[l.idx()].wrapping_sub(1);
+            if l == leaf {
+                continue;
             }
+            ctx[leaf.idx()] = ctx[leaf.idx()].wrapping_add(1);
+            ctx[l.idx()] = ctx[l.idx()].wrapping_sub(1);
             any = true;
         }
     }
@@ -1037,4 +1038,16 @@ pub(super) fn max_from_counts(clause_at: &[u32]) -> u32 {
 /// spelled-out computation cannot drift apart.
 pub(super) fn stddev_from_counts(clause_at: &[u32]) -> f64 {
     load_stats(clause_at, |_| true).stddev
+}
+
+impl FormulaIndex {
+    /// Cached deduplicated primal-neighbour CSR `(starts, neighbors)` when the
+    /// formula stayed within [`PRIMAL_EDGE_CAP`], or `None` when it fell back
+    /// to clause occurrences.
+    pub(super) fn primal_csr(&self) -> Option<(&[u32], &[u32])> {
+        match &self.outside {
+            OutsideIndex::Primal { starts, neighbors } => Some((starts, neighbors)),
+            OutsideIndex::Occurrences { .. } => None,
+        }
+    }
 }

@@ -241,7 +241,8 @@ fn run_dve(
     );
     let elapsed_ms = dve.elapsed_ms;
     let total_elim = dve.total_eliminated();
-    let meaningful = total_elim >= DVE_KEEP_MIN_VARS
+    let meaningful = dve.formula.is_refuted()
+        || total_elim >= DVE_KEEP_MIN_VARS
         || total_elim as f64 / dve_input.num_vars().max(1) as f64 >= DVE_KEEP_MIN_FRACTION;
 
     if !meaningful {

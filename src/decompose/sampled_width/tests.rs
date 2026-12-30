@@ -4,6 +4,42 @@ use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
 use super::*;
+use crate::cnf::{Clause, Literal};
+
+fn formula_of(n: usize, clauses: &[Vec<i32>]) -> CnfFormula {
+    CnfFormula::from_parts(
+        n as u32,
+        clauses
+            .iter()
+            .map(|c| Clause::new(c.iter().copied().map(Literal::from).collect()))
+            .collect(),
+    )
+}
+
+fn matrix_of(n: usize, draw: &[Vec<bool>]) -> ModelMatrix {
+    let mut mat = ModelMatrix::new(n);
+    for row in draw {
+        mat.push(row.iter().copied());
+    }
+    mat
+}
+
+fn distinct_rows(x: &[Vec<bool>]) -> Vec<Vec<bool>> {
+    let mut seen = rustc_hash::FxHashSet::default();
+    x.iter()
+        .filter(|m| seen.insert(m.as_slice()))
+        .cloned()
+        .collect()
+}
+
+fn satisfied_by(list: &ClauseList, model: &[bool]) -> bool {
+    (0..list.len()).all(|c| {
+        (list.start[c]..list.start[c + 1]).any(|o| {
+            let l = list.lit[o];
+            model[(l >> 1) as usize] == ((l & 1) != 0)
+        })
+    })
+}
 
 /// The width straight from its definition: the full k-by-k matrix, each
 /// entry by evaluating the CNF on the joined assignment.
@@ -107,15 +143,15 @@ fn widths_match_the_definition() {
         let draw: Vec<Vec<bool>> = (0..size)
             .map(|_| (0..n).map(|_| rng.random_bool(0.5)).collect())
             .collect();
-        let list = ClauseList::new(&clauses);
-        let sample = ModelSample::new(n, &list, draw.clone());
+        let list = ClauseList::new(&formula_of(n, &clauses));
+        let sample = ModelSample::new(&list, &matrix_of(n, &draw));
         // The same preparation, spelled out, for the brute force.
         let mut x = draw;
         let d = distinct_rows(&x);
         if d.len() * 2 < x.len() {
             x = d;
         }
-        x.retain(|m| list.satisfied_by(m));
+        x.retain(|m| satisfied_by(&list, m));
         let d = distinct_rows(&x);
         let exact = !x.is_empty() && d.len() * 2 < x.len();
         if exact {
@@ -219,14 +255,14 @@ fn groups_and_rows_match_the_plain_build() {
         let n = rng.random_range(20..=80);
         let m = rng.random_range(50..=400);
         let clauses = random_cnf(&mut rng, n, m);
-        let list = ClauseList::new(&clauses);
+        let list = ClauseList::new(&formula_of(n, &clauses));
         // Assignments rather than models: groups and rows are defined for any
         // sample.
         let size = rng.random_range(1..=300);
         let draw: Vec<Vec<bool>> = (0..size)
             .map(|_| (0..n).map(|_| rng.random_bool(0.5)).collect())
             .collect();
-        let sample = ModelSample::new(n, &ClauseList::new(&[]), draw);
+        let sample = ModelSample::new(&ClauseList::new(&formula_of(n, &[])), &matrix_of(n, &draw));
         let mut gauge = Gauge::new(&list, &sample);
         for _ in 0..4 {
             let inside: Vec<bool> = (0..n).map(|_| rng.random_bool(0.5)).collect();
@@ -341,7 +377,7 @@ fn interval_matrix_and_widths_match_reference_bit_for_bit() {
             clauses.push(vec![1, -1, 3]);
             clauses.push(vec![2]);
         }
-        let list = ClauseList::new(&clauses);
+        let list = ClauseList::new(&formula_of(n, &clauses));
         // Force variable 0 true in every sampled assignment on half the cases
         // so dead clauses (all-zero falses) are also exercised.
         let fix_var0 = n > 0 && draw_size % 2 == 0;
@@ -354,8 +390,8 @@ fn interval_matrix_and_widths_match_reference_bit_for_bit() {
             .collect();
         // Use an empty filter clause list so medium CNFs keep the full draw size
         // while small CNFs also get checked against brute force below.
-        let filter = ClauseList::new(&[]);
-        let sample = ModelSample::new(n, &filter, draw.clone());
+        let filter = ClauseList::new(&formula_of(n, &[]));
+        let sample = ModelSample::new(&filter, &matrix_of(n, &draw));
         let mut fast = Widths::new(&list, &sample);
         let mut reference = Widths::new(&list, &sample);
 
@@ -439,14 +475,14 @@ fn interval_matrix_and_widths_match_reference_bit_for_bit() {
         // on a real model sample (where non-crossing clauses always hold).
         if n > 0 && n <= 12 && draw_size <= 80 {
             let small_clauses = random_cnf(&mut rng, n, n);
-            let small_list = ClauseList::new(&small_clauses);
-            let real_sample = ModelSample::new(n, &small_list, draw.clone());
+            let small_list = ClauseList::new(&formula_of(n, &small_clauses));
+            let real_sample = ModelSample::new(&small_list, &matrix_of(n, &draw));
             let mut x = draw;
             let d = distinct_rows(&x);
             if d.len() * 2 < x.len() {
                 x = d;
             }
-            x.retain(|m| small_list.satisfied_by(m));
+            x.retain(|m| satisfied_by(&small_list, m));
             let d = distinct_rows(&x);
             let exact = !x.is_empty() && d.len() * 2 < x.len();
             if exact {

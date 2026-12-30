@@ -77,11 +77,14 @@ mod ffi {
         pub(super) fn cadical_shim_val(s: *mut Solver, lit: c_int) -> c_int;
         pub(super) fn cadical_shim_fixed(s: *mut Solver, lit: c_int) -> c_int;
         pub(super) fn cadical_shim_flippable(s: *mut Solver, lit: c_int) -> bool;
+        pub(super) fn cadical_shim_is_satisfied(s: *mut Solver) -> bool;
+        pub(super) fn cadical_shim_is_ready(s: *mut Solver) -> bool;
         pub(super) fn cadical_shim_phase(s: *mut Solver, lit: c_int);
         pub(super) fn cadical_shim_unphase(s: *mut Solver, lit: c_int);
         pub(super) fn cadical_shim_propagate(s: *mut Solver) -> c_int;
         pub(super) fn cadical_shim_freeze(s: *mut Solver, lit: c_int);
         pub(super) fn cadical_shim_melt(s: *mut Solver, lit: c_int);
+        pub(super) fn cadical_shim_frozen(s: *mut Solver, lit: c_int) -> bool;
         pub(super) fn cadical_shim_reserve(s: *mut Solver, min_max_var: c_int);
         pub(super) fn cadical_shim_limit(s: *mut Solver, name: *const c_char, val: c_int) -> bool;
         pub(super) fn cadical_shim_set_option(
@@ -277,6 +280,20 @@ pub(super) fn note_solver_unavailable(stage: &str, consequence: &str) {
     diag!("[{stage}] no CaDiCaL solver — {consequence}");
 }
 
+fn assert_clause_lit(method: &str, lit: i32) {
+    assert!(
+        lit != i32::MIN,
+        "CaDiCal::{method}: literal cannot be i32::MIN",
+    );
+}
+
+fn assert_nonzero_lit(method: &str, lit: i32) {
+    assert!(
+        lit != 0 && lit != i32::MIN,
+        "CaDiCal::{method}: literal must be non-zero and not i32::MIN, got {lit}",
+    );
+}
+
 impl CaDiCal {
     /// A fresh solver, or `None` when the shim could not allocate one.
     ///
@@ -311,9 +328,29 @@ impl CaDiCal {
         }
     }
 
+    fn is_satisfied(&self) -> bool {
+        // SAFETY: live handle (§ Safety). Read-only state query.
+        unsafe { ffi::cadical_shim_is_satisfied(self.handle) }
+    }
+
+    fn is_ready(&self) -> bool {
+        // SAFETY: live handle (§ Safety). Read-only state query.
+        unsafe { ffi::cadical_shim_is_ready(self.handle) }
+    }
+
+    fn is_frozen(&self, lit: i32) -> bool {
+        // SAFETY: live handle (§ Safety); callers verify `lit` is non-zero and not `i32::MIN`.
+        unsafe { ffi::cadical_shim_frozen(self.handle, lit) }
+    }
+
     /// Add a literal to the current clause; `0` closes it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `lit == i32::MIN`.
     pub fn add(&mut self, lit: i32) {
-        // SAFETY: live handle (§ Safety); the shim appends the literal to the clause it is building.
+        assert_clause_lit("add", lit);
+        // SAFETY: live handle (§ Safety); `lit != i32::MIN` satisfies CaDiCaL's contract.
         unsafe { ffi::cadical_shim_add(self.handle, lit) }
     }
 
@@ -333,16 +370,26 @@ impl CaDiCal {
     }
 
     /// Assume `lit` true for the next [`solve`](Self::solve) only.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `lit` is `0` or `i32::MIN`.
     pub fn assume(&mut self, lit: i32) {
-        // SAFETY: live handle (§ Safety); the assumption is stored by value.
+        assert_nonzero_lit("assume", lit);
+        // SAFETY: live handle (§ Safety); `lit` is non-zero and not `i32::MIN`.
         unsafe { ffi::cadical_shim_assume(self.handle, lit) }
     }
 
     /// Add a literal to the constraint clause for the next
     /// [`solve`](Self::solve); `0` closes it. Unlike an assumption the
     /// constraint is a clause, so it holds if any of its literals does.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `lit == i32::MIN`.
     pub fn constrain(&mut self, lit: i32) {
-        // SAFETY: live handle (§ Safety); the constraint literal is stored by value.
+        assert_clause_lit("constrain", lit);
+        // SAFETY: live handle (§ Safety); `lit != i32::MIN` satisfies CaDiCaL's contract.
         unsafe { ffi::cadical_shim_constrain(self.handle, lit) }
     }
 
@@ -351,8 +398,16 @@ impl CaDiCal {
     /// A search stopped by an attached terminator, or by a
     /// [`limit`](Self::limit) it reached, answers [`Status::Unknown`]; the
     /// terminator is honoured strictly.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an open clause or constraint has not been closed with `0`.
     pub fn solve(&mut self) -> Status {
-        // SAFETY: live handle (§ Safety); the search runs on the solver's own state.
+        assert!(
+            self.is_ready(),
+            "CaDiCal::solve requires all open clauses and constraints to be closed with 0",
+        );
+        // SAFETY: live handle (§ Safety); solver state is ready.
         let status = Status::from_raw(unsafe { ffi::cadical_shim_solve(self.handle) });
         self.resume_terminator_panic();
         status
@@ -364,8 +419,21 @@ impl CaDiCal {
     /// An attached terminator is polled between rounds and phases rather than
     /// continuously, so a budget bounds this closely enough to stop a runaway
     /// pass but not to the millisecond.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rounds < 0` or an open clause or constraint has not been
+    /// closed with `0`.
     pub fn simplify(&mut self, rounds: i32) -> Status {
-        // SAFETY: live handle (§ Safety); inprocessing runs on the solver's own state.
+        assert!(
+            rounds >= 0,
+            "CaDiCal::simplify: rounds must be non-negative, got {rounds}",
+        );
+        assert!(
+            self.is_ready(),
+            "CaDiCal::simplify requires all open clauses and constraints to be closed with 0",
+        );
+        // SAFETY: live handle (§ Safety); `rounds >= 0` and solver state is ready.
         let status = Status::from_raw(unsafe { ffi::cadical_shim_simplify(self.handle, rounds) });
         self.resume_terminator_panic();
         status
@@ -373,21 +441,46 @@ impl CaDiCal {
 
     /// The value of `lit` in the model of the last satisfiable solve:
     /// positive for true, negative for false.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `lit` is `0` or `i32::MIN`, or if the solver is not in a
+    /// satisfied state.
     pub fn val(&mut self, lit: i32) -> i32 {
-        // SAFETY: live handle (§ Safety); the getter reads the last model.
+        assert_nonzero_lit("val", lit);
+        assert!(
+            self.is_satisfied(),
+            "CaDiCal::val requires a satisfied solver state",
+        );
+        // SAFETY: live handle (§ Safety); `lit` is valid and the solver is satisfied.
         unsafe { ffi::cadical_shim_val(self.handle, lit) }
     }
 
     /// Whether `lit` is fixed at the root: `1` true, `-1` false, `0` neither.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `lit` is `0` or `i32::MIN`.
     pub fn fixed(&mut self, lit: i32) -> i32 {
-        // SAFETY: live handle (§ Safety); the getter reads the root assignment.
+        assert_nonzero_lit("fixed", lit);
+        // SAFETY: live handle (§ Safety); `lit` is non-zero and not `i32::MIN`.
         unsafe { ffi::cadical_shim_fixed(self.handle, lit) }
     }
 
     /// Whether `lit`'s value in the current model can be flipped and still
     /// satisfy every clause.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `lit` is `0` or `i32::MIN`, or if the solver is not in a
+    /// satisfied state.
     pub fn flippable(&mut self, lit: i32) -> bool {
-        // SAFETY: live handle (§ Safety); the getter reads the last model.
+        assert_nonzero_lit("flippable", lit);
+        assert!(
+            self.is_satisfied(),
+            "CaDiCal::flippable requires a satisfied solver state",
+        );
+        // SAFETY: live handle (§ Safety); `lit` is valid and the solver is satisfied.
         unsafe { ffi::cadical_shim_flippable(self.handle, lit) }
     }
 
@@ -395,14 +488,24 @@ impl CaDiCal {
     ///
     /// This changes search order only; it does not add an assumption or alter
     /// the formula. Passing the opposite literal replaces the preference.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `lit` is `0` or `i32::MIN`.
     pub fn phase(&mut self, lit: i32) {
-        // SAFETY: live handle (§ Safety); the shim records a decision preference.
+        assert_nonzero_lit("phase", lit);
+        // SAFETY: live handle (§ Safety); `lit` is non-zero and not `i32::MIN`.
         unsafe { ffi::cadical_shim_phase(self.handle, lit) }
     }
 
     /// Drop the preference [`phase`](Self::phase) set for `lit`'s variable.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `lit` is `0` or `i32::MIN`.
     pub fn unphase(&mut self, lit: i32) {
-        // SAFETY: live handle (§ Safety); the shim clears a decision preference.
+        assert_nonzero_lit("unphase", lit);
+        // SAFETY: live handle (§ Safety); `lit` is non-zero and not `i32::MIN`.
         unsafe { ffi::cadical_shim_unphase(self.handle, lit) }
     }
 
@@ -421,17 +524,31 @@ impl CaDiCal {
     /// Frozen variables are never BVE/BCE-eliminated, which is what preserves
     /// the model count across preprocessing. A caller that will ask about a
     /// variable after [`simplify`](Self::simplify) freezes it first.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `lit` is `0` or `i32::MIN`.
     pub fn freeze(&mut self, lit: i32) {
-        // SAFETY: live handle (§ Safety); the shim marks the variable.
+        assert_nonzero_lit("freeze", lit);
+        // SAFETY: live handle (§ Safety); `lit` is non-zero and not `i32::MIN`.
         unsafe { ffi::cadical_shim_freeze(self.handle, lit) }
     }
 
     /// Undo one [`freeze`](Self::freeze) of `lit`'s variable; CaDiCaL counts
     /// freezes, and the variable is eliminable again once every freeze is
     /// undone.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `lit` is `0` or `i32::MIN`, or if `lit`'s variable is not
+    /// currently frozen.
     pub fn melt(&mut self, lit: i32) {
-        // SAFETY: live handle (§ Safety); the shim decrements the variable's
-        // freeze count, which a matching `freeze` raised.
+        assert_nonzero_lit("melt", lit);
+        assert!(
+            self.is_frozen(lit),
+            "CaDiCal::melt requires a frozen literal, got {lit}",
+        );
+        // SAFETY: live handle (§ Safety); `lit` is valid and currently frozen.
         unsafe { ffi::cadical_shim_melt(self.handle, lit) }
     }
 
@@ -508,7 +625,9 @@ impl CaDiCal {
     }
 
     /// The solver's current activity score for `lit`'s variable — a property of
-    /// the variable, so the two literals over it read the same.
+    /// the variable, so the two literals over it read the same. Returns `0.0`
+    /// for `0`, `i32::MIN`, unseen variables, and variables eliminated from the
+    /// internal solver.
     ///
     /// Meaningful only after a search that accumulated some: on an untouched
     /// solver every variable reads the same initial value. So does one whose

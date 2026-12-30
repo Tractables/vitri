@@ -328,3 +328,172 @@ fn melt_undoes_freeze_one_count_at_a_time_until_the_variable_can_be_eliminated()
         "melted variable 1 still appears in traversed clauses: {after:?}",
     );
 }
+
+#[test]
+fn score_of_returns_zero_for_invalid_unseen_and_eliminated_variables() {
+    let solver = CaDiCal::new().expect("a solver");
+    assert_eq!(solver.score_of(0), 0.0);
+    assert_eq!(solver.score_of(i32::MIN), 0.0);
+    assert_eq!(solver.score_of(1), 0.0);
+    assert_eq!(solver.score_of(-1), 0.0);
+    assert_eq!(solver.score_of(10_000), 0.0);
+
+    // Force compaction after eliminating low-numbered variables so external
+    // variable ids exceed the compacted internal `stab` table and remap via `e2i`.
+    let mut compacted = CaDiCal::new().expect("a solver");
+    assert!(compacted.set_option(c"compact", 1));
+    assert!(compacted.set_option(c"compactint", 1));
+    assert!(compacted.set_option(c"compactlim", 0));
+    assert!(compacted.set_option(c"compactmin", 1));
+
+    // Variables 1..=60 are pure/eliminable; shift a pigeonhole core above them.
+    let offset = 60;
+    for v in 1..=offset {
+        compacted.add(v);
+        compacted.add(v + 1);
+        compacted.add(0);
+    }
+    let (pigeons, holes) = (8, 7);
+    let var = |i: i32, h: i32| offset + i * holes + h + 1;
+    for i in 0..pigeons {
+        for h in 0..holes {
+            compacted.add(var(i, h));
+        }
+        compacted.add(0);
+    }
+    for h in 0..holes {
+        for i in 0..pigeons {
+            for j in (i + 1)..pigeons {
+                compacted.add(-var(i, h));
+                compacted.add(-var(j, h));
+                compacted.add(0);
+            }
+        }
+    }
+    for v in (offset + 1)..=(offset + pigeons * holes) {
+        compacted.freeze(v);
+    }
+    compacted.simplify(3);
+    search_a_little(&mut compacted, 3000);
+
+    // Eliminated low external ids must read 0.0, not a remapped pigeonhole var's score.
+    for v in 1..=offset {
+        assert_eq!(
+            compacted.score_of(v),
+            0.0,
+            "eliminated variable {v} must score 0.0 after compaction",
+        );
+        assert_eq!(compacted.score_of(-v), 0.0);
+    }
+    // High external ids must read through `e2i` without out-of-bounds access,
+    // and both polarities must agree.
+    let mut max_live = 0.0f64;
+    for v in (offset + 1)..=(offset + pigeons * holes) {
+        let pos = compacted.score_of(v);
+        let neg = compacted.score_of(-v);
+        assert_eq!(pos, neg, "polarities of variable {v} must share one score");
+        assert!(pos.is_finite() && pos >= 0.0);
+        max_live = max_live.max(pos);
+    }
+    assert!(
+        max_live > 0.0,
+        "at least one live compacted variable should gain VSIDS activity",
+    );
+    assert_eq!(compacted.score_of(offset + pigeons * holes + 500), 0.0);
+}
+
+#[test]
+#[should_panic(expected = "i32::MIN")]
+fn add_panics_on_i32_min() {
+    let mut solver = CaDiCal::new().expect("a solver");
+    solver.add(i32::MIN);
+}
+
+#[test]
+#[should_panic(expected = "satisfied")]
+fn val_panics_before_a_satisfiable_solve() {
+    let mut solver = CaDiCal::new().expect("a solver");
+    solver.add(1);
+    solver.add(0);
+    let _ = solver.val(1);
+}
+
+#[test]
+#[should_panic(expected = "satisfied")]
+fn flippable_panics_before_a_satisfiable_solve() {
+    let mut solver = CaDiCal::new().expect("a solver");
+    solver.add(1);
+    solver.add(0);
+    let _ = solver.flippable(1);
+}
+
+#[test]
+#[should_panic(expected = "frozen")]
+fn melt_panics_on_an_unfrozen_literal() {
+    let mut solver = CaDiCal::new().expect("a solver");
+    solver.add(1);
+    solver.add(0);
+    solver.melt(1);
+}
+
+#[test]
+fn literal_preconditions_panic_on_zero_and_i32_min() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let expect_panic = |label: &str, f: Box<dyn FnOnce(&mut CaDiCal)>| {
+        let mut solver = CaDiCal::new().expect("a solver");
+        solver.add(1);
+        solver.add(0);
+        assert_eq!(solver.solve(), Status::Satisfiable);
+        solver.freeze(1);
+        let res = catch_unwind(AssertUnwindSafe(|| f(&mut solver)));
+        assert!(
+            res.is_err(),
+            "{label} must panic instead of reaching C++ UB"
+        );
+    };
+
+    expect_panic("add(i32::MIN)", Box::new(|s| s.add(i32::MIN)));
+    expect_panic("constrain(i32::MIN)", Box::new(|s| s.constrain(i32::MIN)));
+    for bad in [0, i32::MIN] {
+        expect_panic(&format!("assume({bad})"), Box::new(move |s| s.assume(bad)));
+        expect_panic(
+            &format!("val({bad})"),
+            Box::new(move |s| {
+                let _ = s.val(bad);
+            }),
+        );
+        expect_panic(
+            &format!("fixed({bad})"),
+            Box::new(move |s| {
+                let _ = s.fixed(bad);
+            }),
+        );
+        expect_panic(
+            &format!("flippable({bad})"),
+            Box::new(move |s| {
+                let _ = s.flippable(bad);
+            }),
+        );
+        expect_panic(&format!("phase({bad})"), Box::new(move |s| s.phase(bad)));
+        expect_panic(
+            &format!("unphase({bad})"),
+            Box::new(move |s| s.unphase(bad)),
+        );
+        expect_panic(&format!("freeze({bad})"), Box::new(move |s| s.freeze(bad)));
+        expect_panic(&format!("melt({bad})"), Box::new(move |s| s.melt(bad)));
+    }
+    expect_panic(
+        "simplify(-1)",
+        Box::new(|s| {
+            let _ = s.simplify(-1);
+        }),
+    );
+    expect_panic(
+        "solve with unclosed clause",
+        Box::new(|s| {
+            s.add(1);
+            let _ = s.solve();
+        }),
+    );
+}

@@ -29,9 +29,12 @@ export function zipStore(entries, date = new Date()) {
     const bytes = typeof data === "string" ? encoder.encode(data) : data;
     return { name: encoder.encode(name), bytes, crc: crc32(bytes) };
   });
-  if (files.length > 0xffff) throw new Error("more files than a zip without Zip64 holds");
+  if (files.length >= 0xffff) throw new Error("more files than a zip without Zip64 holds");
   let size = 22;
-  for (const file of files) size += 30 + file.name.length + file.bytes.length + 46 + file.name.length;
+  for (const file of files) {
+    if (file.name.length > 0xffff) throw new Error("a file name is longer than a zip header holds");
+    size += 30 + file.name.length + file.bytes.length + 46 + file.name.length;
+  }
   if (size > 0xffffffff) throw new Error("the bundle is larger than a zip without Zip64 holds");
 
   const out = new Uint8Array(size);

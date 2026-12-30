@@ -356,26 +356,56 @@ impl CutTables {
     /// construction meter one unit per variable read and per row word written
     /// or combined: a deterministic budget pays for it as it pays for a graph
     /// kernel's touches.
+    #[allow(clippy::too_many_arguments)]
     fn fill_cut(
         &mut self,
         vtree: &Vtree,
         formula: &CnfFormula,
-        layout: &Layout,
         subtree_leaves: &[u32],
         cross: &[u32],
+        high_lca: &[Option<VtreeIdx>],
+        index: Option<&FormulaIndex>,
     ) {
-        let (entry, exit) = layout.intervals();
         let space = (formula.num_vars() as usize).max(vtree.num_vars() as usize);
         if space == 0 {
             return;
         }
-        let (leaves, adjacency) = primal_position_graph(vtree, formula, entry, space);
-        // Only a variable that shares a clause can have an edge across a cut,
-        // so the rows are read from these positions alone.
-        let linked: Vec<u32> = (0..leaves.len() as u32)
-            .filter(|&at| !adjacency[at as usize].is_empty())
-            .collect();
+        let nn = vtree.num_nodes();
+        // Left-to-right leaf position of every subtree's leftmost leaf. Because
+        // `subtree_geometry` visits left before right, node `t`'s leaves occupy
+        // `[first_leaf[t], first_leaf[t] + subtree_leaves[t])` in tree order.
+        let mut first_leaf = vec![0u32; nn];
+        for (node, left, right) in vtree.internal_bottomup().rev() {
+            let lo = first_leaf[node.idx()];
+            first_leaf[left.idx()] = lo;
+            first_leaf[right.idx()] = lo + subtree_leaves[left.idx()];
+        }
+        let (adj_starts, adj_data) =
+            primal_position_graph(vtree, formula, &first_leaf, space, index);
 
+        // Per-node count of linked leaves (variables with >= 1 primal edge) so
+        // the deterministic meter charge matches the full-subtree scan exactly.
+        let mut linked_count = vec![0u32; nn];
+        // For each leaf, its position if its variable crosses above the leaf,
+        // else `u32::MAX`; `high_lca_of_pos[pos]` holds the shallowest clause
+        // LCA node index where that variable stops crossing.
+        let mut leaf_crossing = vec![u32::MAX; nn];
+        let mut high_lca_of_pos = vec![u32::MAX; vtree.num_leaves() as usize];
+        for (leaf, var) in vtree.leaf_bottomup() {
+            let li = leaf.idx();
+            let pos = first_leaf[li];
+            linked_count[li] = u32::from(adj_starts[pos as usize] != adj_starts[pos as usize + 1]);
+            if let Some(h) = high_lca[var.idx()]
+                && h != leaf
+            {
+                leaf_crossing[li] = pos;
+                high_lca_of_pos[pos as usize] = h.0;
+            }
+        }
+
+        // Bottom-up active crossing leaf positions per internal node, kept in
+        // exact left-to-right leaf order and consumed by each node's parent.
+        let mut active: Vec<Vec<u32>> = vec![Vec::new(); nn];
         let mut rows: FxHashSet<(&[u32], &[u32])> = FxHashSet::default();
         let mut columns: FxHashMap<&[u32], u32> = FxHashMap::default();
         let mut reached: Vec<u32> = Vec::new();
@@ -384,32 +414,60 @@ impl CutTables {
         let mut column = vec![u32::MAX; space];
         let mut scratch = RankScratch::default();
         let mut read: u64 = 0;
-        for (node, _left, _right) in vtree.internal_bottomup() {
+        for (node, left, right) in vtree.internal_bottomup() {
+            let t = node.idx();
+            let l = left.idx();
+            let r = right.idx();
+            linked_count[t] = linked_count[l] + linked_count[r];
             if node == vtree.root() {
                 continue;
             }
-            let t = node.idx();
             self.below[t] = subtree_leaves[t];
             self.has_cut[t] = true;
             // An edge across the cut is a clause with a variable on each side,
             // so a node no clause crosses has no row, no column and rank zero.
             if cross[t] == 0 {
+                let _ = std::mem::take(&mut active[l]);
+                let _ = std::mem::take(&mut active[r]);
                 continue;
             }
-            // `entry`/`exit` number every node of the subtree, not its leaves,
-            // so the positions inside come from where its interval falls in
-            // the leaf order.
-            let (lo, hi) = (entry[t], exit[t]);
-            let first = leaves.partition_point(|&(at, _)| at < lo) as u32;
-            let last = leaves.partition_point(|&(at, _)| at < hi) as u32;
-            let inside = &linked
-                [linked.partition_point(|&at| at < first)..linked.partition_point(|&at| at < last)];
-            // Only a variable with an edge across the cut has a row or a column,
-            // so each node is read from the variables inside it and from the
-            // outside neighbours those reach, rather than from the whole space:
-            // an edge is looked at once per node it crosses, which is the tree's
-            // depth times the graph's size, where the whole space at every node
-            // is the tree's size times it.
+
+            let t_u32 = t as u32;
+            let mut cur = if vtree.node(left).is_leaf() {
+                let p = leaf_crossing[l];
+                if p != u32::MAX && high_lca_of_pos[p as usize] != t_u32 {
+                    vec![p]
+                } else {
+                    Vec::new()
+                }
+            } else {
+                let mut v = std::mem::take(&mut active[l]);
+                v.retain(|&p| high_lca_of_pos[p as usize] != t_u32);
+                v
+            };
+            if vtree.node(right).is_leaf() {
+                let p = leaf_crossing[r];
+                if p != u32::MAX && high_lca_of_pos[p as usize] != t_u32 {
+                    cur.push(p);
+                }
+            } else {
+                let mut rv = std::mem::take(&mut active[r]);
+                if cur.is_empty() {
+                    rv.retain(|&p| high_lca_of_pos[p as usize] != t_u32);
+                    cur = rv;
+                } else {
+                    cur.extend(
+                        rv.into_iter()
+                            .filter(|&p| high_lca_of_pos[p as usize] != t_u32),
+                    );
+                }
+            }
+
+            let first = first_leaf[t];
+            let last = first + subtree_leaves[t];
+            // A variable inside `t` has an edge outside `[first, last)` iff its
+            // shallowest clause LCA lies strictly above `t`, so `cur` visits
+            // the exact crossing variables in left-to-right leaf order.
             //
             // A row is the part of a list below the node's run and the part above
             // it. Every entry of the first part is below every entry of the
@@ -417,8 +475,9 @@ impl CutTables {
             // and the pair stands for the row without copying it.
             rows.clear();
             reached.clear();
-            for &v in inside {
-                let neighbours = adjacency[v as usize].as_slice();
+            for &v in &cur {
+                let vi = v as usize;
+                let neighbours = &adj_data[adj_starts[vi] as usize..adj_starts[vi + 1] as usize];
                 let (from, to) = cut_interval_run(neighbours, first, last);
                 let row = (&neighbours[..from], &neighbours[to..]);
                 if row.0.is_empty() && row.1.is_empty() {
@@ -435,16 +494,18 @@ impl CutTables {
                     }
                 }
             }
+            active[t] = cur;
             // Outside neighbours with the same inside neighbourhood are equal
             // columns of the adjacency, and the rank counts each such class
             // once, so the elimination runs over the classes rather than over
             // the whole variable space.
             columns.clear();
             for &u in &reached {
-                let neighbours = adjacency[u as usize].as_slice();
+                let ui = u as usize;
+                let neighbours = &adj_data[adj_starts[ui] as usize..adj_starts[ui + 1] as usize];
                 let (from, to) = cut_interval_run(neighbours, first, last);
                 let next = columns.len() as u32;
-                column[u as usize] = *columns.entry(&neighbours[from..to]).or_insert(next);
+                column[ui] = *columns.entry(&neighbours[from..to]).or_insert(next);
             }
             self.twin_in[t] = rows.len() as u32;
             self.twin_out[t] = columns.len() as u32;
@@ -456,50 +517,74 @@ impl CutTables {
             for &u in &reached {
                 column[u as usize] = u32::MAX;
             }
-            read += (inside.len() + reached.len()) as u64;
+            read += (linked_count[t] as usize + reached.len()) as u64;
         }
         crate::decompose::meter::charge(read + scratch.words);
     }
 }
 
 /// The run of a sorted list that falls in `[first, last)`.
+#[inline]
 fn cut_interval_run(neighbours: &[u32], first: u32, last: u32) -> (usize, usize) {
-    (
-        neighbours.partition_point(|&n| n < first),
-        neighbours.partition_point(|&n| n < last),
-    )
+    let from = neighbours.partition_point(|&n| n < first);
+    let to = from + neighbours[from..].partition_point(|&n| n < last);
+    (from, to)
 }
 
 fn primal_position_graph(
     vtree: &Vtree,
     formula: &CnfFormula,
-    entry: &[u32],
+    first_leaf: &[u32],
     space: usize,
-) -> (Vec<(u32, u32)>, Vec<Vec<u32>>) {
-    // The leaves in tree order, so the variables inside a node are one
-    // range of this list: the node's interval is contiguous in the
-    // numbering, and a leaf's own place is the only node in its subtree.
-    let mut leaves: Vec<(u32, u32)> = vtree
-        .leaf_bottomup()
-        .map(|(leaf, var)| (entry[leaf.idx()], var.idx() as u32))
-        .collect();
-    leaves.sort_unstable();
-    // Each variable is renamed to its position in that list, and a
+    index: Option<&FormulaIndex>,
+) -> (Vec<u32>, Vec<u32>) {
+    // Each variable is renamed to its left-to-right leaf position, and a
     // declared variable the tree has no leaf for to a position past every
     // leaf, so it stays outside every node. Renaming the variables one to
     // one changes no count of distinct sets and, being a reordering of the
     // columns, no rank.
     let mut position = vec![u32::MAX; space];
-    for (at, &(_, var)) in leaves.iter().enumerate() {
-        position[var as usize] = at as u32;
+    for (leaf, var) in vtree.leaf_bottomup() {
+        position[var.idx()] = first_leaf[leaf.idx()];
     }
     let unplaced = position.iter_mut().filter(|slot| **slot == u32::MAX);
-    for (next, slot) in (leaves.len() as u32..).zip(unplaced) {
+    for (next, slot) in (vtree.num_leaves()..).zip(unplaced) {
         *slot = next;
     }
-    // The primal graph as sorted neighbour lists over positions. Sorted,
-    // so the neighbours inside a node are one run of each list, found by
-    // two searches, and the ones outside are what lies either side of it.
+    // The primal graph as sorted neighbour lists over positions in flat CSR.
+    // Sorted, so the neighbours inside a node are one run of each slice, found
+    // by two searches, and the ones outside are what lies either side of it.
+    if let Some((p_starts, p_neighbors)) = index.and_then(FormulaIndex::primal_csr) {
+        let var_limit = p_starts.len().saturating_sub(1);
+        let mut adj_starts = vec![0u32; space + 1];
+        for v in 0..var_limit {
+            let deg = p_starts[v + 1] - p_starts[v];
+            if deg > 0 {
+                adj_starts[position[v] as usize + 1] = deg;
+            }
+        }
+        let mut sum = 0u32;
+        for slot in &mut adj_starts {
+            sum += *slot;
+            *slot = sum;
+        }
+        let mut adj_data = vec![0u32; sum as usize];
+        for v in 0..var_limit {
+            let s = p_starts[v] as usize;
+            let e = p_starts[v + 1] as usize;
+            if s == e {
+                continue;
+            }
+            let pv = position[v] as usize;
+            let dst = &mut adj_data[adj_starts[pv] as usize..adj_starts[pv + 1] as usize];
+            for (slot, &u) in dst.iter_mut().zip(&p_neighbors[s..e]) {
+                *slot = position[u as usize];
+            }
+            dst.sort_unstable();
+        }
+        return (adj_starts, adj_data);
+    }
+
     let mut adjacency: Vec<Vec<u32>> = vec![Vec::new(); space];
     let mut clause_vars: Vec<u32> = Vec::new();
     for clause in formula.clauses() {
@@ -515,11 +600,20 @@ fn primal_position_graph(
             }
         }
     }
+    let mut adj_starts = Vec::with_capacity(space + 1);
+    adj_starts.push(0u32);
+    let mut total = 0usize;
     for neighbours in adjacency.iter_mut() {
         neighbours.sort_unstable();
         neighbours.dedup();
+        total += neighbours.len();
+        adj_starts.push(total as u32);
     }
-    (leaves, adjacency)
+    let mut adj_data = Vec::with_capacity(total);
+    for neighbours in adjacency {
+        adj_data.extend_from_slice(&neighbours);
+    }
+    (adj_starts, adj_data)
 }
 
 /// The working space the rank pass reuses from node to node: one basis vector
@@ -572,28 +666,46 @@ impl RankScratch {
             row.clear();
             row.resize(words, 0);
             *work += words as u64;
+            let mut max_word = 0usize;
+            let mut any_bit = false;
             for v in members {
-                row[v as usize / 64] |= 1 << (v as usize % 64);
+                let w = v as usize / 64;
+                row[w] |= 1 << (v as usize % 64);
+                if w > max_word {
+                    max_word = w;
+                }
+                any_bit = true;
             }
-            while let Some(pivot) = leading_bit(row) {
+            if !any_bit {
+                continue;
+            }
+            let mut top = max_word + 1;
+            while let Some(pivot) = leading_bit(&row[..top]) {
+                let pivot_word = pivot / 64;
                 let slot = at[pivot];
                 if slot == u32::MAX {
                     at[pivot] = rank as u32;
                     used.push(pivot);
+                    let prefix = &row[..=pivot_word];
                     match basis.get_mut(rank) {
                         Some(vector) => {
                             vector.clear();
-                            vector.extend_from_slice(row);
+                            vector.extend_from_slice(prefix);
                         }
-                        None => basis.push(row.clone()),
+                        None => basis.push(prefix.to_vec()),
                     }
                     rank += 1;
                     break;
                 }
-                for (word, other) in row.iter_mut().zip(&basis[slot as usize]) {
+                for (word, &other) in row[..=pivot_word].iter_mut().zip(&basis[slot as usize]) {
                     *word ^= other;
                 }
                 *work += words as u64;
+                top = if row[pivot_word] == 0 {
+                    pivot_word
+                } else {
+                    pivot_word + 1
+                };
             }
             if rank >= CUTRANK_CAP {
                 return CUTRANK_CAP as u32;
@@ -682,7 +794,7 @@ impl Tables {
                 tables.fill_split(vtree, formula, &layout, &subtree.clauses, &clause_at);
             }
             if cut {
-                tables.fill_cut(vtree, formula, &layout, &subtree.leaves, &cross);
+                tables.fill_cut(vtree, formula, &subtree.leaves, &cross, &high_lca, index);
             }
             Box::new(tables)
         });

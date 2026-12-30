@@ -404,3 +404,18 @@ fn weight_exponent_out_of_range_is_refused() {
     let text = "p cnf 1 0\nc t wmc\nc p weight 1 1e-300 0\nc p weight -1 25e-1 0\n";
     CnfFormula::from_dimacs(text.as_bytes()).expect("ordinary exponents are read");
 }
+
+#[test]
+fn weight_with_excessive_fractional_digits_is_refused() {
+    let long_frac = format!("0.{}1", "0".repeat(10_000));
+    for bad in [long_frac.as_str(), "0.5e-10000"] {
+        let err = parse_rational_weight(bad).expect_err(&format!(
+            "effective exponent past 10_000 must be refused: {bad}"
+        ));
+        assert!(
+            matches!(err, VitriError::Input { .. }),
+            "expected Input error, got {err:?}",
+        );
+    }
+    parse_rational_weight("1.0e10000").expect("effective exponent 9999 is within range");
+}

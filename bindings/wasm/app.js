@@ -123,7 +123,7 @@ function describeInput() {
   const text = inputText();
   const parts = [];
   if (inputName !== null) parts.push(inputName);
-  if (held !== null || text.length > 64 * 1024) parts.push(megabytes(new TextEncoder().encode(text.slice(0, 1 << 24)).length + Math.max(0, text.length - (1 << 24))));
+  if (held !== null || text.length > 64 * 1024) parts.push(megabytes(new Blob([text]).size));
   const header = dimacsHeader(text);
   if (header !== null) parts.push(`${plural(header.variables, "variable")}, ${plural(header.clauses, "clause")} declared`);
   element("input-info").textContent = parts.join(", ");
@@ -382,12 +382,15 @@ function writeAddress() {
   element("link").hidden = example < 0;
 }
 
+const flashTimers = new WeakMap();
 function flash(button, text) {
-  const label = button.textContent;
+  if (button.dataset.label === undefined) button.dataset.label = button.textContent;
+  clearTimeout(flashTimers.get(button));
   button.textContent = text;
-  setTimeout(() => {
-    button.textContent = label;
-  }, 1500);
+  flashTimers.set(button, setTimeout(() => {
+    button.textContent = button.dataset.label;
+    flashTimers.delete(button);
+  }, 1500));
 }
 element("link").addEventListener("click", () => {
   navigator.clipboard.writeText(location.href).then(
@@ -421,6 +424,8 @@ const runner = new Runner("worker.js" + stamp, {
     }
   },
   notLoaded(message) {
+    pending = false;
+    settle();
     statusLine.textContent = `vitri did not load: ${message}`;
   },
   started() {
@@ -471,12 +476,19 @@ function requestRun() {
   if (runner.running) settle();
   sent = { request: built.request, name: inputName, example: chosenExample() };
   runner.run(text, built.request);
+  if (!runner.running) {
+    statusLine.textContent = "Restarting vitri; the run starts when it is ready.";
+    element("run").hidden = true;
+    element("cancel").hidden = false;
+    document.body.classList.add("busy");
+  }
 }
 
 element("cancel").addEventListener("click", () => {
+  const wasRunning = runner.running;
   if (!runner.cancel()) return;
   settle();
-  statusLine.textContent = "Stopped. Loading vitri again.";
+  statusLine.textContent = wasRunning ? "Stopped. Loading vitri again." : "Cancelled. Loading vitri.";
 });
 
 function markStale() {
@@ -509,7 +521,7 @@ function finish(result, elapsed) {
     manifestNote = `components.json has format ${JSON.stringify(manifest.format)}, which this page does not read.`;
     manifest = null;
   }
-  current = { summary, files, elapsed, record, manifest, manifestNote, sent, trees: new Map(), scenes: new Map(), counts: new Map() };
+  current = { summary, files, elapsed, record, manifest, manifestNote, sent, scenes: new Map(), counts: new Map() };
   statusLine.textContent = `Done in ${duration(elapsed)}.`;
   renderSummary();
   renderExports();

@@ -51,6 +51,13 @@ impl<'f> CostMemo<'f> {
         }
     }
 
+    /// Cached formula-side indices for `formula`, built lazily on first use.
+    /// Returns `None` when `formula` is not the formula this memo belongs to.
+    pub(crate) fn formula_index(&self, formula: &CnfFormula) -> Option<&FormulaIndex> {
+        std::ptr::eq(formula, self.formula)
+            .then(|| self.index.get_or_init(|| FormulaIndex::new(self.formula)))
+    }
+
     /// [`vtree_cost`] of `vtree` against `formula`: the kept number when this
     /// tree was scored before, a fresh one otherwise.
     ///

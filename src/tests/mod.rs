@@ -28,6 +28,7 @@ mod dot;
 pub(crate) mod dot_fixture;
 mod env;
 mod error;
+mod hygiene;
 pub(crate) mod learnt_clauses;
 pub(crate) mod pmc_oracle;
 mod preprocess;

@@ -965,3 +965,14 @@ fn each_implied_clause_holds_in_every_model_of_its_component() {
         }
     }
 }
+
+#[test]
+fn build_vtree_handles_an_empty_clause_beside_nonempty_clauses() {
+    let formula = CnfFormula::from_dimacs(&b"p cnf 2 2\n0\n1 2 0\n"[..])
+        .expect("valid DIMACS")
+        .0;
+    let built = build_vtree(&formula, &RunConfig::default(), &SelectionCtx::plain())
+        .expect("a refuted formula with variables still builds a whole-formula vtree");
+    assert!(built.components.is_none());
+    assert_eq!(built.vtree.num_leaves(), 2);
+}

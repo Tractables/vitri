@@ -19,10 +19,26 @@
 // layout and this file would read the wrong offsets. `build.rs` passes that
 // define set and checks it against CaDiCaL's own CMakeLists.
 
+#include <climits>
+#include <cstdlib>
+
 #include "upstream/cadical/src/internal.hpp"
 
 double vitri_cadical_score_of (const CaDiCaL::Solver *solver, int lit) {
-  return solver->internal->score (lit);
+  if (!lit || lit == INT_MIN)
+    return 0.0;
+  const int v = std::abs (lit);
+  const CaDiCaL::External *e = solver->external;
+  if (v > e->max_var || static_cast<size_t> (v) >= e->e2i.size ())
+    return 0.0;
+  const int ilit = e->e2i[v];
+  if (!ilit || ilit == INT_MIN)
+    return 0.0;
+  const CaDiCaL::Internal *i = solver->internal;
+  const int idx = std::abs (ilit);
+  if (idx > i->max_var || static_cast<size_t> (idx) >= i->stab.size ())
+    return 0.0;
+  return solver->internal->score (ilit);
 }
 
 // Slot order is the contract between this file and `SearchStats` on the Rust

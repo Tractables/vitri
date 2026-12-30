@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use crate::cnf::{Clause, CnfFormula, Literal};
 use crate::config::PreprocessClock;
 use crate::preprocess::implicates::{
-    Found, ImplicatesBudget, Keep, StoppedBy, candidate_cells, find, find_shared, selector_base,
+    Found, ImplicatesBudget, Keep, StoppedBy, TreePrep, find_prepared, find_shared, selector_base,
 };
 use crate::preprocess::unit_propagation::ScopedUnits;
 use crate::tests::pmc_oracle::{
@@ -11,6 +11,15 @@ use crate::tests::pmc_oracle::{
 };
 use crate::vtree::Vtree;
 use num_rational::BigRational;
+
+fn candidate_cells(formula: &CnfFormula, vtree: &Vtree, keep: Keep) -> u64 {
+    TreePrep::new(formula, vtree).candidate_cells(keep)
+}
+
+fn find(formula: &CnfFormula, vtree: &Vtree, budget: &ImplicatesBudget) -> Found {
+    let prep = TreePrep::new(formula, vtree);
+    find_prepared(formula, vtree, &prep, budget)
+}
 
 fn cnf(num_vars: u32, clauses: &[&[i32]]) -> CnfFormula {
     CnfFormula::new(

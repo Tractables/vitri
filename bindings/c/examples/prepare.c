@@ -12,6 +12,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,11 +30,17 @@ static unsigned char *read_file(const char *path, size_t *size) {
   if (file == NULL) return NULL;
   for (;;) {
     if (*size == capacity) {
+      size_t next;
       unsigned char *grown;
-      capacity = capacity ? 2 * capacity : 65536;
-      grown = realloc(data, capacity);
+      if (capacity > SIZE_MAX / 2) {
+        errno = ENOMEM;
+        break;
+      }
+      next = capacity ? 2 * capacity : 65536;
+      grown = realloc(data, next);
       if (grown == NULL) break;
       data = grown;
+      capacity = next;
     }
     size_t n = fread(data + *size, 1, capacity - *size, file);
     *size += n;

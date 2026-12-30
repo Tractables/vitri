@@ -498,3 +498,103 @@ fn maximum_matching_matches_augmenting_path_reference_on_random_graphs() {
         );
     }
 }
+
+#[test]
+fn context_width_from_high_lca_ignores_a_leaf_meeting_itself() {
+    let vtree = fixture_vtree();
+    let mut high_lca = vec![None; vtree.num_vars() as usize];
+    high_lca[0] = Some(vtree.leaf_of(VarId::from_dimacs(1)));
+    let ctx = super::per_node::context_width_from_high_lca(&vtree, &high_lca, None);
+    assert_eq!(
+        ctx,
+        vec![0u32; vtree.num_nodes()],
+        "a variable whose shallowest LCA is its own leaf crosses no cut",
+    );
+}
+
+#[test]
+fn cut_tables_and_scores_with_index_match_unindexed_bit_for_bit() {
+    use crate::cnf::Literal;
+    use crate::score::agg::{AggScore, agg_score, load};
+    use crate::score::tables::{FEATURE_NAMES, Tables};
+    use crate::score::{Ranker, VtreeScores};
+
+    let model = load(&Ranker::Shipped)
+        .expect("shipped ranker loads")
+        .expect("shipped ranker is present");
+
+    let mut state = 0x51a7_9e37_79b9_7f4au64;
+    let mut next = |bound: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % bound
+    };
+
+    for round in 0..40 {
+        let n = 4 + next(20) as u32;
+        let m = 2 + next(40) as usize;
+        let mut clauses = Vec::with_capacity(m + 2);
+        for _ in 0..m {
+            let len = 1 + next(5) as usize;
+            let mut lits = Vec::with_capacity(len);
+            for _ in 0..len {
+                let v = (1 + next(u64::from(n))) as i32;
+                let lit = if next(2) == 0 { v } else { -v };
+                lits.push(Literal::from(lit));
+            }
+            clauses.push(Clause::new(lits));
+        }
+        // Include a single-variable tautology and a unit clause to exercise
+        // high_lca == leaf and unlinked leaves.
+        clauses.push(Clause::new(vec![Literal::from(1), Literal::from(-1)]));
+        clauses.push(Clause::new(vec![Literal::from(2)]));
+        let formula = CnfFormula::from_parts(n + 2, clauses);
+
+        let mut vtree = match round % 3 {
+            0 => Vtree::linear(n + 2),
+            1 => Vtree::balanced(n + 2),
+            _ => Vtree::random(n + 2, 100 + round),
+        };
+        for _ in 0..3 {
+            let nodes: Vec<VtreeIdx> = vtree.internal_bottomup().map(|(t, _, _)| t).collect();
+            let pick = nodes[next(nodes.len() as u64) as usize];
+            if next(2) == 0 {
+                let _ = crate::vtree::rotate::rotate_left(&mut vtree, pick);
+            } else {
+                let _ = crate::vtree::rotate::rotate_right(&mut vtree, pick);
+            }
+        }
+
+        let index = FormulaIndex::new(&formula);
+        let plain = Tables::build(&vtree, &formula, true, true);
+        let indexed = Tables::build_with_index(&vtree, &formula, true, true, Some(&index));
+
+        for (node, left, right) in vtree.internal_bottomup() {
+            assert_eq!(plain.has_cut_row(node), indexed.has_cut_row(node));
+            for &(name, feat) in &FEATURE_NAMES {
+                assert_eq!(
+                    plain.value(feat, node, left, right).to_bits(),
+                    indexed.value(feat, node, left, right).to_bits(),
+                    "round {round} node {node:?} feature {name}",
+                );
+            }
+        }
+
+        let s_plain = VtreeScores::compute(&vtree, &formula, None).expect("covering");
+        let s_idx = VtreeScores::compute_with_index(&vtree, &formula, None, Some(&index))
+            .expect("covering");
+        assert_eq!(s_plain, s_idx, "VtreeScores parity round {round}");
+
+        let a_plain = agg_score(&vtree, &formula, &model, None).expect("covering");
+        let a_idx = agg_score(&vtree, &formula, &model, Some(&index)).expect("covering");
+        match (a_plain, a_idx) {
+            (AggScore::Inputs(p), AggScore::Inputs(q)) => {
+                let pb: Vec<u64> = p.iter().map(|x| x.to_bits()).collect();
+                let qb: Vec<u64> = q.iter().map(|x| x.to_bits()).collect();
+                assert_eq!(pb, qb, "agg inputs parity round {round}");
+            }
+            (p, q) => assert_eq!(p, q, "agg score parity round {round}"),
+        }
+    }
+}

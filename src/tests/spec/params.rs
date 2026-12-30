@@ -214,3 +214,47 @@ fn a_malformed_number_names_its_own_key() {
         );
     }
 }
+
+#[test]
+fn flowcutter_budget_refuses_repeated_suffixes_and_non_positive_bounds() {
+    for (spec, offender, key) in [
+        ("flowcutter-primal:budget=100msms", "100msms", "budget"),
+        (
+            "flowcutter-primal:budget=10stepssteps",
+            "10stepssteps",
+            "budget",
+        ),
+        ("flowcutter-primal:budget=0steps", "0steps", "budget"),
+        ("flowcutter-primal:budget=-10steps", "-10steps", "budget"),
+        ("flowcutter-primal:budget=0ms", "0ms", "budget"),
+        ("flowcutter-primal:budget=-10ms", "-10ms", "budget"),
+        ("flowcutter-primal:budget=200ms,iters=0", "0", "iters"),
+        ("flowcutter-primal:budget=200ms,iters=-1", "-1", "iters"),
+        ("flowcutter-primal:budget=100steps,iters=0", "0", "iters"),
+        (
+            "flowcutter-primal:budget=200ms,patience=-5",
+            "-5",
+            "patience",
+        ),
+        ("flowcutter-primal:iters=0", "0", "iters"),
+        ("flowcutter-primal:patience=-1", "-1", "patience"),
+    ] {
+        let err = validate_vtree_spec(spec)
+            .expect_err(&format!("{spec} must be refused by validate_vtree_spec"));
+        assert!(
+            matches!(err, crate::error::VitriError::Spec { .. }),
+            "{spec} must return Spec error, got {err:?}",
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains(offender) && msg.contains(key),
+            "{spec} must name {offender:?} and {key:?}, got: {msg}",
+        );
+    }
+
+    // Zero patience disables early stopping and stays valid.
+    validate_vtree_spec("flowcutter-primal:budget=200ms,patience=0")
+        .expect("patience=0 is a valid timed setting");
+    validate_vtree_spec("flowcutter-primal:patience=0")
+        .expect("bare patience=0 is a valid timed setting");
+}

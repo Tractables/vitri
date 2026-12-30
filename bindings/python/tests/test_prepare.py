@@ -202,8 +202,22 @@ def test_dimacs_that_does_not_parse_raises_input_error():
         ((123,), {}),
         ((EXAMPLE,), {"simplify": "yes"}),
         ((EXAMPLE,), {"budget_ms": "1000"}),
+        ((EXAMPLE,), {"budget_ms": True}),
+        ((EXAMPLE,), {"budget_ms": False}),
+        ((EXAMPLE,), {"candidates": True}),
+        ((EXAMPLE,), {"candidates": False}),
     ],
-    ids=["unknown-keyword", "positional-setting", "dimacs-int", "simplify-str", "budget-str"],
+    ids=[
+        "unknown-keyword",
+        "positional-setting",
+        "dimacs-int",
+        "simplify-str",
+        "budget-str",
+        "budget-bool-true",
+        "budget-bool-false",
+        "candidates-bool-true",
+        "candidates-bool-false",
+    ],
 )
 def test_an_unknown_keyword_or_a_wrong_type_raises_type_error(args, kwargs):
     with pytest.raises(TypeError):
@@ -252,3 +266,28 @@ def test_equivalent_cnf_retains_the_xor_and_original_variable_ids():
 def test_equivalent_cnf_requires_compile_mode():
     with pytest.raises(vitri.ConfigError, match="compile"):
         vitri.prepare(EXAMPLE, equivalent_cnf=True)
+
+
+def test_an_unanswerable_construction_raises_construction_error():
+    with pytest.raises(vitri.ConstructionError) as raised:
+        vitri.prepare(
+            "p cnf 2 1\n1 2 0\n",
+            mode="compile",
+            simplify=False,
+            vtree="goatd-primal:candidate=7",
+        )
+    assert isinstance(raised.value, vitri.VitriError)
+    assert "goatd-primal" in str(raised.value)
+    assert "candidate 7" in str(raised.value)
+
+
+def test_mismatch_error_is_a_distinct_vitri_error_subclass():
+    """`vitri.prepare` constructs formula and vtree together, so `MismatchError`
+    cannot be triggered by a valid `prepare` call; check its exception hierarchy
+    here while the Rust unit test pins `ErrorKind::Mismatch` -> `MismatchError`."""
+    assert issubclass(vitri.MismatchError, vitri.VitriError)
+    for other in ERROR_KINDS - {"MismatchError"}:
+        assert not issubclass(vitri.MismatchError, getattr(vitri, other))
+    with pytest.raises(vitri.VitriError, match="different formulas") as raised:
+        raise vitri.MismatchError("different formulas")
+    assert type(raised.value) is vitri.MismatchError
