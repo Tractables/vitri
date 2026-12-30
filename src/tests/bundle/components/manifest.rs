@@ -278,3 +278,96 @@ fn only_a_component_with_implied_clauses_gets_an_implied_file() {
     assert!(text.lines().any(|l| l.trim() == "-1 3 0"), "got {text}");
     assert!(!dir.path().join("components/comp001.implied.cnf").exists());
 }
+
+/// Regression: a single-component manifest pointing directly at `reduced.cnf`
+/// and `vtree.vtree` must keep the identity map `1..=reduced.num_vars()`, leave
+/// `free_vars_reduced_dimacs` empty, and preserve `show_vars_local_dimacs`
+/// unshifted — otherwise consumers applying `2^|free| * count(entry.cnf)`
+/// double-count free variables and read shifted show sets contradicting
+/// `reduced.cnf`.
+#[test]
+fn single_component_manifest_with_free_var_keeps_identity_and_preserves_counts() {
+    use crate::cnf::Mode;
+    use crate::config::PreprocessStages;
+    use crate::tests::common::parse;
+    use crate::tests::pmc_oracle::{brute_force_mc, brute_force_pmc};
+
+    // Plain MC: var 1 is free, clause is (2 3 0).
+    let (mc_formula, mc_meta) = parse("p cnf 3 1\n2 3 0\n");
+    let mc_cfg = RunConfig {
+        mode: Some(Mode::Mc),
+        stages: PreprocessStages {
+            simplify: false,
+            arjun: false,
+        },
+        ..Default::default()
+    };
+    let mc_run = crate::bundle::run(&mc_formula, &mc_meta, &mc_cfg, &SelectionCtx::plain())
+        .expect("mc run succeeds");
+    let mc_dir = Scratch::new("single-free-mc");
+    let mc_paths = mc_run
+        .write_to_dir(mc_dir.path(), ComponentWriteOptions::default())
+        .expect("mc bundle writes");
+    let m = &mc_paths.vtree.expect("vtree").components.manifest;
+    assert_eq!(m.components.len(), 1);
+    assert!(
+        m.free_vars_reduced_dimacs.is_empty(),
+        "single-component manifest must not strip free vars while pointing at reduced.cnf: {:?}",
+        m.free_vars_reduced_dimacs,
+    );
+    let entry = &m.components[0];
+    assert_eq!(entry.local_to_reduced_dimacs, vec![1, 2, 3]);
+    let (entry_cnf, _) = parse(&std::fs::read_to_string(mc_dir.path().join(&entry.cnf)).unwrap());
+    let (reduced_cnf, _) = parse(&std::fs::read_to_string(&mc_paths.bundle.reduced_cnf).unwrap());
+    let composed = brute_force_mc(&entry_cnf) << m.free_vars_reduced_dimacs.len();
+    assert_eq!(composed, brute_force_mc(&reduced_cnf));
+
+    // Projected MC: var 1 is free, show set is {2, 3}, clause is (2 3 0).
+    let (pmc_formula, pmc_meta) = parse("c t pmc\np cnf 3 1\nc p show 2 3 0\n2 3 0\n");
+    let pmc_cfg = RunConfig {
+        mode: Some(Mode::Pmc),
+        stages: PreprocessStages {
+            arjun: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let pmc_run = crate::bundle::run(&pmc_formula, &pmc_meta, &pmc_cfg, &SelectionCtx::plain())
+        .expect("pmc run succeeds");
+    let pmc_dir = Scratch::new("single-free-pmc");
+    let pmc_paths = pmc_run
+        .write_to_dir(pmc_dir.path(), ComponentWriteOptions::default())
+        .expect("pmc bundle writes");
+    let pm = &pmc_paths.vtree.expect("vtree").components.manifest;
+    assert_eq!(pm.components.len(), 1);
+    assert!(pm.free_vars_reduced_dimacs.is_empty());
+    let pe = &pm.components[0];
+    assert_eq!(pe.local_to_reduced_dimacs, vec![1, 2, 3]);
+    assert_eq!(
+        pe.show_vars_local_dimacs
+            .as_ref()
+            .map(|s| s.as_dimacs().to_vec()),
+        Some(vec![2, 3]),
+        "show_vars_local_dimacs must match reduced.cnf's numbering",
+    );
+    let (p_entry_cnf, _) = parse(&std::fs::read_to_string(pmc_dir.path().join(&pe.cnf)).unwrap());
+    let (p_reduced_cnf, p_reduced_meta) =
+        parse(&std::fs::read_to_string(&pmc_paths.bundle.reduced_cnf).unwrap());
+    let entry_show: Vec<u32> = pe
+        .show_vars_local_dimacs
+        .as_ref()
+        .unwrap()
+        .iter_vars()
+        .map(|v| v.idx() as u32)
+        .collect();
+    let reduced_show: Vec<u32> = p_reduced_meta
+        .declared_show_vars()
+        .unwrap()
+        .iter_vars()
+        .map(|v| v.idx() as u32)
+        .collect();
+    assert_eq!(
+        brute_force_pmc(&p_entry_cnf, &entry_show),
+        brute_force_pmc(&p_reduced_cnf, &reduced_show),
+    );
+}

@@ -15,10 +15,12 @@ use crate::diagnostics::diag;
 /// *counted* variable, or the eliminated show var would be mis-accounted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum FrozenEquiv {
-    /// Ignore the frozen set: lowest-indexed var is the representative, frozen
-    /// vars may be eliminated — whoever needs the weight of an eliminated
-    /// frozen var is responsible for folding it into the representative the
-    /// fate names. Behaviour is byte-identical to passing an empty frozen set.
+    /// Ignore the frozen set when choosing representatives: lowest-indexed var
+    /// is the representative, frozen vars may be merged — whoever needs the
+    /// weight of a merged frozen var is responsible for folding it into the
+    /// representative the fate names. When an SCC absorbs any frozen variable,
+    /// the chosen representative is added to `frozen` so later elimination
+    /// steps keep it alive.
     Ignore,
     /// Force the representative of any frozen-touching SCC to be a frozen var,
     /// and eliminate the rest as *determined* (×1). The survivor stays counted;
@@ -54,7 +56,7 @@ pub(crate) fn post_dve_strengthen_with_meter(
     input_gates: Option<&rustc_hash::FxHashSet<VarId>>,
     meter: &mut crate::preprocess::meter::PreprocessMeter,
 ) {
-    if dve.formula.clauses().is_empty() || dve.formula.num_vars() == 0 {
+    if dve.formula.clauses().is_empty() || dve.formula.num_vars() == 0 || dve.formula.is_refuted() {
         return;
     }
 
@@ -64,15 +66,22 @@ pub(crate) fn post_dve_strengthen_with_meter(
     // Map the frozen set (DVE-INPUT space, the first-pass input) into the
     // compact first-pass-survivor space the inner pass operates on.
     // `renumbering` currently names first-pass survivors by their DVE-input id
-    // (it has not been composed yet), so freeze a survivor `p` iff its
-    // DVE-input id is frozen. This keeps the weighted-DVE FREEZE invariant:
-    // vars freeze chose to KEEP in the residual must not be eliminated by this
-    // second pass either.
+    // (it has not been composed yet). A survivor `p` must stay frozen if its
+    // own DVE-input id is frozen OR if any frozen DVE-input variable merged
+    // onto it via pass-1 equivalences.
     let inner_frozen = if frozen.is_empty() {
         rustc_hash::FxHashSet::default()
     } else {
+        let mut frozen_dve_input = frozen.clone();
+        for &v in frozen {
+            if let Some(surv) =
+                crate::preprocess::weighted_lift::dve_equiv_survivor(&dve.fates, v.idx())
+            {
+                frozen_dve_input.insert(surv.var);
+            }
+        }
         (0..vars_before as usize)
-            .filter(|&p| frozen.contains(&map_to_dve_input(dve.renumbering.as_ref(), p)))
+            .filter(|&p| frozen_dve_input.contains(&map_to_dve_input(dve.renumbering.as_ref(), p)))
             .map(VarId::from_idx)
             .collect()
     };
@@ -105,6 +114,14 @@ pub(crate) fn post_dve_strengthen_with_meter(
         meter,
     );
     dve.elapsed_ms = dve.elapsed_ms.saturating_add(inner.elapsed_ms);
+
+    if inner.formula.is_refuted() {
+        dve.formula = Cow::Owned(CnfFormula::contradiction(dve.original_num_vars() as u32));
+        dve.renumbering = None;
+        dve.fates.fill(super::types::DveFate::Kept);
+        dve.equivalence_free = false;
+        return;
+    }
 
     if inner.total_eliminated() == 0 {
         return;
@@ -187,7 +204,7 @@ pub(super) fn merge_equivalences(
     clauses: &mut Cow<'_, [Clause]>,
     num_vars: usize,
     fates: &mut [super::types::DveFate],
-    frozen: &rustc_hash::FxHashSet<VarId>,
+    frozen: &mut rustc_hash::FxHashSet<VarId>,
     policy: FrozenEquiv,
 ) -> Option<usize> {
     use crate::preprocess::equivalence;
@@ -215,16 +232,23 @@ pub(super) fn merge_equivalences(
         else {
             continue; // all eliminated (or no eligible show rep under ForceShowRep)
         };
+        let mut scc_has_frozen = false;
         for &node in scc {
             let var = node / 2;
             let positive = node.is_multiple_of(2);
             if var as u32 == rep_var || fates[var].eliminated() {
                 continue;
             }
+            if frozen.contains(&VarId::from_idx(var)) {
+                scc_has_frozen = true;
+            }
             let rep_lit = Literal::new(VarId::from_idx(rep_var as usize), positive == rep_positive);
             rep_map[var] = rep_lit;
             fates[var] = super::types::DveFate::Equiv { rep: rep_lit };
             equiv_count += 1;
+        }
+        if scc_has_frozen {
+            frozen.insert(VarId::from_idx(rep_var as usize));
         }
     }
 

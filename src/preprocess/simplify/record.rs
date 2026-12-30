@@ -411,20 +411,23 @@ impl SimplifiedFormula {
                 let Some(d) = self.dve_reduced.as_ref() else {
                     return Ok(HeldFate::At(Held::Lit(Literal::new(j, positive))));
                 };
-                let (j, positive) = match d.fates[j.idx()] {
-                    DveFate::Equiv { .. } => {
-                        let s =
-                            crate::preprocess::weighted_lift::dve_equiv_survivor(&d.fates, j.idx())
-                                .ok_or(o)?;
-                        (s.var, s.positive == positive)
+                let mut cur = j.idx();
+                let mut acc_positive = positive;
+                let mut hops = 0usize;
+                while let Some(DveFate::Equiv { rep }) = d.fates.get(cur).copied() {
+                    acc_positive = acc_positive == rep.positive;
+                    cur = rep.var.idx();
+                    hops += 1;
+                    if hops >= d.fates.len() {
+                        return Err(o);
                     }
-                    _ => (j, positive),
-                };
-                match d.fates[j.idx()] {
-                    DveFate::Free => Ok(HeldFate::DveFree(Literal::new(j, positive))),
-                    DveFate::Kept => {
-                        let i = d.renumbering.new_id(j).ok_or(o)?;
-                        Ok(HeldFate::At(Held::Lit(Literal::new(i, positive))))
+                }
+                let root = VarId::from_idx(cur);
+                match d.fates.get(cur).copied() {
+                    Some(DveFate::Free) => Ok(HeldFate::DveFree(Literal::new(root, acc_positive))),
+                    Some(DveFate::Kept) => {
+                        let i = d.renumbering.new_id(root).ok_or(o)?;
+                        Ok(HeldFate::At(Held::Lit(Literal::new(i, acc_positive))))
                     }
                     _ => Err(o),
                 }

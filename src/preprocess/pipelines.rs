@@ -374,9 +374,31 @@ pub(super) fn preprocess_eq_iter_with_mapping_and_meter(
         return p1;
     }
 
+    finish_eq_iter_pass2(p1, deadline, meter)
+}
+
+/// Pass 2 of [`preprocess_eq_iter_with_mapping_and_meter`]: re-extract
+/// equivalences from `p1.formula`, preserving a proved UNSAT contradiction
+/// before checking whether any new equivalence class was found.
+pub(super) fn finish_eq_iter_pass2(
+    p1: PipelineOutput,
+    deadline: Option<std::time::Instant>,
+    meter: &mut super::meter::PreprocessMeter,
+) -> PipelineOutput {
     // Direct extraction, not a `Pass::Tarjan` run, so the eq_iter-specific log
     // line below is preserved.
     let (eq2, m2) = equivalence::extract_equivalences_with_mapping(&p1.formula);
+    if eq2.is_unsat {
+        return PipelineOutput {
+            formula: eq2.formula,
+            stats: merge_stats(
+                Some(p1.stats),
+                unsat_stats(ClauseCounts::of(p1.formula.clauses()), 0),
+            ),
+            mapping: None,
+            backbone: p1.backbone,
+        };
+    }
     if !m2.is_some_and(|found| has_new_class(&found, p1.mapping.as_ref())) {
         return p1;
     }

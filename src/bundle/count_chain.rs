@@ -81,9 +81,14 @@ pub(super) fn count_stage1(
     } else {
         SimplifyPurpose::Count
     };
-    // Plain `mc` sets the marked gates apart first: simplify runs on the rest
-    // with every held variable frozen.
-    let split = (mode == Mode::Mc).then(|| split_marked(formula)).flatten();
+    // Plain `mc` sets the marked gates apart first when simplify will strip
+    // their dummy backbone units: simplify runs on the rest with every held
+    // variable frozen.
+    let split = (mode == Mode::Mc
+        && config.stages.simplify
+        && config.simplify.backbone_budget_ms.is_some())
+    .then(|| split_marked(formula))
+    .flatten();
     let mut simplify_config = preprocess_config(config, purpose, &orig_w);
     let input = match &split {
         Some((f, s)) => {
@@ -118,7 +123,7 @@ pub(super) fn count_stage1(
     }
     let mut telemetry = PreprocessTelemetry::from_simplified(&simplified, config.stages.simplify);
 
-    let folded = weighted_lift::folded_weights(&simplified, &orig_w);
+    let mut folded = weighted_lift::folded_weights(&simplified, &orig_w);
 
     // Weighted DVE is only sound under restrictions: an elimination no scalar
     // can express (an unequal-weight DEFINED variable, or an equivalence chain
@@ -135,22 +140,28 @@ pub(super) fn count_stage1(
             DveVerdict::Keep { .. } => false,
         };
         simplified.settle_dve(revert);
+        if revert {
+            folded = weighted_lift::folded_weights(&simplified, &orig_w);
+        }
     }
 
     // Vtree construction needs at least one variable. When stripping removed
     // every one, the crate's own promotion puts a single backbone variable back
     // into the live set (as a unit clause, so it still contributes ×1 and the
     // lift is unchanged), so there is always something to build a vtree over.
-    if !crate::cnf::contains_empty_clause(simplified.reduced_formula().clauses())
+    // Skip when `split` is active: `finish_marked` handles `next == 0` on its
+    // own, and promoting `backbone[0]` here could resurrect a marked gate.
+    if split.is_none()
+        && !crate::cnf::contains_empty_clause(simplified.reduced_formula().clauses())
         && simplified.reduced_formula().num_vars() == 0
     {
         simplified.promote_all_backbone_to_live();
     }
 
     // The weight vector the count over stage 1's output must be taken under, and
-    // the scalar stage 1 owes. `folded` only reads `simplified.equiv` and
-    // `orig_w`, so neither the DVE revert nor the backbone promotion above
-    // changes it.
+    // the scalar stage 1 owes. `folded` already reflects the settled stages
+    // (`equiv_reduced` and, when kept, `dve_reduced`), and backbone promotion
+    // only fires when zero variables survived (so `equiv_reduced` folded nothing).
     // Stage 1's own renumbering, read as the correspondence it is: reduced
     // index `i` carries the folded weight of the original variable it stands for.
     let stage1_weights = simplified.composed_var_map().carry_weights(&folded);
@@ -339,7 +350,18 @@ fn finish_marked(stage1: &CountStage1, split: &GateSplit) -> PreprocessBundle {
         arjun_pow2: 0,
     };
     let mut record = count_preserving_record(stage1, &CountArjun::Skipped, count_lift);
-    reattach_in_record(&mut record, split, &held, &gate_marks);
+    let resurrected_dve_free_orig: Vec<u32> = dve_free
+        .keys()
+        .map(|&v| VarId::from_idx(simplified.pre_dve_var_to_original(v.idx())).get())
+        .collect();
+    reattach_in_record(
+        &mut record,
+        split,
+        &held,
+        ns,
+        &resurrected_dve_free_orig,
+        &gate_marks,
+    );
     PreprocessBundle {
         reduced,
         record,
@@ -604,13 +626,18 @@ fn reattach_in_record(
     record: &mut PreprocessRecord,
     split: &GateSplit,
     held: &FxHashMap<VarId, Held>,
+    ns: u32,
+    resurrected_dve_free_orig: &[u32],
     marks: &GateMarks,
 ) {
     let num_vars = marks.unmarked as usize + marks.definitions.len();
     let mut map: Vec<Option<i32>> = record.reduced_to_original_dimacs.iter().collect();
     map.resize(num_vars, None);
-    for (&o, h) in held {
-        if let Held::Lit(x) = h {
+    for &o in &split.held {
+        if let Some(&Held::Lit(x)) = held.get(&o)
+            && x.var.idx() >= ns as usize
+            && map[x.var.idx()].is_none()
+        {
             let o = o.to_dimacs();
             map[x.var.idx()] = Some(if x.positive { o } else { -o });
         }
@@ -620,8 +647,10 @@ fn reattach_in_record(
     }
     record.reduced_to_original_dimacs = VarMap::from_entries(map);
     let restored = |v: u32| {
-        let v = VarId::from_dimacs(v as i32);
-        split.marked.binary_search(&v).is_ok() || matches!(held.get(&v), Some(Held::Lit(_)))
+        let var = VarId::from_dimacs(v as i32);
+        split.marked.binary_search(&var).is_ok()
+            || matches!(held.get(&var), Some(Held::Lit(_)))
+            || resurrected_dve_free_orig.contains(&v)
     };
     record
         .forced_literals_original_dimacs

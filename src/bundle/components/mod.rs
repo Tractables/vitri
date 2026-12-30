@@ -231,7 +231,9 @@ pub struct ComponentsManifest {
     /// Variables of `reduced.cnf` that occur in no clause, as REDUCED 1-based
     /// ids. They belong to no component and carry the `2^k` factor in the
     /// composition rule (see the module docs); the grafted `vtree.vtree` still
-    /// has a leaf for each of them.
+    /// has a leaf for each of them. Empty for a single-component manifest,
+    /// whose entry points directly at `reduced.cnf` and already covers every
+    /// variable of it.
     ///
     /// Named for its space: `preprocess.json`'s own `free_vars_original_dimacs`
     /// is in the ORIGINAL space and lists different variables.
@@ -329,9 +331,9 @@ pub struct ComponentPaths {
     /// The manifest itself.
     pub manifest: PathBuf,
     /// The per-component files, in component order — and, under
-    /// [`ComponentWriteOptions::dot`], each vtree's `.dot` beside it. Empty for
-    /// a single-component formula, whose entry points at the top-level files
-    /// instead.
+    /// [`ComponentWriteOptions::dot`], each vtree's `.dot` beside it. For a
+    /// single-component formula, whose entry points at the top-level files
+    /// instead, holds only `implied.cnf` when written and is empty otherwise.
     pub files: Vec<PathBuf>,
     /// The runner-up vtree files of the emitted candidate sets, if any, plus
     /// their `.dot` siblings under [`ComponentWriteOptions::dot`]. Kept apart

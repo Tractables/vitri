@@ -177,3 +177,35 @@ fn preprocess_full_preserves_num_vars() {
     let out = preprocess_eq_iter_with_mapping_and_meter(&formula, None, &mut wall_meter());
     assert_eq!(out.formula.num_vars(), 10);
 }
+
+/// Regression: when pass 2 equivalence extraction discovers `x ≡ ¬x`,
+/// `finish_eq_iter_pass2` must return the refuted formula instead of falling
+/// into `!m2.is_some_and(...)` and handing back non-refuted `p1`.
+#[test]
+fn eq_iter_pass2_preserves_equivalence_contradiction_as_refuted() {
+    let contradiction = CnfFormula::from_parts(
+        2,
+        vec![
+            clause(&[(1, false), (2, true)]),
+            clause(&[(1, true), (2, false)]),
+            clause(&[(1, false), (2, false)]),
+            clause(&[(1, true), (2, true)]),
+        ],
+    );
+    let p1 = PipelineOutput {
+        formula: contradiction,
+        stats: PreprocessStats {
+            original_clauses: 4,
+            ..Default::default()
+        },
+        mapping: None,
+        backbone: None,
+    };
+    let out = finish_eq_iter_pass2(p1, None, &mut wall_meter());
+    assert!(
+        out.formula.is_refuted(),
+        "pass-2 equivalence contradiction must return a refuted formula, got {:?}",
+        out.formula,
+    );
+    assert!(out.mapping.is_none());
+}

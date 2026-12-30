@@ -179,19 +179,41 @@ impl FrontendSession<'_> {
                     structure.num_vars(),
                     preprocessed.record.mode,
                 );
+                // `structure` replaces gate constraints with all-positive scope
+                // hyperedges for decomposition only — never run implicate
+                // probing or model sampling over that synthetic formula.
+                let mut structure_config = config.clone();
+                structure_config.implicates_ms = None;
+                structure_config.model_order_percent = None;
                 let t1 = std::time::Instant::now();
-                let mut built =
-                    crate::component::build_vtree_anchored(&structure, config, &selection)?;
+                let mut built = crate::component::build_vtree_anchored(
+                    &structure,
+                    &structure_config,
+                    &selection,
+                )?;
                 crate::diagnostics::diag!(
                     "[marks] tree over the structure in {:.2} s",
                     t1.elapsed().as_secs_f64()
                 );
-                built.vtree = std::sync::Arc::new(
-                    built
-                        .vtree
-                        .with_leaves_after(preprocessed.reduced.num_vars()),
-                );
-                built.components = None;
+                let num_vars = preprocessed.reduced.num_vars();
+                built.vtree = std::sync::Arc::new(built.vtree.with_leaves_after(num_vars));
+                let structure_split = built.components.take().is_some();
+                if structure_split {
+                    built.selections = vec![crate::spec::SelectionRecord::default()];
+                    built.candidate_sets = vec![crate::candidates::CandidateSet::default()];
+                } else {
+                    if let Some(sel) = built.selections.first_mut() {
+                        sel.td_meta = None;
+                    }
+                    if let Some(set) = built.candidate_sets.first_mut() {
+                        for cand in &mut set.candidates {
+                            cand.vtree =
+                                std::sync::Arc::new(cand.vtree.with_leaves_after(num_vars));
+                        }
+                    }
+                }
+                built.implied_clauses =
+                    crate::component::implied_clauses(&preprocessed.reduced, &built, config);
                 built
             }
         };
