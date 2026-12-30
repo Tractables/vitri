@@ -166,12 +166,12 @@ pub(super) fn score_ranked_candidates(
     cands: &mut [ScoredCandidate],
 ) {
     use crate::score::agg::AggScore;
+    let index = (cands.len() > 1).then(|| crate::score::FormulaIndex::new(inp.formula));
     let scores: Vec<AggScore> = cands
         .iter()
         .map(|c| {
-            crate::score::agg::agg_score(&c.vtree, inp.formula, model, inp.show_mask)
+            crate::score::agg::agg_score(&c.vtree, inp.formula, model, index.as_ref())
                 .expect(crate::score::BUILT_FROM_THIS_FORMULA)
-                .1
         })
         .collect();
     if !model.is_pairwise() {

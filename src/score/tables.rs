@@ -22,8 +22,8 @@ use crate::cnf::CnfFormula;
 use crate::vtree::{Vtree, VtreeIdx};
 
 use super::per_node::{
-    Layout, SubtreeTables, clause_high_lca, context_width_from_high_lca, crossing_clauses,
-    node_depths, outside_context_tables, subtree_tables,
+    FormulaIndex, Layout, SubtreeTables, clause_high_lca, context_width_from_high_lca,
+    crossing_clauses, node_depths, outside_context_tables, subtree_tables,
 };
 use super::{BoundaryTables, child_boundary_features, sorted_bounds};
 
@@ -192,6 +192,8 @@ struct CutTables {
     twin_out: Vec<u32>,
     /// Variables below the node; zero at the root, which has no cut.
     below: Vec<u32>,
+    /// Whether [`Self::fill_split`] ran on this table.
+    has_split: bool,
     /// Which nodes the cut pass produced a row for. False at the root, and
     /// false everywhere when no column asked for the pass. The four cut
     /// columns carry zeros at the root; an aggregate over the tree leaves that
@@ -219,6 +221,7 @@ impl CutTables {
             twin_in: zeros(),
             twin_out: zeros(),
             below: zeros(),
+            has_split: false,
             has_cut: vec![false; nodes],
         }
     }
@@ -232,38 +235,77 @@ impl CutTables {
         subtree_clauses: &[u64],
         clause_at: &[u32],
     ) {
+        self.has_split = true;
         let total_clauses: u64 = clause_at.iter().map(|&load| u64::from(load)).sum();
-        let clauses_at = layout.members(vtree);
+        let total_denom = total_clauses.max(1) as f64;
+        // Nodes with load == 1 always have one clause straddling both children
+        // (since the internal node is its LCA), so only load >= 2 nodes need
+        // clause buckets, splits, distinct counts, and matchings.
+        let mut want = vec![false; vtree.num_nodes()];
+        let mut any_multi = false;
+        for (node, _, _) in vtree.internal_bottomup() {
+            let t = node.idx();
+            if clause_at[t] >= 2 {
+                want[t] = true;
+                any_multi = true;
+            }
+        }
+        let clauses_at = if any_multi {
+            layout.members(vtree, Some((clause_at, &want)))
+        } else {
+            Vec::new()
+        };
         let (entry, exit) = layout.intervals();
-        // One allocation for the whole tree: a node's tables are read off these
-        // and they are cleared before the next node fills them.
-        let mut signed: FxHashMap<(Vec<i32>, Vec<i32>), u32> = FxHashMap::default();
-        let mut unsigned: FxHashSet<(Vec<usize>, Vec<usize>)> = FxHashSet::default();
+        let mut order: Vec<usize> = Vec::new();
+        let mut counts: Vec<u32> = Vec::new();
         for (node, left, _right) in vtree.internal_bottomup() {
             let t = node.idx();
-            let clause_ids = &clauses_at[t];
-            if clause_ids.is_empty() {
+            let load = u64::from(clause_at[t]);
+            if load == 0 {
                 continue;
             }
-            let load = clause_ids.len() as u64;
-            signed.clear();
-            unsigned.clear();
-            let split = super::split_at_node(clause_ids, formula, vtree, left, entry, exit);
-            let mut left_adjacency: Vec<Vec<usize>> = Vec::with_capacity(split.len());
-            let mut right_adjacency: Vec<Vec<usize>> = Vec::with_capacity(split.len());
-            for (left_literals, right_literals) in split {
-                let left_vars = super::variables_of(&left_literals);
-                let right_vars = super::variables_of(&right_literals);
-                unsigned.insert((left_vars.clone(), right_vars.clone()));
-                *signed
-                    .entry((left_literals, right_literals))
-                    .or_insert(0u32) += 1;
-                left_adjacency.push(left_vars);
-                right_adjacency.push(right_vars);
+            if load == 1 {
+                self.density_subtree[t] = 1.0 / subtree_clauses[t] as f64;
+                self.density_total[t] = 1.0 / total_denom;
+                self.signed_distinct[t] = 1;
+                self.unsigned_distinct[t] = 1;
+                self.signed_entropy_bits[t] = 0.0;
+                continue;
             }
-            // Summed smallest first, over a sorted list rather than the map's own
-            // order, so the same node scores the same number in every process.
-            let mut counts: Vec<u32> = signed.values().copied().collect();
+            let clause_ids = &clauses_at[t];
+            let split = super::split_at_node(clause_ids, formula, vtree, left, entry, exit);
+            let n = split.len();
+            let mut left_adjacency: Vec<Vec<usize>> = Vec::with_capacity(n);
+            let mut right_adjacency: Vec<Vec<usize>> = Vec::with_capacity(n);
+            for (left_literals, right_literals) in &split {
+                left_adjacency.push(super::variables_of(left_literals));
+                right_adjacency.push(super::variables_of(right_literals));
+            }
+
+            // Count distinct signed splits and run lengths by sorting indices
+            // into `split`, avoiding map allocations and cloning.
+            order.clear();
+            order.extend(0..n);
+            order.sort_unstable_by(|&a, &b| {
+                split[a]
+                    .0
+                    .cmp(&split[b].0)
+                    .then_with(|| split[a].1.cmp(&split[b].1))
+            });
+            counts.clear();
+            let mut run = 1u32;
+            for w in order.windows(2) {
+                if split[w[0]].0 == split[w[1]].0 && split[w[0]].1 == split[w[1]].1 {
+                    run += 1;
+                } else {
+                    counts.push(run);
+                    run = 1;
+                }
+            }
+            counts.push(run);
+            let signed_distinct = counts.len() as u32;
+            // Summed smallest first, over a sorted list, so the same node
+            // scores the same number in every process.
             counts.sort_unstable();
             let entropy: f64 = counts
                 .iter()
@@ -273,13 +315,28 @@ impl CutTables {
                 })
                 .sum();
 
+            // Count distinct unsigned splits by sorting indices into the
+            // adjacency lists already built for matching.
+            order.sort_unstable_by(|&a, &b| {
+                left_adjacency[a]
+                    .cmp(&left_adjacency[b])
+                    .then_with(|| right_adjacency[a].cmp(&right_adjacency[b]))
+            });
+            let unsigned_distinct = 1 + order
+                .windows(2)
+                .filter(|w| {
+                    left_adjacency[w[0]] != left_adjacency[w[1]]
+                        || right_adjacency[w[0]] != right_adjacency[w[1]]
+                })
+                .count() as u32;
+
             let matched = super::maximum_matching_size(&left_adjacency)
                 .min(super::maximum_matching_size(&right_adjacency));
             let matched_f = f64::from(matched);
             self.density_subtree[t] = matched_f * load as f64 / subtree_clauses[t] as f64;
-            self.density_total[t] = matched_f * load as f64 / total_clauses.max(1) as f64;
-            self.signed_distinct[t] = signed.len() as u32;
-            self.unsigned_distinct[t] = unsigned.len() as u32;
+            self.density_total[t] = matched_f * load as f64 / total_denom;
+            self.signed_distinct[t] = signed_distinct;
+            self.unsigned_distinct[t] = unsigned_distinct;
             self.signed_entropy_bits[t] = entropy;
         }
     }
@@ -588,12 +645,22 @@ pub(super) struct Tables {
 
 impl Tables {
     pub(super) fn build(vtree: &Vtree, formula: &CnfFormula, split: bool, cut: bool) -> Tables {
-        let layout = Layout::new(vtree, formula);
+        Self::build_with_index(vtree, formula, split, cut, None)
+    }
+
+    pub(super) fn build_with_index(
+        vtree: &Vtree,
+        formula: &CnfFormula,
+        split: bool,
+        cut: bool,
+        index: Option<&FormulaIndex>,
+    ) -> Tables {
+        let layout = Layout::new_with_index(vtree, formula, index);
         let clause_at = layout.loads(vtree);
-        let high_lca = clause_high_lca(vtree, formula, &layout);
+        let high_lca = clause_high_lca(vtree, formula, &layout, index);
         let ctx_in = context_width_from_high_lca(vtree, &high_lca, None);
-        let outside = outside_context_tables(vtree, formula, &layout);
-        let cross = crossing_clauses(vtree, formula, &layout);
+        let outside = outside_context_tables(vtree, formula, &layout, index);
+        let cross = crossing_clauses(vtree, formula, &layout, index);
         let tight: Vec<u32> = (0..vtree.num_nodes())
             .map(|i| {
                 let idx = VtreeIdx(i as u32);
@@ -668,6 +735,11 @@ impl Tables {
             subtree: &self.subtree,
             boundaries: &self.boundaries,
             depth: &self.depth,
+            density_total: self
+                .cut
+                .as_ref()
+                .filter(|cut| cut.has_split)
+                .map(|cut| cut.density_total.as_slice()),
         }
     }
 

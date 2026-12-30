@@ -6,10 +6,11 @@ mod fused;
 
 use crate::cnf::{Clause, CnfFormula};
 use crate::score::{
-    Layout, UNIQUE_PRESSURE_THRESHOLD, child_boundary_features, clause_lca_counts,
+    FormulaIndex, Layout, UNIQUE_PRESSURE_THRESHOLD, child_boundary_features, clause_lca_counts,
     crossing_clauses, directional_context_excess, extreme_chain_guard, extreme_local_join_guard,
     local_join_features, maximum_matching_size, output_gap_bits, outside_context_tables,
-    successor_guard_correction, vtree_context_width_per_node, vtree_depth,
+    successor_guard_correction, vtree_context_width_per_node, vtree_cost, vtree_cost_with_index,
+    vtree_depth,
 };
 use crate::tests::common::lit;
 use crate::tests::score_fixture::{fixture_formula, fixture_vtree};
@@ -18,7 +19,7 @@ use crate::vtree::{VarId, Vtree, VtreeIdx};
 /// Clause-LCA counts and the formula-clause indices contributing to each node.
 fn clause_lca_buckets(vtree: &Vtree, formula: &CnfFormula) -> (Vec<u32>, Vec<Vec<usize>>) {
     let layout = Layout::new(vtree, formula);
-    (layout.loads(vtree), layout.members(vtree))
+    (layout.loads(vtree), layout.members(vtree, None))
 }
 
 /// The shallow local-join excess alone, at the weights the fused pass uses.
@@ -43,7 +44,7 @@ fn local_join_match_excess(
 /// The outside-context width per node, which is the half of
 /// [`outside_context_tables`] these tests check.
 fn vtree_outside_context_width_per_node(vtree: &Vtree, formula: &CnfFormula) -> Vec<u32> {
-    outside_context_tables(vtree, formula, &Layout::new(vtree, formula)).widths
+    outside_context_tables(vtree, formula, &Layout::new(vtree, formula), None).widths
 }
 
 #[test]
@@ -133,7 +134,7 @@ fn outside_context_overlap_counts_a_variable_shared_by_both_children() {
         .expect("a balanced four-leaf tree has a parent here");
     assert_eq!(vtree.node(right_leaf).parent(), Some(parent));
 
-    let outside = outside_context_tables(&vtree, &formula, &Layout::new(&vtree, &formula));
+    let outside = outside_context_tables(&vtree, &formula, &Layout::new(&vtree, &formula), None);
 
     assert_eq!(outside.widths[left_leaf.idx()], 1);
     assert_eq!(outside.widths[right_leaf.idx()], 1);
@@ -223,7 +224,7 @@ fn fixture_separator_tables_match_hand_computation() {
     ];
     let inside = vtree_context_width_per_node(&vtree, &formula, None);
     let outside = vtree_outside_context_width_per_node(&vtree, &formula);
-    let crossing = crossing_clauses(&vtree, &formula, &Layout::new(&vtree, &formula));
+    let crossing = crossing_clauses(&vtree, &formula, &Layout::new(&vtree, &formula), None);
     assert_eq!(vtree.num_nodes(), expected.len());
     for (t, i, o, c) in expected {
         assert_eq!(inside[t.idx()], i, "inside at {t:?}");
@@ -355,7 +356,7 @@ fn per_node_tables_match_their_definitions_on_random_and_rotated_trees() {
         }
         let [clause_at, ctx_in, ctx_out, overlap, cross] = tables_by_definition(&vtree, &formula);
         let layout = Layout::new(&vtree, &formula);
-        let outside = outside_context_tables(&vtree, &formula, &layout);
+        let outside = outside_context_tables(&vtree, &formula, &layout, None);
         assert_eq!(
             clause_lca_counts(&vtree, &formula),
             clause_at,
@@ -369,12 +370,127 @@ fn per_node_tables_match_their_definitions_on_random_and_rotated_trees() {
         assert_eq!(outside.widths, ctx_out, "outside widths, round {round}");
         assert_eq!(outside.sibling_overlap, overlap, "overlap, round {round}");
         assert_eq!(
-            crossing_clauses(&vtree, &formula, &layout),
+            crossing_clauses(&vtree, &formula, &layout, None),
             cross,
             "crossing, round {round}"
         );
-        let members = layout.members(&vtree);
+        let members = layout.members(&vtree, None);
         let per_node: Vec<u32> = members.iter().map(|m| m.len() as u32).collect();
         assert_eq!(per_node, clause_at, "members, round {round}");
+
+        let index = FormulaIndex::new(&formula);
+        let outside_indexed = outside_context_tables(&vtree, &formula, &layout, Some(&index));
+        assert_eq!(
+            outside_indexed.widths, ctx_out,
+            "indexed outside widths, round {round}"
+        );
+        assert_eq!(
+            outside_indexed.sibling_overlap, overlap,
+            "indexed overlap, round {round}"
+        );
+        assert_eq!(
+            crossing_clauses(&vtree, &formula, &layout, Some(&index)),
+            cross,
+            "indexed crossing, round {round}"
+        );
+        assert_eq!(
+            vtree_cost_with_index(&vtree, &formula, &index).to_bits(),
+            vtree_cost(&vtree, &formula).expect("covering").to_bits(),
+            "indexed vtree_cost parity, round {round}",
+        );
+    }
+}
+
+/// Reference augmenting-path BFS for bipartite matching, checked against
+/// Hopcroft-Karp across random graphs with sparse, dense and shifted ids.
+fn reference_matching_size(adjacency: &[Vec<usize>]) -> u32 {
+    use rustc_hash::FxHashMap;
+    use std::collections::VecDeque;
+    let mut pair_left = vec![None; adjacency.len()];
+    let mut pair_right = FxHashMap::default();
+    let mut left_seen = vec![0u32; adjacency.len()];
+    let mut right_seen = FxHashMap::default();
+    let mut parent_right = FxHashMap::default();
+    let mut visit = 0u32;
+    let mut size = 0u32;
+
+    for start in 0..adjacency.len() {
+        if pair_left[start].is_some() {
+            continue;
+        }
+        visit += 1;
+        let mut queue = VecDeque::from([start]);
+        left_seen[start] = visit;
+        let mut endpoint = None;
+        'search: while let Some(left) = queue.pop_front() {
+            for &right in &adjacency[left] {
+                if right_seen.get(&right) == Some(&visit) {
+                    continue;
+                }
+                right_seen.insert(right, visit);
+                parent_right.insert(right, left);
+                match pair_right.get(&right).copied() {
+                    None => {
+                        endpoint = Some(right);
+                        break 'search;
+                    }
+                    Some(mate) if left_seen[mate] != visit => {
+                        left_seen[mate] = visit;
+                        queue.push_back(mate);
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        let Some(mut right) = endpoint else {
+            continue;
+        };
+        loop {
+            let left = parent_right[&right];
+            let previous = pair_left[left];
+            pair_left[left] = Some(right);
+            pair_right.insert(right, left);
+            let Some(previous) = previous else {
+                break;
+            };
+            right = previous;
+        }
+        size += 1;
+    }
+    size
+}
+
+#[test]
+fn maximum_matching_matches_augmenting_path_reference_on_random_graphs() {
+    assert_eq!(maximum_matching_size(&[]), 0);
+    assert_eq!(maximum_matching_size(&[vec![]]), 0);
+    assert_eq!(maximum_matching_size(&[vec![42]]), 1);
+    assert_eq!(maximum_matching_size(&[vec![9], vec![9], vec![9]]), 1);
+
+    let mut state = 0xd1b5_4a32_d192_ed03u64;
+    let mut next = |bound: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % bound
+    };
+    for round in 0..300 {
+        let n_left = next(24) as usize;
+        let n_right = 1 + next(24) as usize;
+        let base = (round as usize) * 1000;
+        let mut adjacency = Vec::with_capacity(n_left);
+        for _ in 0..n_left {
+            let deg = next((n_right.min(6) + 1) as u64) as usize;
+            let mut row = Vec::with_capacity(deg);
+            for _ in 0..deg {
+                row.push(base + next(n_right as u64) as usize);
+            }
+            adjacency.push(row);
+        }
+        assert_eq!(
+            maximum_matching_size(&adjacency),
+            reference_matching_size(&adjacency),
+            "round {round}: {adjacency:?}",
+        );
     }
 }
