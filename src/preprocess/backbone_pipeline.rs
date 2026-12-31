@@ -1,10 +1,12 @@
 //! Backbone-enhanced iterative equivalence preprocessing pipeline.
 //!
-//! Tarjan pass + unified `Probe` pass + the eq_iter pipeline, composed on the
-//! shared pipeline driver; this file owns the `Probe` pass body ([`probe_pass`])
-//! and the backbone-level wrapper ([`preprocess_backbone_eq_iter_with_meter`])
-//! that names the `[Tarjan, Probe]` list and chains the eq_iter wrapper. The
-//! pipeline the wrapper expresses:
+//! Parity elimination + Tarjan pass + unified `Probe` pass + the eq_iter
+//! pipeline, composed on the shared pipeline driver; this file owns the
+//! `Probe` pass body ([`probe_pass`]) and the backbone-level wrapper
+//! ([`preprocess_backbone_eq_iter_with_meter`]) that names the
+//! `[Tarjan, Probe]` list and chains the eq_iter wrapper. The pipeline the
+//! wrapper expresses:
+//! 0. Elimination over GF(2), if the formula is made of XORs (free) — [`parity`]
 //! 1. Tarjan SCC on original formula (free) — the shared [`Pass::Tarjan`]
 //! 2. SAT-based backbone probing on Tarjan-reduced formula (budgeted) — Probe
 //! 3. Inject backbone units + unit propagation (free) — Probe
@@ -15,6 +17,7 @@
 use super::PipelineOutput;
 use super::cadical_ffi::note_solver_unavailable;
 use super::equivalence;
+use super::parity;
 use super::pipelines::{ClauseCounts, Pass, PassResult, diff_stats, unsat_stats};
 use super::probe_engine::ProbeEngine;
 use super::unit_propagation;
@@ -270,8 +273,8 @@ fn run_sat_equiv_probing(
 
 /// Backbone-enhanced iterative equivalence preprocessing.
 ///
-/// Thin wrapper over the shared pipeline driver: `[Pass::Tarjan, Pass::Probe]`
-/// followed by `preprocess_eq_iter_with_mapping`.
+/// Thin wrapper over the shared pipeline driver: [`parity::add_implied`], then
+/// `[Pass::Tarjan, Pass::Probe]` followed by `preprocess_eq_iter_with_mapping`.
 ///
 /// `deadline` is the whole-run wall-clock deadline derived from the caller's
 /// budget. Each SAT-bounded phase's ceiling must never outlive it — the
@@ -292,9 +295,12 @@ pub(crate) fn preprocess_backbone_eq_iter_with_meter(
 ) -> PipelineOutput {
     let original = ClauseCounts::of(formula.clauses());
 
+    // Outside the pass list, so that a formula it leaves alone is not copied.
+    let with_implied = parity::add_implied(formula);
+
     // Phases 1-5: Tarjan (the shared pass) then the unified Probe pass.
     let p = super::pipelines::run_pipeline_with_meter(
-        formula,
+        with_implied.as_ref().unwrap_or(formula),
         &[
             Pass::Tarjan,
             Pass::Probe {
